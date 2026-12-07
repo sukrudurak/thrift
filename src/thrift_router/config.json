@@ -1,17 +1,23 @@
 {
-  "_about": "Settings for the Thrift. You can change any value here without touching the code.",
+  "_about": "Default settings for Thrift. Run 'thrift-router --init-config' to get your own copy in ~/.thrift-router/config.json. Your copy only needs the values you want to change.",
 
   "ladder": [
-    { "step": 1, "line": "sonnet", "effort": "high",   "max_tokens": 8000,  "role": "everyday worker" },
-    { "step": 2, "line": "opus",   "effort": "medium", "max_tokens": 12000, "role": "senior developer" },
-    { "step": 3, "line": "fable",  "effort": "low",    "max_tokens": 6000,  "role": "expert reviewer" }
+    { "step": 1, "line": "sonnet", "effort": "high",   "max_tokens": 8000 },
+    { "step": 2, "line": "opus",   "effort": "medium", "max_tokens": 12000 },
+    { "step": 3, "line": "fable",  "effort": "low",    "max_tokens": 6000 }
   ],
 
   "receptionist": { "line": "haiku", "effort": "low", "max_tokens": 300 },
+  "summariser":   { "line": "haiku", "effort": "low", "max_tokens": 800 },
 
   "confidence_threshold": 7,
   "retries_at_same_step": 1,
   "escalation_answer_chars": 1500,
+
+  "style": {
+    "language": "",
+    "rules": []
+  },
 
   "learning": {
     "look_back": 20,
@@ -22,54 +28,75 @@
 
   "budget": {
     "daily_usd": 5.00,
-    "fable_calls_per_day": 10
+    "monthly_usd": 50.00,
+    "fable_calls_per_day": 10,
+    "alert_at_percent": [50, 80, 100]
   },
+
+  "memory": {
+    "keep_recent_messages": 6,
+    "summarise_after_chars": 12000
+  },
+
+  "run_code": {
+    "enabled": false,
+    "timeout_seconds": 10
+  },
+
+  "files": { "max_mb": 20 },
+
+  "batch": { "default_step": 1 },
 
   "models_cache_hours": 24,
 
   "modes": {
-    "worksheet": {
-      "start_step": 1,
-      "task_type": "worksheet",
-      "checks": ["british_spelling", "no_comma_before_and_but", "confidence"],
-      "instructions": "Create a student-friendly worksheet for beginner English speakers. Use British English, clear section headings, short sentences and space for answers. Never put a comma before 'and' or 'but'."
+    "write": {
+      "start_step": 1, "task_type": "writing",
+      "checks": ["confidence"],
+      "instructions": "Write clear, well-organised text that suits the reader described in the request."
     },
-    "marking": {
-      "start_step": 1,
-      "task_type": "marking",
-      "checks": ["british_spelling", "no_comma_before_and_but", "confidence"],
-      "instructions": "Mark the student's work fairly. Give a mark, what went well, what to improve and one next step. Use simple British English. Never put a comma before 'and' or 'but'."
+    "code": {
+      "start_step": 1, "task_type": "coding",
+      "checks": ["has_code", "code_syntax", "code_runs", "confidence"],
+      "instructions": "Write working code. Put each file in its own fenced code block with the language name."
     },
     "debug": {
-      "start_step": 2,
-      "task_type": "debugging",
-      "checks": ["has_code", "python_syntax", "confidence"],
-      "instructions": "Find the cause of the bug. Explain it in simple words, then give the corrected code in a code block."
+      "start_step": 2, "task_type": "debugging",
+      "checks": ["has_code", "code_syntax", "code_runs", "confidence"],
+      "instructions": "Find the cause of the bug. Explain it briefly, then give the corrected code in a fenced code block."
     },
     "review": {
-      "start_step": 3,
-      "task_type": "review",
+      "start_step": 3, "task_type": "review",
       "checks": ["confidence"],
       "instructions": "Review the work like an expert. List the most important problems first. Be short and direct."
+    },
+    "summarise": {
+      "start_step": 1, "task_type": "summary",
+      "checks": ["confidence"],
+      "instructions": "Summarise the content. Start with the main point, then give the key details."
+    },
+    "plan": {
+      "start_step": 2, "task_type": "planning",
+      "checks": ["confidence"],
+      "instructions": "Make a clear step-by-step plan. Include risks and the decisions that need to be made."
     }
   },
 
   "checks_by_task_type": {
-    "worksheet":   ["british_spelling", "no_comma_before_and_but", "confidence"],
-    "marking":     ["british_spelling", "no_comma_before_and_but", "confidence"],
-    "lesson":      ["british_spelling", "no_comma_before_and_but", "confidence"],
-    "writing":     ["british_spelling", "no_comma_before_and_but", "confidence"],
-    "coding":      ["python_syntax", "confidence"],
-    "debugging":   ["has_code", "python_syntax", "confidence"],
-    "default":     ["confidence"]
+    "coding":    ["code_syntax", "code_runs", "confidence"],
+    "debugging": ["has_code", "code_syntax", "code_runs", "confidence"],
+    "default":   ["confidence"]
   },
 
+  "custom_checks": [],
+
   "prices_usd_per_million_tokens": {
-    "_note": "Prices are not given by the API, so they live here. Checked on 7 December 2026 at platform.claude.com/docs/en/about-claude/pricing. A brand-new model uses the price of its family until you update this.",
-    "haiku":  { "input": 0.10, "output": 0.50, "cache_read_multiplier": 0.10 },
+    "_note": "The API does not give prices, so they live here. Checked on 7 December 2026 at platform.claude.com/docs/en/about-claude/pricing. A brand-new model uses its family's price until this is updated.",
+    "haiku":  { "input": 0.10, "output": 0.50,  "cache_read_multiplier": 0.10 },
     "sonnet": { "input": 2.00, "output": 10.00, "cache_read_multiplier": 0.05 },
     "opus":   { "input": 4.00, "output": 20.00, "cache_read_multiplier": 0.05 },
     "fable":  { "input": 8.00, "output": 40.00, "cache_read_multiplier": 0.025 },
-    "cache_write_multiplier": 1.25
+    "cache_write_multiplier": 1.25,
+    "batch_multiplier": 0.5
   }
 }

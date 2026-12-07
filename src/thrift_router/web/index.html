@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thrift · spend tokens wisely</title>
+<script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+<style>
+:root{
+  --bg:#f6f5f1;--panel:#ffffff;--ink:#1d1c1a;--muted:#6b6862;--line:#e4e1da;
+  --gold:#c9932b;--gold-soft:#f6ead2;--user:#1d1c1a;--user-ink:#fff;
+  --haiku:#3f9c8f;--sonnet:#3b6fd8;--opus:#7c4ddb;--fable:#c9932b;
+  --code-bg:#1e1e1e;--code-ink:#d4d4d4;--radius:14px;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#131312;--panel:#1c1b19;--ink:#efede8;--muted:#9a968e;--line:#2d2b28;
+  --gold-soft:#3a2f1a;--user:#efede8;--user-ink:#131312;
+}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;gap:14px;padding:14px 22px;border-bottom:1px solid var(--line);background:var(--panel)}
+.brand,.badge,header button{white-space:nowrap}
+.brand{font-weight:700;font-size:19px;letter-spacing:-.01em}
+.brand span{color:var(--gold)}
+.tag{color:var(--muted);font-size:13px}
+.badge{background:var(--gold-soft);color:var(--gold);font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px}
+header .grow{flex:1}
+select,button,input{font:inherit;color:inherit}
+.ghost{background:none;border:1px solid var(--line);border-radius:9px;padding:6px 12px;cursor:pointer}
+.ghost:hover{border-color:var(--gold)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 330px;height:calc(100vh - 61px)}
+#chat{display:flex;flex-direction:column;min-height:0}
+#messages{flex:1;overflow:auto;padding:26px 28px 10px}
+.empty{max-width:520px;margin:12vh auto;text-align:center;color:var(--muted)}
+.empty h2{color:var(--ink);font-size:26px;margin:0 0 8px}
+.ladder-pic{display:flex;justify-content:center;gap:8px;margin:22px 0;flex-wrap:wrap}
+.ladder-pic div{padding:8px 12px;border-radius:10px;font-size:13px;font-weight:600;color:#fff}
+.msg{max-width:780px;margin:0 auto 18px}
+.msg.user{display:flex;justify-content:flex-end}
+.msg.user .bubble{background:var(--user);color:var(--user-ink);padding:10px 15px;border-radius:var(--radius) var(--radius) 4px var(--radius);max-width:80%;white-space:pre-wrap}
+.files{font-size:12px;opacity:.75;margin-top:4px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px}
+.label{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;padding:4px 10px;border-radius:99px;color:#fff;margin-bottom:6px}
+.why{font-size:12.5px;color:var(--muted);margin:0 0 8px}
+.events{margin:0 0 8px;padding:0;list-style:none;font-size:12.5px;color:var(--muted)}
+.body{overflow-wrap:anywhere}
+.body pre{background:var(--code-bg);color:var(--code-ink);padding:13px 15px;border-radius:10px;overflow:auto;font-size:13px}
+.body code{font-family:ui-monospace,Consolas,"Cascadia Code",monospace}
+.body :not(pre)>code{background:var(--gold-soft);padding:1px 5px;border-radius:5px}
+.body table{border-collapse:collapse}.body td,.body th{border:1px solid var(--line);padding:4px 9px}
+.foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:12px;padding-top:9px;font-size:12.5px;color:var(--muted)}
+.foot .grow{flex:1}
+.foot button{background:none;border:1px solid var(--line);border-radius:7px;padding:2px 8px;cursor:pointer;font-size:12px}
+.foot button:hover{border-color:var(--gold);color:var(--ink)}
+.alert{max-width:780px;margin:0 auto 14px;background:var(--gold-soft);color:var(--ink);border-radius:10px;padding:9px 14px;font-size:13.5px}
+.error{background:#fde8e8;color:#8a1c1c}
+.thinking{color:var(--muted);font-size:14px}
+.dots::after{content:"";animation:dots 1.2s steps(4) infinite}
+@keyframes dots{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
+#composer{border-top:1px solid var(--line);background:var(--panel);padding:12px 22px 16px}
+.modes{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:9px;max-width:780px;margin-inline:auto}
+.mode{border:1px solid var(--line);background:none;border-radius:99px;padding:3px 12px;font-size:13px;cursor:pointer}
+.mode.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.mode small{opacity:.6}
+.box{display:flex;gap:8px;align-items:flex-end;max-width:780px;margin:0 auto}
+textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padding:11px 13px;font:inherit;background:var(--bg);color:var(--ink);min-height:46px;max-height:200px}
+textarea:focus{outline:2px solid var(--gold);border-color:transparent}
+.send{background:var(--gold);color:#fff;border:0;border-radius:12px;padding:0 18px;height:46px;font-weight:700;cursor:pointer}
+.send:disabled{opacity:.5;cursor:wait}
+.attach{height:46px;width:46px;border:1px solid var(--line);border-radius:12px;background:none;cursor:pointer;font-size:18px}
+#chips{max-width:780px;margin:6px auto 0;display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12px;background:var(--gold-soft);border-radius:99px;padding:2px 9px}
+.chip button{border:0;background:none;cursor:pointer;padding:0 0 0 4px}
+aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:20px}
+aside h3{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:22px 0 10px}
+aside h3:first-child{margin-top:0}
+.meter{margin-bottom:12px}
+.meter .row{display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px}
+.track{height:8px;background:var(--line);border-radius:99px;overflow:hidden}
+.fill{height:100%;background:var(--gold);border-radius:99px;transition:width .5s}
+.fill.hot{background:#d9534f}
+.step{display:flex;align-items:center;gap:10px;font-size:13.5px;margin-bottom:7px}
+.dot{width:10px;height:10px;border-radius:50%}
+.step small{color:var(--muted);margin-left:auto}
+.bar{margin-bottom:9px;font-size:13px}
+.bar .row{display:flex;justify-content:space-between;margin-bottom:3px}
+.bar .track{height:10px}
+.big{font-size:26px;font-weight:700;letter-spacing:-.02em}
+.sub{color:var(--muted);font-size:12.5px}
+#spark{width:100%;height:70px;display:block}
+.saving{background:var(--gold-soft);border-radius:10px;padding:10px 12px;font-size:13px;margin-top:10px}
+@media (max-width:860px){main{grid-template-columns:1fr;height:calc(100vh - 53px)}aside{display:none}#messages{padding:18px 12px}
+  header{padding:10px 12px;gap:8px}header .tag{display:none}#newChat{padding:6px 9px}#composer{padding:10px 12px 12px}.msg.user .bubble{max-width:88%}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">🪙 <span>Thrift</span></div>
+  <div class="tag">spend tokens wisely</div>
+  <div id="demo" class="badge" hidden>demo mode</div>
+  <div class="grow"></div>
+  <label class="tag" for="session">Chat</label>
+  <select id="session" class="ghost"></select>
+  <button id="newChat" class="ghost" title="Start a new chat">+ New chat</button>
+</header>
+<main>
+  <section id="chat">
+    <div id="messages">
+      <div class="empty" id="empty">
+        <h2>Ask anything.</h2>
+        <div>Thrift sends each request to the cheapest Claude model that can do it well, and moves up only when a check fails.</div>
+        <div class="ladder-pic" id="ladderPic"></div>
+        <div class="sub">Choose a mode below or leave it on Auto, and Haiku will decide.</div>
+      </div>
+    </div>
+    <div id="composer">
+      <div class="modes" id="modes"></div>
+      <div class="box">
+        <button class="attach" id="attachBtn" title="Attach files (PDF, Word, images, code)">📎</button>
+        <input type="file" id="fileInput" multiple hidden>
+        <textarea id="prompt" rows="1" placeholder="Type your request… (Enter to send, Shift+Enter for a new line)"></textarea>
+        <button class="send" id="send">Send</button>
+      </div>
+      <div id="chips"></div>
+    </div>
+  </section>
+  <aside>
+    <h3>Budget</h3>
+    <div class="meter"><div class="row"><span>Today</span><span id="dayTxt"></span></div><div class="track"><div class="fill" id="dayBar"></div></div></div>
+    <div class="meter"><div class="row"><span>This month</span><span id="monthTxt"></span></div><div class="track"><div class="fill" id="monthBar"></div></div></div>
+    <div class="sub" id="fableTxt"></div>
+
+    <h3>The ladder</h3>
+    <div id="ladder"></div>
+
+    <h3>Last 7 days</h3>
+    <div class="big" id="total">$0.00</div>
+    <div class="sub" id="totals"></div>
+    <svg id="spark" viewBox="0 0 280 70" preserveAspectRatio="none"></svg>
+
+    <h3>Who used the money</h3>
+    <div id="byModel"><div class="sub">No requests yet.</div></div>
+    <div class="saving" id="saving" hidden></div>
+  </aside>
+</main>
+
+<script>
+const COLOURS = {haiku:"var(--haiku)", sonnet:"var(--sonnet)", opus:"var(--opus)", fable:"var(--fable)"};
+const colourFor = name => COLOURS[Object.keys(COLOURS).find(k => name.toLowerCase().includes(k))] || "var(--muted)";
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const md = text => (window.marked && window.DOMPurify) ? DOMPurify.sanitize(marked.parse(text)) : `<pre style="white-space:pre-wrap">${esc(text)}</pre>`;
+const money = n => "$" + (n || 0).toFixed(n < 1 ? 4 : 2);
+
+let mode = "", files = [], busy = false;
+
+async function api(path, body) {
+  const opts = body ? {method:"POST", headers:{"Content-Type":"application/json","X-Thrift":"1"}, body:JSON.stringify(body)} : {};
+  const res = await fetch(path, opts);
+  if (path === "/api/export") return res;
+  return {status: res.status, data: await res.json()};
+}
+
+// ---------------- start-up
+async function init() {
+  const {data} = await api("/api/info");
+  $("demo").hidden = !data.demo;
+  $("ladder").innerHTML = data.ladder.map(r =>
+    `<div class="step"><span class="dot" style="background:${colourFor(r.model)}"></span>${esc(r.model)}<small>step ${r.step} · ${esc(r.effort)}</small></div>`).join("")
+    + (data.receptionist ? `<div class="step"><span class="dot" style="background:var(--haiku)"></span>${esc(data.receptionist)}<small>receptionist</small></div>` : "");
+  $("ladderPic").innerHTML = data.ladder.map(r => `<div style="background:${colourFor(r.model)}">${esc(r.model)} · ${esc(r.effort)}</div>`).join("<span>→</span>");
+  const modes = [["", "Auto"], ...Object.entries(data.modes).map(([k, m]) => [k, k])];
+  $("modes").innerHTML = modes.map(([k, label]) => {
+    const step = k ? `<small> · step ${data.modes[k].start_step}</small>` : "";
+    return `<button class="mode${k === mode ? " on" : ""}" data-mode="${esc(k)}">${esc(label)}${step}</button>`;
+  }).join("");
+  const sessions = Array.from(new Set(["web", ...data.sessions]));
+  $("session").innerHTML = sessions.map(s => `<option>${esc(s)}</option>`).join("");
+  await loadHistory();
+  await refreshReport();
+}
+
+$("modes").addEventListener("click", e => {
+  const b = e.target.closest(".mode"); if (!b) return;
+  mode = b.dataset.mode;
+  document.querySelectorAll(".mode").forEach(x => x.classList.toggle("on", x === b));
+});
+
+// ---------------- sessions
+async function loadHistory() {
+  $("messages").querySelectorAll(".msg,.alert").forEach(n => n.remove());
+  const {data} = await api("/api/history?session=" + encodeURIComponent($("session").value));
+  $("empty").hidden = data.messages.length > 0;
+  for (const m of data.messages) {
+    if (m.role === "user") addUser(m.content, []);
+    else addAnswer({answer: m.content, label: "earlier answer", model: "", events: [], cost_usd: null});
+  }
+}
+$("session").addEventListener("change", loadHistory);
+$("newChat").addEventListener("click", () => {
+  const name = prompt("Name for the new chat:", "chat-" + new Date().toISOString().slice(5, 16).replace(/[-:T]/g, ""));
+  if (!name) return;
+  const opt = document.createElement("option"); opt.textContent = name.replace(/[^\w-]/g, "_");
+  $("session").appendChild(opt); $("session").value = opt.textContent; loadHistory();
+});
+
+// ---------------- files
+$("attachBtn").onclick = () => $("fileInput").click();
+$("fileInput").onchange = async e => {
+  for (const f of e.target.files) {
+    const data = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result.split(",")[1]); fr.readAsDataURL(f); });
+    files.push({name: f.name, data});
+  }
+  e.target.value = ""; drawChips();
+};
+function drawChips() {
+  $("chips").innerHTML = files.map((f, i) => `<span class="chip">📄 ${esc(f.name)}<button data-i="${i}">✕</button></span>`).join("");
+}
+$("chips").onclick = e => { if (e.target.dataset.i) { files.splice(+e.target.dataset.i, 1); drawChips(); } };
+
+// ---------------- messages
+function scrollDown() { $("messages").scrollTop = $("messages").scrollHeight; }
+function addUser(text, names) {
+  $("empty").hidden = true;
+  const d = document.createElement("div"); d.className = "msg user";
+  d.innerHTML = `<div class="bubble">${esc(text)}${names.length ? `<div class="files">📎 ${names.map(esc).join(", ")}</div>` : ""}</div>`;
+  $("messages").appendChild(d); scrollDown();
+}
+function addAnswer(r) {
+  const d = document.createElement("div"); d.className = "msg";
+  const [labelMain, labelWhy] = r.label.replace("🔹 ", "").split("   (");
+  const events = (r.events || []).filter(e => !e.startsWith("🔔"));
+  d.innerHTML = `<div class="card">
+      <div class="label" style="background:${r.model ? colourFor(r.model) : "var(--muted)"}">${esc(labelMain)}</div>
+      ${labelWhy ? `<p class="why">${esc(labelWhy.replace(/\)$/, ""))}</p>` : ""}
+      ${events.length ? `<ul class="events">${events.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
+      <div class="body">${md(r.answer)}</div>
+      <div class="foot">
+        ${r.cost_usd != null ? `<span>💷 ${money(r.cost_usd)}</span>` : ""}
+        <span class="grow"></span>
+        <button data-act="copy">Copy</button>
+        <button data-act="md">.md</button><button data-act="html">.html</button><button data-act="docx">.docx</button>
+      </div></div>`;
+  d.querySelector(".foot").onclick = e => action(e.target.dataset.act, r.answer);
+  $("messages").appendChild(d);
+  for (const a of r.alerts || []) addNote("🔔 " + a);
+  scrollDown();
+}
+function addNote(text, cls = "") {
+  const d = document.createElement("div"); d.className = "alert " + cls; d.textContent = text;
+  $("messages").appendChild(d); scrollDown(); return d;
+}
+async function action(act, text) {
+  if (!act) return;
+  if (act === "copy") { await navigator.clipboard.writeText(text); return; }
+  const res = await api("/api/export", {text, format: act});
+  if (!res.ok) { addNote((await res.json()).error, "error"); return; }
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement("a"), {href: url, download: "thrift-answer." + act});
+  a.click(); URL.revokeObjectURL(url);
+}
+
+// ---------------- send
+async function send(allowOver = false, again = null) {
+  const req = again || {prompt: $("prompt").value.trim(), mode, files: [...files], session: $("session").value};
+  if (!req.prompt || busy) return;
+  busy = true; $("send").disabled = true;
+  if (!again) { addUser(req.prompt, req.files.map(f => f.name)); $("prompt").value = ""; files = []; drawChips(); grow(); }
+  const wait = addNote(req.mode ? `Starting at the ${req.mode} mode step` : "Haiku is choosing the cheapest model", "thinking");
+  wait.innerHTML += '<span class="dots"></span>';
+  const {status, data} = await api("/api/ask", {...req, allow_over_budget: allowOver});
+  wait.remove(); busy = false; $("send").disabled = false;
+  if (status === 402 && confirm(data.error + "\n\nContinue anyway?")) return send(true, req);
+  if (status !== 200) { addNote("❌ " + data.error, "error"); return; }
+  addAnswer(data);
+  refreshReport();
+}
+$("send").onclick = () => send();
+$("prompt").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+function grow() { const t = $("prompt"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 200) + "px"; }
+$("prompt").addEventListener("input", grow);
+
+// ---------------- live cost panel
+async function refreshReport() {
+  const {data: d} = await api("/api/report?days=7");
+  const b = d.budget, s = d.spend;
+  const meter = (bar, txt, used, limit) => {
+    const pct = limit ? Math.min(used / limit * 100, 100) : 0;
+    $(bar).style.width = pct + "%"; $(bar).classList.toggle("hot", pct >= 80);
+    $(txt).textContent = `${money(used)} of ${money(limit)}`;
+  };
+  meter("dayBar", "dayTxt", s.today, b.daily_usd);
+  meter("monthBar", "monthTxt", s.month, b.monthly_usd);
+  $("fableTxt").textContent = `Fable today: ${s.fable_today} of ${b.fable_calls_per_day} calls`;
+  $("total").textContent = money(d.total_cost);
+  $("totals").textContent = `${d.requests} requests · ${d.calls} API calls · ${d.tokens.toLocaleString()} tokens`;
+
+  const max = Math.max(...d.daily.map(x => x.cost), 0.000001), w = 280 / d.daily.length;
+  $("spark").innerHTML = d.daily.map((x, i) => {
+    const h = Math.max(x.cost / max * 62, x.cost ? 3 : 1);
+    return `<rect x="${i * w + 3}" y="${68 - h}" width="${w - 6}" height="${h}" rx="3" fill="var(--gold)" opacity="${x.cost ? 1 : .25}"><title>${x.day}: ${money(x.cost)}</title></rect>`;
+  }).join("");
+
+  const models = Object.entries(d.by_model);
+  $("byModel").innerHTML = models.length ? models.map(([name, m]) => {
+    const pct = d.total_cost ? m.cost / d.total_cost * 100 : 0;
+    return `<div class="bar"><div class="row"><span>${esc(name)}</span><span>${money(m.cost)} · ${pct.toFixed(0)}%</span></div>
+      <div class="track"><div class="fill" style="width:${pct}%;background:${colourFor(name)}"></div></div>
+      <div class="sub">${m.calls} call${m.calls === 1 ? "" : "s"} · ${m.tokens.toLocaleString()} tokens</div></div>`;
+  }).join("") : '<div class="sub">No requests yet.</div>';
+
+  const saved = d.opus_only_estimate - d.total_cost;
+  $("saving").hidden = !d.calls;
+  $("saving").innerHTML = saved >= 0
+    ? `💡 About <b>${money(saved)}</b> saved compared with using Opus for everything.`
+    : `💡 ${money(-saved)} more than Opus-only this week (many tasks needed to move up).`;
+}
+
+init();
+</script>
+</body>
+</html>

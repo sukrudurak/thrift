@@ -5,11 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "thrift-router"
 dynamic = ["version"]
-description = "Spend tokens wisely: a Claude agent that picks the cheapest model for each job (Haiku receptionist, Sonnet high -> Opus medium -> Fable low)."
+description = "Spend tokens wisely: route every Claude request to the cheapest model that can do it well. CLI, Python library, web page and MCP server."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{ name = "Sukru Durak" }]
 keywords = ["claude", "anthropic", "llm", "router", "agent", "tokens", "education"]
 classifiers = [
@@ -21,13 +21,18 @@ classifiers = [
 ]
 dependencies = ["anthropic>=0.40"]
 
+[project.optional-dependencies]
+files = ["python-docx>=1.1", "markdown>=3.5"]
+mcp = ["mcp>=1.2"]
+all = ["python-docx>=1.1", "markdown>=3.5", "mcp>=1.2"]
+
 [project.urls]
 Homepage = "https://github.com/sukrudurak/thrift"
 Source = "https://github.com/sukrudurak/thrift"
 Issues = "https://github.com/sukrudurak/thrift/issues"
 
 [project.scripts]
-thrift-router = "thrift_router.router:main"
+thrift-router = "thrift_router.cli:main"
 
 [tool.hatch.version]
 path = "src/thrift_router/__init__.py"

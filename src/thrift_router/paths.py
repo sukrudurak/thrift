@@ -1,35 +1,63 @@
 """
-paths.py - where Thrift keeps your own files.
+paths.py - where Thrift keeps your own files, and how settings are loaded.
 
-Your learning log, model list and personal settings live in a folder in
+Your learning log, model list, chat memory and settings live in a folder in
 your home directory (~/.thrift-router), so they are kept when you update
 Thrift. Set the THRIFT_HOME environment variable to use another folder.
 """
 
+import copy
 import json
 import os
 from importlib import resources
 from pathlib import Path
 
 DATA_DIR = Path(os.environ.get("THRIFT_HOME", Path.home() / ".thrift-router"))
-USER_CONFIG = DATA_DIR / "config.json"
+
+
+def data_dir():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    return DATA_DIR
+
+
+def set_data_dir(path):
+    global DATA_DIR
+    DATA_DIR = Path(path)
+
+
+def user_config_file():
+    return DATA_DIR / "config.json"
 
 
 def default_config_text():
     return resources.files("thrift_router").joinpath("config.json").read_text(encoding="utf-8")
 
 
-def load_config():
-    """Use your own config.json if you made one, otherwise the default."""
-    if USER_CONFIG.exists():
-        return json.loads(USER_CONFIG.read_text(encoding="utf-8"))
-    return json.loads(default_config_text())
+def deep_merge(base, extra):
+    """Put the values from 'extra' on top of 'base'. Lists are replaced, not joined."""
+    result = copy.deepcopy(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def load_config(overrides=None):
+    """Default settings, then your config.json on top, then any overrides from code."""
+    config = json.loads(default_config_text())
+    if user_config_file().exists():
+        config = deep_merge(config, json.loads(user_config_file().read_text(encoding="utf-8")))
+    if overrides:
+        config = deep_merge(config, overrides)
+    return config
 
 
 def init_config():
     """Copy the default settings to ~/.thrift-router/config.json so you can edit them."""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if USER_CONFIG.exists():
-        return f"Your settings file already exists: {USER_CONFIG}"
-    USER_CONFIG.write_text(default_config_text(), encoding="utf-8")
-    return f"Settings file created: {USER_CONFIG}"
+    data_dir()
+    if user_config_file().exists():
+        return f"Your settings file already exists: {user_config_file()}"
+    user_config_file().write_text(default_config_text(), encoding="utf-8")
+    return f"Settings file created: {user_config_file()}"

@@ -9,11 +9,7 @@ Nobody needs to edit any model names.
 
 import json
 import time
-from pathlib import Path
-
-from .paths import DATA_DIR
-
-CACHE_FILE = DATA_DIR / "models_cache.json"
+from . import paths
 EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
 
 
@@ -59,15 +55,15 @@ def fetch_newest_models(client):
     return newest
 
 
-def get_models(client, cache_hours=24, force_refresh=False):
+def get_models(client, cache_hours=24, force_refresh=False, cache_name="models_cache.json"):
     """Use the saved list if it is fresh, otherwise ask the API again."""
-    if CACHE_FILE.exists() and not force_refresh:
-        saved = json.loads(CACHE_FILE.read_text())
+    cache_file = paths.data_dir() / cache_name
+    if cache_file.exists() and not force_refresh:
+        saved = json.loads(cache_file.read_text())
         if time.time() - saved["saved_at"] < cache_hours * 3600:
             return saved["models"]
     models = fetch_newest_models(client)
-    CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CACHE_FILE.write_text(json.dumps({"saved_at": time.time(), "models": models}, indent=2))
+    cache_file.write_text(json.dumps({"saved_at": time.time(), "models": models}, indent=2))
     return models
 
 

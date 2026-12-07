@@ -1,81 +1,199 @@
 # 🪙 Thrift
 
-**Spend tokens wisely.** Thrift is a Claude agent that picks the cheapest Claude model that can do each job well.
-It finds the newest models by itself, so you never need to update model names.
+**Spend tokens wisely.** Thrift sends every Claude request to the **cheapest model that can do it well**. It moves up to a stronger model only when a check fails.
 
-## 🪜 The ladder
+It finds the newest Claude models by itself, so you never need to update model names.
+
+```bash
+pip install thrift-router
+thrift-router --demo        # try it with no API key and no cost
+```
+
+![Thrift web page](https://raw.githubusercontent.com/sukrudurak/thrift/main/docs/web-page.png)
+
+## 🪜 How it works
 
 | Step | Model (newest found) | Effort | Used for |
 |---|---|---|---|
-| 🛎️ Sorting | Haiku | low | Reads every request and chooses a step |
+| 🛎️ Sorting | Haiku | low | Reads each request and chooses the step |
 | 1 | Sonnet | high | Clear everyday tasks |
 | 2 | Opus | medium | Big connected tasks |
 | 3 | Fable | low | Hard but short expert questions |
 
+1. **Haiku sorts** the request. A mode such as `code` or `review` skips this.
+2. The **learning log** can start higher if this kind of task usually needs it.
+3. The model answers and **free checks** test the answer on your computer (confidence, code syntax, running the code, your own rules).
+4. A small problem gets **one cheap retry**. A real problem **moves up one step**.
+5. Every call is logged for the **money report**, the **budget** and the learning log.
+
+Each answer starts with a label that shows the decision:
+
+```
+🔹 Sonnet 5.5 · high · coding task · step 1   (single script)
+```
+
 ## ✨ Features
 
-1. **Haiku receptionist**: Haiku is very cheap, so sorting a request costs almost nothing.
-2. **Automatic checks**: free Python checks test each answer (British spelling, no comma before "and"/"but", valid Python code, model confidence). A style problem gets one cheap retry with the same model. Low confidence or broken code moves the task up one step.
-3. **Learning log**: every call is saved in `~/.thrift-router/ledger.jsonl`. If a task type usually needs a higher step, the router starts there next time. Every 10th request it tests a cheaper step again.
-4. **Money report**: shows which model used the most money and tokens, where the money went, cost per task type, savings and today's allowance.
-5. **Decision label**: every answer starts with a line like `🔹 Sonnet 5.5 · high · worksheet task · step 1`.
-6. **Modes**: `/worksheet`, `/marking`, `/debug` and `/review` skip the receptionist and start at a fixed step.
-
-## 🚀 Start
-
-```bash
-pip install thrift-router
-thrift-router --demo                 # practise with no API key and no cost
-```
-
-With a real API key (from platform.claude.com):
-
-```bash
-export ANTHROPIC_API_KEY="your-key"      # Windows: set ANTHROPIC_API_KEY=your-key
-thrift-router                            # chat
-thrift-router "/worksheet Loops in Python for Level 2"
-thrift-router --report                   # money report (add --days 30)
-thrift-router --refresh-models           # look for new models now
-thrift-router --init-config              # make your own settings file
-```
-
-You can also run it as `python -m thrift_router`.
-
-Your learning log, model list and settings are kept in `~/.thrift-router`,
-so they stay safe when you update Thrift (`pip install -U thrift-router`).
-
-## 📁 Files
-
-| File | Job |
+| Feature | How to use it |
 |---|---|
-| `src/thrift_router/router.py` | The main agent: sorting, ladder, retries, labels, commands |
-| `.../discovery.py` | Finds the newest model in each family from the Models list |
-| `.../checks.py` | The free automatic checks |
-| `.../ledger.py` | Learning log, budget and report |
-| `.../demo_client.py` | A pretend API for lessons and testing |
-| `.../config.json` | All settings: ladder, modes, budget, prices |
+| 🖥️ Web page with chat, modes, file upload and a live cost chart | `thrift-router --web` |
+| 🔌 MCP server for Claude Desktop, Claude Code and other agents | `thrift-router --mcp` |
+| 🐍 Python library | `from thrift_router import Thrift` |
+| 📎 File input: PDF, Word, images, code and text | `-f report.pdf` |
+| 💾 File output: Markdown, text, HTML and Word | `--save answer.docx` |
+| 📦 Batch mode at **half price** | `--batch prompts.txt` |
+| 🧠 Conversation memory, with older messages summarised by Haiku | `--session work` |
+| ▶️ Run code answers to test them | `--run-code` |
+| ✅ Your own checks without coding | `custom_checks` in settings |
+| 🎯 Daily and monthly budget with alerts | `budget` in settings |
+| 📊 Money report: which model used the most money and tokens | `--report` |
+| 🧪 Demo mode with no API key | `--demo` |
 
-## ⚙️ Things you can change in your settings
+## 🚀 Install
 
-Run `thrift-router --init-config` once. Then edit `~/.thrift-router/config.json`:
+```bash
+pip install thrift-router                 # core
+pip install "thrift-router[files]"        # + saving as Word and HTML
+pip install "thrift-router[mcp]"          # + MCP server
+pip install "thrift-router[all]"          # everything
+```
 
-- `ladder`: models and effort levels for each step
-- `confidence_threshold`: below this score the task moves up (default 7)
-- `budget`: daily money limit and Fable calls per day
-- `modes`: add your own mode, for example `/lessonplan`
-- `prices_usd_per_million_tokens`: the API does not give prices, so check the
-  pricing page now and then. A new model uses its family's price until you change it.
+Set your API key from [platform.claude.com](https://platform.claude.com):
+
+```bash
+export ANTHROPIC_API_KEY="your-key"       # Windows: set ANTHROPIC_API_KEY=your-key
+```
+
+## 💻 Command line
+
+```bash
+thrift-router                                         # chat with memory
+thrift-router "Explain DNS in simple words"           # one request
+thrift-router -m code "A CSV to JSON converter"       # use a mode
+thrift-router "/review Is this plan sound?"           # same, shorter
+thrift-router -f contract.pdf "List the risks"        # attach files
+thrift-router -s notes.docx "Meeting notes template"  # save the answer
+thrift-router --session project "..."                 # remember the conversation
+thrift-router --report --days 30                      # money report
+```
+
+**Modes:** `write`, `code`, `debug`, `review`, `summarise` and `plan`. Add your own in the settings.
+
+**In the chat:** `/code ...`, `/file path`, `/save path`, `/clear`, `/report`, `/models`, `/help`, `/quit`.
+
+## 📦 Batch mode (half price)
+
+The Batch API costs half as much and usually returns results within an hour.
+
+```bash
+thrift-router --batch prompts.txt                                  # one prompt per line
+thrift-router --batch requests.jsonl                               # {"prompt": "...", "files": [...], "name": "..."}
+thrift-router --batch ./documents --prompt "Summarise this file"   # every file in a folder
+thrift-router --batch prompts.txt --no-wait                        # send now, collect later
+thrift-router --batch-results msgbatch_...                         # collect
+```
+
+Each answer is saved as a Markdown file, with a `_summary.md` showing which items passed the checks. A batch can't move up during the run, so choose the step with `--mode` or `--step`.
+
+## 🐍 Python library
+
+```python
+from thrift_router import Thrift, BudgetExceeded
+
+thrift = Thrift()                                  # reads ANTHROPIC_API_KEY
+
+result = thrift.ask("Write a regex for UK postcodes", mode="code")
+print(result.label)        # 🔹 Sonnet 5.5 · high · coding task · step 1
+print(result.answer)
+print(result.cost_usd)
+
+# files, memory and saving
+thrift.ask("Summarise this", files=["report.pdf"], session="research", save_as="summary.docx")
+
+# half price batches
+batch_id, rows = thrift.batch_run(["Explain DNS", "Explain TCP"], mode="write")
+
+# report and settings
+print(thrift.report(days=30))
+thrift = Thrift(config={"budget": {"daily_usd": 2}}, demo=True)
+```
+
+`ask()` returns a `Result` with `answer`, `label`, `model`, `effort`, `step`, `task_type`, `cost_usd`, `events`, `checks`, `alerts` and `saved_to`. It raises `BudgetExceeded` when the budget is used up, unless you pass `allow_over_budget=True`.
+
+## 🔌 MCP server
+
+```bash
+pip install "thrift-router[mcp]"
+claude mcp add thrift -- thrift-router --mcp           # Claude Code
+```
+
+Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "thrift": {
+      "command": "thrift-router",
+      "args": ["--mcp"],
+      "env": { "ANTHROPIC_API_KEY": "your-key" }
+    }
+  }
+}
+```
+
+Tools: `thrift_ask` (prompt, mode, files, session, save_as), `thrift_report` and `thrift_modes`.
+
+## ⚙️ Settings
+
+Run `thrift-router --init-config` once, then edit `~/.thrift-router/config.json`. You only need to keep the values you change. Everything else uses the defaults.
+
+```json
+{
+  "style": { "language": "British English", "rules": ["Use short sentences."] },
+  "budget": { "daily_usd": 5, "monthly_usd": 50, "fable_calls_per_day": 10, "alert_at_percent": [50, 80, 100] },
+  "run_code": { "enabled": true, "timeout_seconds": 10 },
+  "custom_checks": [
+    { "name": "short", "type": "max_words", "value": 400, "applies_to": ["writing", "summary"] },
+    { "name": "has example", "type": "must_include", "value": ["Example"], "applies_to": "all" },
+    { "type": "british_spelling" }
+  ],
+  "modes": {
+    "email": { "start_step": 1, "task_type": "writing", "checks": ["confidence"],
+               "instructions": "Write a short, friendly email." }
+  }
+}
+```
+
+**Custom check types:** `max_words`, `min_words`, `must_include`, `must_not_include`, `regex_must_match`, `regex_must_not_match`, `british_spelling` and `no_comma_before_and_but`. Add `"fix_at_same_step": false` to move up a step instead of retrying.
+
+**Prices** are kept in the settings, because the API does not provide them. A new model uses its family's price until you update it.
 
 ## ⚠️ Good to know
 
-- Each request is answered on its own (no chat history). This keeps tokens low.
-- "Allowance" here means your API budget in `config.json`. The API cannot see a
-  Claude app subscription allowance.
+- **Running code is off by default.** With `--run-code`, Thrift runs Python and JavaScript answers on your computer in an empty temporary folder with a time limit. Only turn it on if you trust the kind of requests you send.
+- The web page only listens on your own computer (`127.0.0.1`).
+- Your log, settings and chats are stored in `~/.thrift-router`. Set `THRIFT_HOME` to use another folder.
 - In demo mode the answers are fake. Only the routing is real.
+
+## 📁 Project files
+
+| File | Job |
+|---|---|
+| `core.py` | The `Thrift` class: sorting, ladder, retries, memory, batches |
+| `cli.py` | The `thrift-router` command |
+| `web.py` + `web/index.html` | The local web page |
+| `mcp_server.py` | The MCP server |
+| `discovery.py` | Finds the newest model in each family |
+| `checks.py` | Built-in and custom checks, running code |
+| `files.py` | Reading and saving files |
+| `memory.py` | Conversation memory |
+| `ledger.py` | Learning log, budget, alerts and report |
+| `demo_client.py` | A pretend API for demos and tests |
+| `config.json` | Default settings |
 
 ## 👤 Author
 
-Made by **Sukru Durak**, programming teacher at Gateshead College, as a real example for teaching Claude agents.
+Made by **Sukru Durak**.
 
 ## 📄 Licence
 
