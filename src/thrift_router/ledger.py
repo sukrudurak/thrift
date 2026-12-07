@@ -11,7 +11,9 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-LEDGER_FILE = Path(__file__).parent / "logs" / "ledger.jsonl"
+from .paths import DATA_DIR
+
+LEDGER_FILE = DATA_DIR / "ledger.jsonl"
 
 
 # ---------- writing ----------
@@ -21,7 +23,7 @@ def _now():
 
 
 def write(entry):
-    LEDGER_FILE.parent.mkdir(exist_ok=True)
+    LEDGER_FILE.parent.mkdir(parents=True, exist_ok=True)
     entry = {"time": _now().isoformat(timespec="seconds"), **entry}
     with LEDGER_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")

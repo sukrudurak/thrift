@@ -11,7 +11,9 @@ import json
 import time
 from pathlib import Path
 
-CACHE_FILE = Path(__file__).parent / "logs" / "models_cache.json"
+from .paths import DATA_DIR
+
+CACHE_FILE = DATA_DIR / "models_cache.json"
 EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
 
 
@@ -64,7 +66,7 @@ def get_models(client, cache_hours=24, force_refresh=False):
         if time.time() - saved["saved_at"] < cache_hours * 3600:
             return saved["models"]
     models = fetch_newest_models(client)
-    CACHE_FILE.parent.mkdir(exist_ok=True)
+    CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
     CACHE_FILE.write_text(json.dumps({"saved_at": time.time(), "models": models}, indent=2))
     return models
 

@@ -16,7 +16,7 @@ It finds the newest models by itself, so you never need to update model names.
 
 1. **Haiku receptionist**: Haiku is very cheap, so sorting a request costs almost nothing.
 2. **Automatic checks**: free Python checks test each answer (British spelling, no comma before "and"/"but", valid Python code, model confidence). A style problem gets one cheap retry with the same model. Low confidence or broken code moves the task up one step.
-3. **Learning log**: every call is saved in `logs/ledger.jsonl`. If a task type usually needs a higher step, the router starts there next time. Every 10th request it tests a cheaper step again.
+3. **Learning log**: every call is saved in `~/.thrift-router/ledger.jsonl`. If a task type usually needs a higher step, the router starts there next time. Every 10th request it tests a cheaper step again.
 4. **Money report**: shows which model used the most money and tokens, where the money went, cost per task type, savings and today's allowance.
 5. **Decision label**: every answer starts with a line like `🔹 Sonnet 5.5 · high · worksheet task · step 1`.
 6. **Modes**: `/worksheet`, `/marking`, `/debug` and `/review` skip the receptionist and start at a fixed step.
@@ -24,34 +24,40 @@ It finds the newest models by itself, so you never need to update model names.
 ## 🚀 Start
 
 ```bash
-git clone https://github.com/sukrudurak/thrift.git
-cd thrift
-pip install -r requirements.txt
-python router.py --demo              # practise with no API key and no cost
+pip install thrift-router
+thrift-router --demo                 # practise with no API key and no cost
 ```
 
 With a real API key (from platform.claude.com):
 
 ```bash
 export ANTHROPIC_API_KEY="your-key"      # Windows: set ANTHROPIC_API_KEY=your-key
-python router.py                         # chat
-python router.py "/worksheet Loops in Python for Level 2"
-python router.py --report                # money report (add --days 30)
-python router.py --refresh-models        # look for new models now
+thrift-router                            # chat
+thrift-router "/worksheet Loops in Python for Level 2"
+thrift-router --report                   # money report (add --days 30)
+thrift-router --refresh-models           # look for new models now
+thrift-router --init-config              # make your own settings file
 ```
+
+You can also run it as `python -m thrift_router`.
+
+Your learning log, model list and settings are kept in `~/.thrift-router`,
+so they stay safe when you update Thrift (`pip install -U thrift-router`).
 
 ## 📁 Files
 
 | File | Job |
 |---|---|
-| `router.py` | The main agent: sorting, ladder, retries, labels, commands |
-| `discovery.py` | Finds the newest model in each family from the Models list |
-| `checks.py` | The free automatic checks |
-| `ledger.py` | Learning log, budget and report |
-| `demo_client.py` | A pretend API for lessons and testing |
-| `config.json` | All settings: ladder, modes, budget, prices |
+| `src/thrift_router/router.py` | The main agent: sorting, ladder, retries, labels, commands |
+| `.../discovery.py` | Finds the newest model in each family from the Models list |
+| `.../checks.py` | The free automatic checks |
+| `.../ledger.py` | Learning log, budget and report |
+| `.../demo_client.py` | A pretend API for lessons and testing |
+| `.../config.json` | All settings: ladder, modes, budget, prices |
 
-## ⚙️ Things you can change in `config.json`
+## ⚙️ Things you can change in your settings
+
+Run `thrift-router --init-config` once. Then edit `~/.thrift-router/config.json`:
 
 - `ladder`: models and effort levels for each step
 - `confidence_threshold`: below this score the task moves up (default 7)

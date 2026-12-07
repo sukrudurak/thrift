@@ -10,23 +10,24 @@ How one request travels:
      Low confidence or broken code -> move up one step.
   5. Every call is written to the learning log for the report.
 
-Run:  python router.py                 (chat)
-      python router.py "your request"   (one request)
-      python router.py --report         (money report)
-      python router.py --demo           (practise with no API key)
+Run:  thrift-router                    (chat)
+      thrift-router "your request"     (one request)
+      thrift-router --report           (money report)
+      thrift-router --demo             (practise with no API key)
+      thrift-router --init-config      (make your own settings file)
 """
 
 import argparse
 import json
 import re
 import sys
-from pathlib import Path
 
-import checks
-import discovery
-import ledger
+from . import checks
+from . import discovery
+from . import ledger, paths
+from . import __version__
 
-CONFIG = json.loads((Path(__file__).parent / "config.json").read_text(encoding="utf-8"))
+CONFIG = paths.load_config()
 
 TASK_TYPES = ["worksheet", "marking", "lesson", "writing", "question",
               "coding", "debugging", "planning", "review", "other"]
@@ -254,17 +255,25 @@ def main():
     parser.add_argument("--days", type=int, default=7, help="days for the report")
     parser.add_argument("--refresh-models", action="store_true", help="look for new models now")
     parser.add_argument("--demo", action="store_true", help="practise without an API key")
+    parser.add_argument("--init-config", action="store_true", help="copy the settings to ~/.thrift-router to edit")
+    parser.add_argument("--version", action="version", version=f"thrift-router {__version__}")
     args = parser.parse_args()
+
+    if args.init_config:
+        print(paths.init_config())
+        return
+
+    if args.demo:
+        ledger.LEDGER_FILE = ledger.LEDGER_FILE.with_name("demo_ledger.jsonl")
+        discovery.CACHE_FILE = discovery.CACHE_FILE.with_name("demo_models_cache.json")
 
     if args.report:
         print(ledger.build_report(CONFIG["prices_usd_per_million_tokens"], CONFIG["budget"], args.days))
         return
 
     if args.demo:
-        import demo_client
+        from . import demo_client
         client = demo_client.DemoClient()
-        ledger.LEDGER_FILE = ledger.LEDGER_FILE.with_name("demo_ledger.jsonl")
-        discovery.CACHE_FILE = discovery.CACHE_FILE.with_name("demo_models_cache.json")
     else:
         import anthropic
         client = anthropic.Anthropic()
