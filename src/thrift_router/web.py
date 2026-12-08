@@ -1,15 +1,17 @@
 """
-web.py - a small local web page for Thrift.
+web.py - the local Thrift dashboard.
 
   thrift-router --web           (opens http://127.0.0.1:8765)
 
-The page only listens on your own computer (127.0.0.1). It has a chat box,
-mode buttons, file upload, the decision label on every answer and a live
-cost chart. It uses only Python's built-in web server.
+Four tabs: Audit (free scan of a project), Benchmark (test cheaper routes and
+save a rule), Spending (budget, held reservations, rules) and Chat. The page
+only listens on your own computer (127.0.0.1) and uses Python's built-in
+web server. Paid actions are labelled on the page.
 """
 
 import base64
 import json
+import re
 import tempfile
 import threading
 import webbrowser
@@ -26,8 +28,14 @@ CONTENT_TYPES = {".md": "text/markdown", ".txt": "text/plain", ".html": "text/ht
                  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 
 
-def make_handler(thrift, port):
-    lock = threading.Lock()  # one request at a time keeps the log file safe
+def _json_safe(obj):
+    return json.loads(json.dumps(obj, default=str))
+
+
+def make_handler(thrift, port, project_dir=None):
+    lock = threading.Lock()  # one paid action at a time from this page
+    state = {"benchmark": None, "spec": None}
+    project_dir = str(Path(project_dir or Path.cwd()).resolve())
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     page = resources.files("thrift_router").joinpath("web/index.html").read_bytes()
 
@@ -57,7 +65,21 @@ def make_handler(thrift, port):
             if url.path == "/":
                 return self._send(200, page, "text/html; charset=utf-8")
             if url.path == "/api/info":
-                return self._send(200, {**thrift.info(), "sessions": list_sessions()})
+                return self._send(200, {**thrift.info(), "sessions": list_sessions(), "project": project_dir,
+                                        "examples": ["invoices", "invoices-hard"]})
+            if url.path == "/api/spending":
+                from . import ledger
+                data = thrift.report_data(int(query.get("days", ["7"])[0]))
+                return self._send(200, _json_safe({**data, "workloads": thrift.workloads, "notices": thrift.notices,
+                                                   "held": ledger.held_reservations()}))
+            if url.path == "/api/audit-report":
+                # serve a saved audit report (only files inside the Thrift audits folder)
+                from . import paths
+                target = Path(query.get("path", [""])[0]).resolve()
+                root = (paths.data_dir() / "audits").resolve()
+                if root in target.parents and target.name == "report.html" and target.exists():
+                    return self._send(200, target.read_bytes(), "text/html; charset=utf-8")
+                return self._send(404, {"error": "not found"})
             if url.path == "/api/report":
                 days = int(query.get("days", ["7"])[0])
                 return self._send(200, thrift.report_data(days))
@@ -83,6 +105,12 @@ def make_handler(thrift, port):
                 return self._send(200, {"ok": True})
             if path == "/api/export":
                 return self._export(body)
+            if path == "/api/audit":
+                return self._audit(body)
+            if path == "/api/benchmark":
+                return self._benchmark(body)
+            if path == "/api/save-rule":
+                return self._save_rule(body)
             return self._send(404, {"error": "not found"})
 
         def _ask(self, body):
@@ -107,6 +135,63 @@ def make_handler(thrift, port):
                     return self._send(500, {"error": f"{type(err).__name__}: {err}"})
             return self._send(200, result.to_dict())
 
+        def _audit(self, body):
+            from .audit.report import run_audit, write_report
+            folder = Path(body.get("project") or project_dir).expanduser()
+            if not folder.is_dir():
+                return self._send(400, {"error": f"Folder not found: {folder}"})
+            with lock:
+                try:
+                    data = run_audit(folder, do_measure=bool(body.get("measure")), on_event=lambda m: None)
+                except (BudgetExceeded, CannotEnforceBudget, SystemExit) as err:
+                    return self._send(402, {"error": str(err)})
+                run_dir, previous = write_report(data)
+            return self._send(200, _json_safe({
+                "findings": data["findings"], "answers": data["answers"], "plan": data["plan"],
+                "calls": len(data["calls"]), "setup": data["setup"]["ranked"], "why": data["why"],
+                "measurement": data.get("measurement"), "report": str(run_dir / "report.html"),
+                "previous": previous["time"] if previous else None, "project": str(folder.resolve())}))
+
+        def _benchmark(self, body):
+            from .benchmark import example_path, load_spec, run_benchmark
+            if not body.get("demo", True) and not thrift.demo and not body.get("confirm_paid"):
+                return self._send(400, {"error": "A live benchmark makes paid calls. Tick the confirmation first."})
+            try:
+                spec = load_spec(example_path(body["example"]) if body.get("example") else body.get("spec"))
+            except (OSError, ValueError, KeyError) as err:
+                return self._send(400, {"error": f"Can't read the benchmark: {err}"})
+            demo = thrift.demo or bool(body.get("demo", True))
+            runner = thrift if demo == thrift.demo else None
+            from . import ledger
+            with lock, tempfile.TemporaryDirectory() as out:
+                ledger_name = ledger.LEDGER_NAME  # a demo run must not switch a live dashboard to the demo ledger
+                try:
+                    report, _ = run_benchmark(spec, demo=demo, thrift=runner, max_usd=float(body.get("max_usd", 2)),
+                                              out=out, on_event=lambda m: None)
+                except (BudgetExceeded, CannotEnforceBudget, ValueError) as err:
+                    return self._send(402, {"error": str(err)})
+                finally:
+                    ledger.LEDGER_NAME = ledger_name
+            state["benchmark"], state["spec"] = report, spec
+            slim = {k: v for k, v in report.items() if k != "rows"}
+            slim["rows"] = {s: [{k: r.get(k) for k in ("input", "status", "cost_usd", "problems", "path", "judge")}
+                                for r in rows] for s, rows in report["rows"].items()}
+            return self._send(200, _json_safe(slim))
+
+        def _save_rule(self, body):
+            from .benchmark import save_rule
+            if not state["benchmark"]:
+                return self._send(400, {"error": "Run a benchmark first."})
+            name = re.sub(r"[^A-Za-z0-9_-]", "_", body.get("name") or "")
+            if not name:
+                return self._send(400, {"error": "Give the rule a name."})
+            try:
+                file, rule = save_rule(name, state["benchmark"], state["spec"], body.get("strategy") or None)
+            except ValueError as err:
+                return self._send(400, {"error": str(err)})
+            thrift.config.setdefault("workloads", {})[name] = rule
+            return self._send(200, {"saved": str(file), "name": name, "route": [r["model"] for r in rule["route"]]})
+
         def _export(self, body):
             fmt = body.get("format", "md")
             if f".{fmt}" not in CONTENT_TYPES:
@@ -124,10 +209,10 @@ def make_handler(thrift, port):
     return Handler
 
 
-def serve(thrift, port=8765, open_browser=True):
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(thrift, port))
+def serve(thrift, port=8765, open_browser=True, project_dir=None):
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(thrift, port, project_dir))
     url = f"http://127.0.0.1:{port}"
-    print(f"🪙 Thrift web page: {url}" + ("  (demo mode)" if thrift.demo else ""))
+    print(f"🪙 Thrift dashboard: {url}" + ("  (demo mode)" if thrift.demo else ""))
     print("Press Ctrl+C to stop.")
     if open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()

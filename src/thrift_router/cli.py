@@ -340,7 +340,7 @@ def main(argv=None):
 
     if args.web:
         from .web import serve
-        serve(thrift, args.port)
+        serve(thrift, args.port, project_dir=Path.cwd())
     elif args.batch_results:
         rows = thrift.batch_collect(args.batch_results, args.out)
         print("⏳ Not finished yet. Try again later." if rows is None else _batch_summary(rows))

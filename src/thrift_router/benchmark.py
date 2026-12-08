@@ -304,6 +304,7 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
             break
         on_event(f"   {i}/{len(inputs)} inputs done (${runner.spent():.4f} spent so far)")
 
+    t.config.get("workloads", {}).pop("__benchmark__", None)  # the temporary rule route is not a saved rule
     summary = {s: summarise(rows, spec) for s, rows in results.items()}
     comparison, evidence, rec = shared_comparison(results, strategies, [i["id"] for i in inputs], spec, stopped)
     report = {"name": spec.get("name", "Benchmark"), "time": datetime.now().isoformat(timespec="seconds"),

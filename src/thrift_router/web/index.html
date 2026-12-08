@@ -3,157 +3,190 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Thrift · spend tokens wisely</title>
+<title>Thrift · find and test Claude savings</title>
 <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 <style>
 :root{
-  --bg:#f6f5f1;--panel:#ffffff;--ink:#1d1c1a;--muted:#6b6862;--line:#e4e1da;
+  --bg:#f6f5f1;--panel:#ffffff;--ink:#1d1c1a;--muted:#6b6862;--line:#e4e1da;--soft:#f0eee8;
   --gold:#c9932b;--gold-soft:#f6ead2;--user:#1d1c1a;--user-ink:#fff;
-  --haiku:#3f9c8f;--sonnet:#3b6fd8;--opus:#7c4ddb;--fable:#c9932b;
+  --haiku:#3f9c8f;--sonnet:#3b6fd8;--opus:#7c4ddb;--fable:#c9932b;--other:#8a857c;
+  --good:#2f8f5b;--good-soft:#e3f2e9;--bad:#c0473f;--bad-soft:#f8e4e2;--warn:#b7791f;--warn-soft:#fbefd9;
   --code-bg:#1e1e1e;--code-ink:#d4d4d4;--radius:14px;
 }
 @media (prefers-color-scheme:dark){:root{
-  --bg:#131312;--panel:#1c1b19;--ink:#efede8;--muted:#9a968e;--line:#2d2b28;
-  --gold-soft:#3a2f1a;--user:#efede8;--user-ink:#131312;
+  --bg:#131312;--panel:#1c1b19;--ink:#efede8;--muted:#9a968e;--line:#2d2b28;--soft:#242320;
+  --gold-soft:#3a2f1a;--user:#efede8;--user-ink:#131312;--good-soft:#16301f;--bad-soft:#3a1d1a;--warn-soft:#3a2c14;
 }}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
-header{display:flex;align-items:center;gap:14px;padding:14px 22px;border-bottom:1px solid var(--line);background:var(--panel)}
-.brand,.badge,header button{white-space:nowrap}
-.brand{font-weight:700;font-size:19px;letter-spacing:-.01em}
-.brand span{color:var(--gold)}
+header{display:flex;align-items:center;gap:14px;padding:12px 22px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+.brand{font-weight:700;font-size:19px;white-space:nowrap}.brand span{color:var(--gold)}
 .tag{color:var(--muted);font-size:13px}
-.badge{background:var(--gold-soft);color:var(--gold);font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px}
-header .grow{flex:1}
-select,button,input{font:inherit;color:inherit}
+.badge{background:var(--gold-soft);color:var(--gold);font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}
+nav{display:flex;gap:4px;margin-left:12px}
+nav button{border:0;background:none;font:inherit;font-weight:600;color:var(--muted);padding:7px 14px;border-radius:9px;cursor:pointer;white-space:nowrap}
+nav button.on{background:var(--ink);color:var(--bg)}
+nav button:hover:not(.on){background:var(--soft)}
+.grow{flex:1}
+select,button,input,textarea{font:inherit;color:inherit}
 .ghost{background:none;border:1px solid var(--line);border-radius:9px;padding:6px 12px;cursor:pointer}
 .ghost:hover{border-color:var(--gold)}
-main{display:grid;grid-template-columns:minmax(0,1fr) 330px;height:calc(100vh - 61px)}
-#chat{display:flex;flex-direction:column;min-height:0}
-#messages{flex:1;overflow:auto;padding:26px 28px 10px}
-.empty{max-width:520px;margin:12vh auto;text-align:center;color:var(--muted)}
-.empty h2{color:var(--ink);font-size:26px;margin:0 0 8px}
-.ladder-pic{display:flex;justify-content:center;gap:8px;margin:22px 0;flex-wrap:wrap}
-.ladder-pic div{padding:8px 12px;border-radius:10px;font-size:13px;font-weight:600;color:#fff}
-.msg{max-width:780px;margin:0 auto 18px}
-.msg.user{display:flex;justify-content:flex-end}
+.primary{background:var(--gold);color:#fff;border:0;border-radius:10px;padding:9px 18px;font-weight:700;cursor:pointer}
+.primary:disabled{opacity:.5;cursor:wait}
+input[type=text],input[type=number]{border:1px solid var(--line);border-radius:9px;padding:8px 11px;background:var(--bg);color:var(--ink);max-width:100%}
+main{max-width:1180px;margin:0 auto;padding:24px 22px 60px}
+section.tab{display:none}section.tab.on{display:block}
+h2{font-size:22px;margin:0 0 4px;letter-spacing:-.01em}
+.lead{color:var(--muted);margin:0 0 18px;max-width:760px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;min-width:0}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:18px}
+.toolbar label{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--muted)}
+.pill{display:inline-block;font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.p-high,.p-none,.p-verified{background:var(--good-soft);color:var(--good)}
+.p-medium,.p-low-risk,.p-inconclusive{background:var(--warn-soft);color:var(--warn)}
+.p-low,.p-test,.p-failed{background:var(--bad-soft);color:var(--bad)}
+.p-invest{background:var(--gold-soft);color:var(--gold)}
+.chips{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;min-width:120px}
+.stat b{display:block;font-size:22px;letter-spacing:-.02em}.stat span{font-size:12.5px;color:var(--muted)}
+.findings{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
+.finding h4{margin:6px 0 6px;font-size:15.5px}
+.finding .where{font:12.5px ui-monospace,Consolas,monospace;color:var(--muted);word-break:break-all;margin-bottom:8px}
+.finding dl{margin:0;display:grid;grid-template-columns:96px 1fr;gap:4px 10px;font-size:13.5px}
+.finding dt{color:var(--muted)}.finding dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.finding .next{margin-top:10px;background:var(--soft);border-radius:9px;padding:8px 10px;font-size:13px}
+.empty{color:var(--muted);text-align:center;padding:40px 10px}
+.checks{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:10px}
+.checks td,.checks th{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.checks th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+details{margin-top:16px}summary{cursor:pointer;font-weight:600}
+.banner{border-radius:11px;padding:10px 14px;margin-bottom:16px;font-size:14px}
+.b-demo{background:var(--gold-soft)}.b-bad{background:var(--bad-soft)}.b-good{background:var(--good-soft)}.b-warn{background:var(--warn-soft)}
+.rec{border:2px solid var(--gold);background:var(--panel);border-radius:var(--radius);padding:16px 18px;margin-bottom:16px}
+.rec h3{margin:0 0 6px}
+.bars{display:flex;flex-direction:column;gap:12px}
+.bar .row{display:flex;justify-content:space-between;font-size:14px;margin-bottom:4px;gap:8px}
+.track{height:12px;background:var(--line);border-radius:99px;overflow:hidden}
+.fill{height:100%;border-radius:99px;transition:width .5s}
+.fill.na{background:repeating-linear-gradient(45deg,var(--line),var(--line) 6px,var(--soft) 6px,var(--soft) 12px)!important;width:100%!important}
+.sub{color:var(--muted);font-size:12.5px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.meter{margin-bottom:14px}.meter .row{display:flex;justify-content:space-between;font-size:14px;margin-bottom:5px}
+.stack{display:flex;height:12px;border-radius:99px;overflow:hidden;background:var(--line)}
+.stack div{height:100%}
+#spark{width:100%;height:90px;display:block}
+.rule{border-top:1px solid var(--line);padding:10px 0}.rule:first-child{border-top:0}
+code,.mono{font-family:ui-monospace,Consolas,"Cascadia Code",monospace;font-size:.92em}
+#chatbox{display:grid;grid-template-rows:1fr auto;height:calc(100vh - 190px);min-height:420px}
+#messages{overflow:auto;padding:6px 2px 10px}
+.msg{max-width:780px;margin:0 auto 16px}.msg.user{display:flex;justify-content:flex-end}
 .msg.user .bubble{background:var(--user);color:var(--user-ink);padding:10px 15px;border-radius:var(--radius) var(--radius) 4px var(--radius);max-width:80%;white-space:pre-wrap}
-.files{font-size:12px;opacity:.75;margin-top:4px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px}
-.label{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;padding:4px 10px;border-radius:99px;color:#fff;margin-bottom:6px}
+.label{display:inline-flex;font-size:12.5px;font-weight:600;padding:4px 10px;border-radius:99px;color:#fff;margin-bottom:6px}
 .why{font-size:12.5px;color:var(--muted);margin:0 0 8px}
 .events{margin:0 0 8px;padding:0;list-style:none;font-size:12.5px;color:var(--muted)}
 .body{overflow-wrap:anywhere}
 .body pre{background:var(--code-bg);color:var(--code-ink);padding:13px 15px;border-radius:10px;overflow:auto;font-size:13px}
-.body code{font-family:ui-monospace,Consolas,"Cascadia Code",monospace}
 .body :not(pre)>code{background:var(--gold-soft);padding:1px 5px;border-radius:5px}
-.body table{border-collapse:collapse}.body td,.body th{border:1px solid var(--line);padding:4px 9px}
 .foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:12px;padding-top:9px;font-size:12.5px;color:var(--muted)}
-.foot .grow{flex:1}
 .foot button{background:none;border:1px solid var(--line);border-radius:7px;padding:2px 8px;cursor:pointer;font-size:12px}
-.foot button:hover{border-color:var(--gold);color:var(--ink)}
-.alert{max-width:780px;margin:0 auto 14px;background:var(--gold-soft);color:var(--ink);border-radius:10px;padding:9px 14px;font-size:13.5px}
-.error{background:#fde8e8;color:#8a1c1c}
-.thinking{color:var(--muted);font-size:14px}
+.note{max-width:780px;margin:0 auto 14px;background:var(--gold-soft);border-radius:10px;padding:9px 14px;font-size:13.5px}
+.note.error{background:var(--bad-soft)}
 .dots::after{content:"";animation:dots 1.2s steps(4) infinite}
 @keyframes dots{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
-#composer{border-top:1px solid var(--line);background:var(--panel);padding:12px 22px 16px}
-.modes{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:9px;max-width:780px;margin-inline:auto}
+#composer{border-top:1px solid var(--line);padding-top:12px}
+.modes{display:flex;gap:6px;flex-wrap:wrap;margin:0 auto 9px;max-width:780px}
 .mode{border:1px solid var(--line);background:none;border-radius:99px;padding:3px 12px;font-size:13px;cursor:pointer}
 .mode.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.mode small{opacity:.6}
 .box{display:flex;gap:8px;align-items:flex-end;max-width:780px;margin:0 auto}
-textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padding:11px 13px;font:inherit;background:var(--bg);color:var(--ink);min-height:46px;max-height:200px}
-textarea:focus{outline:2px solid var(--gold);border-color:transparent}
-.send{background:var(--gold);color:#fff;border:0;border-radius:12px;padding:0 18px;height:46px;font-weight:700;cursor:pointer}
-.send:disabled{opacity:.5;cursor:wait}
+textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padding:11px 13px;background:var(--bg);color:var(--ink);min-height:46px;max-height:200px}
 .attach{height:46px;width:46px;border:1px solid var(--line);border-radius:12px;background:none;cursor:pointer;font-size:18px}
 #chips{max-width:780px;margin:6px auto 0;display:flex;gap:6px;flex-wrap:wrap}
-.chip{font-size:12px;background:var(--gold-soft);border-radius:99px;padding:2px 9px}
-.chip button{border:0;background:none;cursor:pointer;padding:0 0 0 4px}
-aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:20px}
-aside h3{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:22px 0 10px}
-aside h3:first-child{margin-top:0}
-.meter{margin-bottom:12px}
-.meter .row{display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px}
-.track{height:8px;background:var(--line);border-radius:99px;overflow:hidden}
-.fill{height:100%;background:var(--gold);border-radius:99px;transition:width .5s}
-.fill.hot{background:#d9534f}
-.step{display:flex;align-items:center;gap:10px;font-size:13.5px;margin-bottom:7px}
-.dot{width:10px;height:10px;border-radius:50%}
-.step small{color:var(--muted);margin-left:auto}
-.bar{margin-bottom:9px;font-size:13px}
-.bar .row{display:flex;justify-content:space-between;margin-bottom:3px}
-.bar .track{height:10px}
-.big{font-size:26px;font-weight:700;letter-spacing:-.02em}
-.sub{color:var(--muted);font-size:12.5px}
-#spark{width:100%;height:70px;display:block}
-.saving{background:var(--gold-soft);border-radius:10px;padding:10px 12px;font-size:13px;margin-top:10px}
-@media (max-width:860px){main{grid-template-columns:1fr;height:calc(100vh - 53px)}aside{display:none}#messages{padding:18px 12px}
-  header{padding:10px 12px;gap:8px}header .tag{display:none}#newChat{padding:6px 9px}#composer{padding:10px 12px 12px}.msg.user .bubble{max-width:88%}}
+.chip{font-size:12px;background:var(--gold-soft);border-radius:99px;padding:2px 9px}.chip button{border:0;background:none;cursor:pointer}
+@media (max-width:860px){
+  header{padding:10px 12px;gap:8px}header .tag{display:none}nav{margin-left:0;order:3;width:100%;overflow-x:auto}
+  main{padding:16px 12px 50px}.grid2,.grid3{grid-template-columns:1fr}.findings{grid-template-columns:1fr}
+  .finding dl{grid-template-columns:84px 1fr}#chatbox{height:calc(100vh - 210px)}
+}
 </style>
 </head>
 <body>
 <header>
   <div class="brand">🪙 <span>Thrift</span></div>
-  <div class="tag">spend tokens wisely</div>
-  <div id="demo" class="badge" hidden>demo mode</div>
+  <div class="tag">find, test and adopt Claude savings</div>
+  <div id="demo" class="badge" hidden>demo mode · simulated responses</div>
+  <nav id="nav">
+    <button data-tab="audit" class="on">🔎 Audit</button>
+    <button data-tab="bench">⚖️ Benchmark</button>
+    <button data-tab="spend">💷 Spending</button>
+    <button data-tab="chat">💬 Chat</button>
+  </nav>
   <div class="grow"></div>
-  <label class="tag" for="session">Chat</label>
-  <select id="session" class="ghost"></select>
-  <button id="newChat" class="ghost" title="Start a new chat">+ New chat</button>
 </header>
+
 <main>
-  <section id="chat">
-    <div id="messages">
-      <div class="empty" id="empty">
-        <h2>Ask anything.</h2>
-        <div>Thrift tries a cheaper Claude model first when it can, checks the answer and moves up when a required check fails. Every call's cost is recorded.</div>
-        <div class="ladder-pic" id="ladderPic"></div>
-        <div class="sub">Choose a mode below or leave it on Auto, and Haiku will decide.</div>
-      </div>
-    </div>
+<section class="tab on" id="tab-audit">
+  <h2>Find likely savings</h2>
+  <p class="lead">Reads your project and your Claude Code setup. Nothing is changed and no code is run. The free audit makes no paid calls.</p>
+  <div class="toolbar">
+    <input type="text" id="auditPath" size="44" placeholder="project folder">
+    <label><input type="checkbox" id="auditMeasure"> also measure Claude Code (4 tiny capped calls, paid)</label>
+    <button class="primary" id="auditRun">Run free audit</button>
+  </div>
+  <div id="auditOut"><div class="empty">Choose a project folder and run the audit.</div></div>
+</section>
+
+<section class="tab" id="tab-bench">
+  <h2>Test before you switch</h2>
+  <p class="lead">Runs the same inputs through your current setup and cheaper alternatives, then compares the cost per accepted result. Your current setup can win.</p>
+  <div class="toolbar">
+    <select id="benchExample" class="ghost">
+      <option value="invoices">Example: mixed invoices</option>
+      <option value="invoices-hard">Example: hard invoices</option>
+      <option value="">My benchmark file…</option>
+    </select>
+    <input type="text" id="benchSpec" size="34" placeholder="path to bench.json" hidden>
+    <label><input type="checkbox" id="benchDemo" checked> simulated (free)</label>
+    <label>limit $<input type="number" id="benchMax" value="2" min="0.01" step="0.5" style="width:80px"></label>
+    <label id="benchPaidBox" hidden><input type="checkbox" id="benchPaid"> I accept paid calls</label>
+    <button class="primary" id="benchRun">Run benchmark</button>
+  </div>
+  <div id="benchOut"><div class="empty">Run an example to see how a benchmark works.</div></div>
+</section>
+
+<section class="tab" id="tab-spend">
+  <h2>Spending</h2>
+  <p class="lead">What Thrift's own calls cost, what is held back by unresolved calls, and the routing rules you saved.</p>
+  <div id="spendOut"><div class="empty">Loading…</div></div>
+</section>
+
+<section class="tab" id="tab-chat">
+  <div id="chatbox">
+    <div id="messages"><div class="empty" id="chatEmpty">Ask anything. Sending a message makes paid calls (budget-limited).</div></div>
     <div id="composer">
       <div class="modes" id="modes"></div>
       <div class="box">
         <button class="attach" id="attachBtn" title="Attach files (PDF, Word, images, code)">📎</button>
         <input type="file" id="fileInput" multiple hidden>
         <textarea id="prompt" rows="1" placeholder="Type your request… (Enter to send, Shift+Enter for a new line)"></textarea>
-        <button class="send" id="send">Send</button>
+        <button class="primary" id="send" style="height:46px">Send</button>
       </div>
       <div id="chips"></div>
     </div>
-  </section>
-  <aside>
-    <h3>Budget (spent or reserved)</h3>
-    <div class="meter"><div class="row"><span>Today</span><span id="dayTxt"></span></div><div class="track"><div class="fill" id="dayBar"></div></div></div>
-    <div class="meter"><div class="row"><span>This month</span><span id="monthTxt"></span></div><div class="track"><div class="fill" id="monthBar"></div></div></div>
-    <div class="sub" id="fableTxt"></div>
-
-    <h3>The ladder</h3>
-    <div id="ladder"></div>
-
-    <h3>Last 7 days</h3>
-    <div class="big" id="total">$0.00</div>
-    <div class="sub" id="totals"></div>
-    <svg id="spark" viewBox="0 0 280 70" preserveAspectRatio="none"></svg>
-
-    <h3>Who used the money</h3>
-    <div id="byModel"><div class="sub">No requests yet.</div></div>
-    <div class="saving" id="saving" hidden></div>
-  </aside>
+  </div>
+</section>
 </main>
 
 <script>
-const COLOURS = {haiku:"var(--haiku)", sonnet:"var(--sonnet)", opus:"var(--opus)", fable:"var(--fable)"};
-const colourFor = name => COLOURS[Object.keys(COLOURS).find(k => name.toLowerCase().includes(k))] || "var(--muted)";
 const $ = id => document.getElementById(id);
-const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const md = text => (window.marked && window.DOMPurify) ? DOMPurify.sanitize(marked.parse(text)) : `<pre style="white-space:pre-wrap">${esc(text)}</pre>`;
-const money = n => (n === null || n === undefined) ? "unknown" : "$" + n.toFixed(n < 1 ? 4 : 2);
-
-let mode = "", files = [], busy = false;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const md = t => (window.marked && window.DOMPurify) ? DOMPurify.sanitize(marked.parse(t)) : `<pre style="white-space:pre-wrap">${esc(t)}</pre>`;
+const money = n => (n === null || n === undefined) ? "unknown" : "$" + Number(n).toFixed(n < 1 ? 4 : 2);
+const COLOURS = {haiku:"var(--haiku)", sonnet:"var(--sonnet)", opus:"var(--opus)", fable:"var(--fable)"};
+const colourFor = name => COLOURS[Object.keys(COLOURS).find(k => String(name).toLowerCase().includes(k))] || "var(--other)";
+let INFO = {};
 
 async function api(path, body) {
   const opts = body ? {method:"POST", headers:{"Content-Type":"application/json","X-Thrift":"1"}, body:JSON.stringify(body)} : {};
@@ -162,159 +195,209 @@ async function api(path, body) {
   return {status: res.status, data: await res.json()};
 }
 
-// ---------------- start-up
+$("nav").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section.tab").forEach(s => s.classList.toggle("on", s.id === "tab-" + b.dataset.tab));
+  if (b.dataset.tab === "spend") loadSpending();
+};
+
 async function init() {
   const {data} = await api("/api/info");
+  INFO = data;
   $("demo").hidden = !data.demo;
-  $("ladder").innerHTML = data.ladder.map(r =>
-    `<div class="step"><span class="dot" style="background:${colourFor(r.model)}"></span>${esc(r.model)}<small>step ${r.step} · ${esc(r.effort)}</small></div>`).join("")
-    + (data.receptionist ? `<div class="step"><span class="dot" style="background:var(--haiku)"></span>${esc(data.receptionist)}<small>receptionist</small></div>` : "");
-  $("ladderPic").innerHTML = data.ladder.map(r => `<div style="background:${colourFor(r.model)}">${esc(r.model)} · ${esc(r.effort)}</div>`).join("<span>→</span>");
-  const modes = [["", "Auto"], ...Object.entries(data.modes).map(([k, m]) => [k, k])];
-  $("modes").innerHTML = modes.map(([k, label]) => {
-    const step = k ? `<small> · step ${data.modes[k].start_step}</small>` : "";
-    return `<button class="mode${k === mode ? " on" : ""}" data-mode="${esc(k)}">${esc(label)}${step}</button>`;
-  }).join("");
-  const sessions = Array.from(new Set(["web", ...data.sessions]));
-  $("session").innerHTML = sessions.map(s => `<option>${esc(s)}</option>`).join("");
-  await loadHistory();
-  await refreshReport();
+  $("auditPath").value = data.project || "";
+  if (data.demo) { $("benchDemo").checked = true; $("benchDemo").disabled = true; }
+  const modes = [["", "Auto"], ...Object.keys(data.modes).map(k => [k, k])];
+  $("modes").innerHTML = modes.map(([k, l]) => `<button class="mode${k ? "" : " on"}" data-mode="${esc(k)}">${esc(l)}</button>`).join("");
 }
 
-$("modes").addEventListener("click", e => {
-  const b = e.target.closest(".mode"); if (!b) return;
-  mode = b.dataset.mode;
-  document.querySelectorAll(".mode").forEach(x => x.classList.toggle("on", x === b));
-});
+// ============================== AUDIT
+const confPill = c => `<span class="pill p-${c === "high" ? "high" : c === "medium" ? "medium" : "low"}">${esc(c)} confidence</span>`;
+const riskPill = r => `<span class="pill ${r === "none" ? "p-none" : r === "low" ? "p-low-risk" : "p-test"}">risk: ${esc(r)}</span>`;
 
-// ---------------- sessions
-async function loadHistory() {
-  $("messages").querySelectorAll(".msg,.alert").forEach(n => n.remove());
-  const {data} = await api("/api/history?session=" + encodeURIComponent($("session").value));
-  $("empty").hidden = data.messages.length > 0;
-  for (const m of data.messages) {
-    if (m.role === "user") addUser(m.content, []);
-    else addAnswer({answer: m.content, label: "earlier answer", model: "", events: [], cost_usd: null});
-  }
+$("auditRun").onclick = async () => {
+  const btn = $("auditRun"); btn.disabled = true; btn.textContent = "Auditing…";
+  $("auditOut").innerHTML = '<div class="empty">Reading files<span class="dots"></span></div>';
+  const {status, data} = await api("/api/audit", {project: $("auditPath").value, measure: $("auditMeasure").checked});
+  btn.disabled = false; btn.textContent = "Run free audit";
+  if (status !== 200) { $("auditOut").innerHTML = `<div class="banner b-bad">❌ ${esc(data.error)}</div>`; return; }
+  const f = data.findings;
+  const investigate = f.filter(x => x.kind === "investigate").length;
+  const m = data.measurement;
+  let html = `<div class="chips">
+    <div class="stat"><b>${f.length}</b><span>findings</span></div>
+    <div class="stat"><b>${investigate}</b><span>🔬 to investigate</span></div>
+    <div class="stat"><b>${data.calls}</b><span>model call sites</span></div>
+    <div class="stat"><b>${esc(data.plan)}</b><span>plan (decided automatically)</span></div>
+    ${m && m.baseline_tokens ? `<div class="stat"><b>${m.baseline_tokens.toLocaleString()}</b><span>tokens on a tiny call vs ${m.minimal_tokens.toLocaleString()} stripped down</span></div>` : ""}
+  </div>`;
+  if (data.previous) html += `<div class="banner b-warn">🔁 Compared with your audit from ${esc(data.previous)}: open the full report for before → after numbers.</div>`;
+  html += f.length ? `<div class="findings">${f.map(x => `
+    <div class="card finding">
+      <div>${x.kind === "investigate" ? '<span class="pill p-invest">🔬 investigate</span> ' : ""}${confPill(x.confidence)} ${riskPill(x.risk)}</div>
+      <h4>${esc(x.issue)}</h4>
+      <div class="where">${esc(x.where)}</div>
+      <dl><dt>Evidence</dt><dd>${esc(x.evidence)}</dd>
+          <dt>Fix</dt><dd>${esc(x.fix)}</dd>
+          <dt>Impact</dt><dd>${esc(x.saving)}</dd>
+          ${x.missing && x.missing !== "-" ? `<dt>Unknown</dt><dd>${esc(x.missing)}</dd>` : ""}</dl>
+      ${x.next_test && x.next_test !== "-" ? `<div class="next">▶️ <b>Next test:</b> ${esc(x.next_test)}</div>` : ""}
+    </div>`).join("")}</div>` : `<div class="empty">No waste found in the recognised calls. 🎉</div>`;
+  const answers = Object.entries(data.answers);
+  html += `<details><summary>The 11 checks</summary><table class="checks"><tr><th>#</th><th>Answer</th><th>Evidence</th></tr>
+    ${answers.map(([n, [a, ev]]) => `<tr><td>${n}</td><td><span class="pill ${a === "found" ? "p-failed" : a === "not found" ? "p-verified" : "p-inconclusive"}">${esc(a)}</span></td><td>${esc(ev)}</td></tr>`).join("")}</table></details>
+    <details><summary>Why the audit did it this way</summary><ul>${data.why.map(w => `<li>${md(w).replace(/^<p>|<\/p>\s*$/g, "")}</li>`).join("")}</ul></details>
+    <p class="sub">Full report: <a href="/api/audit-report?path=${encodeURIComponent(data.report)}" target="_blank">open report</a> · saved at <span class="mono">${esc(data.report)}</span></p>`;
+  $("auditOut").innerHTML = html;
+};
+
+// ============================== BENCHMARK
+$("benchExample").onchange = () => { $("benchSpec").hidden = !!$("benchExample").value; };
+$("benchDemo").onchange = () => { $("benchPaidBox").hidden = $("benchDemo").checked; };
+
+$("benchRun").onclick = async () => {
+  const btn = $("benchRun"); btn.disabled = true; btn.textContent = "Running…";
+  $("benchOut").innerHTML = '<div class="empty">Running every strategy on every input<span class="dots"></span></div>';
+  const body = {example: $("benchExample").value || null, spec: $("benchSpec").value || null,
+                demo: $("benchDemo").checked, max_usd: parseFloat($("benchMax").value || "2"), confirm_paid: $("benchPaid").checked};
+  const {status, data} = await api("/api/benchmark", body);
+  btn.disabled = false; btn.textContent = "Run benchmark";
+  if (status !== 200) { $("benchOut").innerHTML = `<div class="banner b-bad">❌ ${esc(data.error)}</div>`; return; }
+  renderBench(data);
+};
+
+function renderBench(r) {
+  const ev = r.evidence, rec = r.recommendation, cmp = r.comparison;
+  const strategies = Object.keys(cmp);
+  const perVals = strategies.map(s => cmp[s].cost_per_accepted_usd).filter(v => v !== null);
+  const maxPer = Math.max(...perVals, 1e-9);
+  let html = r.demo ? `<div class="banner b-demo">⚠️ <b>Simulated responses.</b> These numbers show how the benchmark works. They are not live results and say nothing about real model quality or savings.</div>` : "";
+  if (r.stopped) html += `<div class="banner b-warn">🛑 ${esc(r.stopped)}</div>`;
+  const insufficient = rec.status === "insufficient_evidence";
+  html += `<div class="rec"><h3>${insufficient ? "⚠️ Insufficient evidence" : rec.strategy ? "✅ Recommended: " + esc(rec.strategy) : "No recommendation"}</h3>
+    <div>${esc(rec.why)}</div>
+    <div class="sub" style="margin-top:6px">Evidence: ${ev.planned} planned · <b>${ev.shared} completed by every strategy</b> · ${ev.excluded} excluded · minimum ${ev.min_shared_cases}. This describes what happened on this sample only.</div>
+    ${ev.excluded_inputs.length ? `<ul class="sub">${ev.excluded_inputs.map(x => `<li>${esc(x.input)}: ${esc(x.reason)}</li>`).join("")}</ul>` : ""}
+  </div>`;
+  html += `<div class="grid2"><div class="card"><h3 style="margin-top:0">Cost per accepted result</h3><div class="bars">${strategies.map(s => {
+      const v = cmp[s], per = v.cost_per_accepted_usd, pct = per === null ? 0 : per / maxPer * 100;
+      const colour = s === "baseline" ? "var(--ink)" : s.startsWith("rule:") ? "var(--haiku)" : s === "thrift" ? "var(--gold)" : colourFor(s);
+      return `<div class="bar"><div class="row"><span><b>${esc(s)}</b>${s === rec.strategy ? " ✅" : ""}</span><span>${per === null ? "unavailable" : money(per)}</span></div>
+        <div class="track"><div class="fill${per === null ? " na" : ""}" style="width:${pct}%;background:${colour}"></div></div>
+        <div class="sub">accepted ${v.accepted}/${v.attempted}${v.accepted_by_judge ? ` (${v.accepted_by_judge} by judge)` : ""} · failed ${v.failed} · inconclusive ${v.inconclusive}</div></div>`;
+    }).join("")}</div><p class="sub">Lower is better. Failed attempts are included in the cost. Compared on shared inputs only.</p></div>
+    <div class="card"><h3 style="margin-top:0">Everything that ran</h3><table class="checks"><tr><th>Strategy</th><th>Spent (all)</th><th>Time</th><th>Models</th></tr>
+      ${Object.entries(r.strategies).map(([s, v]) => `<tr><td>${esc(s)}</td><td>${money(v.total_cost_usd)}${v.unknown_cost_items ? " + unknown" : ""}</td><td>${v.latency_ms_mean ?? "-"} ms</td><td class="mono sub">${esc(v.model_ids.join(", "))}</td></tr>`).join("")}
+    </table><p class="sub">Prices: ${esc(r.pricing_version)}${r.judge_model ? ` · judging (separate): ${money(r.judge_cost_usd)}` : ""}</p>
+    ${Object.values(r.strategies).some(v => v.monthly_projection) ? `<p class="sub">${Object.entries(r.strategies).filter(([, v]) => v.monthly_projection).map(([s, v]) => `${esc(s)}: about ${money(v.monthly_projection.cost_usd)} a month at ${v.monthly_projection.volume.toLocaleString()} inputs`).join(" · ")} (assumes inputs like this sample; not a measurement)</p>` : ""}
+    </div></div>`;
+  const fails = strategies.flatMap(s => (r.rows[s] || []).filter(x => x.status !== "verified" && x.status !== "accepted_by_judge").map(x => [s, x]));
+  html += `<details${fails.length ? " open" : ""}><summary>Failures by input (${fails.length})</summary><table class="checks"><tr><th>Strategy</th><th>Input</th><th>Result</th><th>Problem</th></tr>
+    ${fails.map(([s, x]) => `<tr><td>${esc(s)}</td><td>${esc(x.input)}</td><td><span class="pill p-${x.status === "failed" ? "failed" : "inconclusive"}">${esc(x.status)}</span></td><td>${esc(x.problems || "")}</td></tr>`).join("")}</table></details>`;
+  const canSave = rec.strategy && rec.status === "ok" && !["baseline", "thrift"].includes(rec.strategy);
+  html += `<div class="card" style="margin-top:16px"><b>Adopt the result</b>
+    ${canSave ? `<div class="toolbar" style="margin:10px 0 0"><input type="text" id="ruleName" placeholder="rule name, e.g. extract_invoice_fields" size="34">
+        <button class="primary" id="ruleSave">Save "${esc(rec.strategy)}" as a rule</button></div>
+        <p class="sub">The models are pinned. Use it with <code>thrift.ask(text, workload="NAME")</code>; no paid sorting call.${r.demo ? " Saved from a simulated run: re-run it live before relying on it." : ""}</p>`
+      : `<p class="sub">${insufficient ? "No rule can be saved from a run with insufficient evidence." : rec.strategy === "baseline" ? "Your current setup won, so there is nothing to change." : rec.strategy === "thrift" ? "The automatic route can't be pinned; benchmark a rule:A>B route to save one." : "Nothing to save."}</p>`}
+    <div id="ruleMsg"></div></div>`;
+  $("benchOut").innerHTML = html;
+  if (canSave) $("ruleSave").onclick = async () => {
+    const {status, data} = await api("/api/save-rule", {name: $("ruleName").value});
+    $("ruleMsg").innerHTML = status === 200 ? `<div class="banner b-good" style="margin-top:10px">💾 Saved <b>${esc(data.name)}</b>: ${esc(data.route.join(" → "))}</div>`
+                                            : `<div class="banner b-bad" style="margin-top:10px">❌ ${esc(data.error)}</div>`;
+  };
 }
-$("session").addEventListener("change", loadHistory);
-$("newChat").addEventListener("click", () => {
-  const name = prompt("Name for the new chat:", "chat-" + new Date().toISOString().slice(5, 16).replace(/[-:T]/g, ""));
-  if (!name) return;
-  const opt = document.createElement("option"); opt.textContent = name.replace(/[^\w-]/g, "_");
-  $("session").appendChild(opt); $("session").value = opt.textContent; loadHistory();
-});
 
-// ---------------- files
+// ============================== SPENDING
+async function loadSpending() {
+  const {data: d} = await api("/api/spending?days=14");
+  const b = d.budget, s = d.spend, held = d.held || [];
+  const heldTotal = held.reduce((a, h) => a + h.amount_usd, 0);
+  const meter = (label, used, limit) => {
+    if (!limit) return "";
+    const confirmed = Math.max(used - heldTotal, 0);
+    const pc = Math.min(confirmed / limit * 100, 100), ph = Math.min(heldTotal / limit * 100, 100 - pc);
+    return `<div class="meter"><div class="row"><span>${label}</span><span>${money(used)} of ${money(limit)}</span></div>
+      <div class="stack"><div style="width:${pc}%;background:var(--gold)"></div><div style="width:${ph}%;background:var(--warn);opacity:.55"></div></div></div>`;
+  };
+  const maxDay = Math.max(...d.daily.map(x => x.cost), 1e-9), w = 280 / d.daily.length;
+  const models = Object.entries(d.by_model);
+  const workloads = Object.entries(d.workloads || {}).filter(([n]) => !n.startsWith("__"));
+  $("spendOut").innerHTML = `
+    <div class="grid3">
+      <div class="card"><h3 style="margin-top:0">Budget</h3>
+        ${meter("Today", s.today, b.daily_usd)}${meter("This month", s.month, b.monthly_usd)}
+        <div class="sub">Gold: confirmed. Amber: held (an upper bound, not spending). Strict limits: ${b.strict === false ? "off" : "on"}.</div>
+        <div class="sub">Fable today: ${s.fable_today} of ${b.fable_calls_per_day} calls</div></div>
+      <div class="card"><h3 style="margin-top:0">Last 14 days</h3><div style="font-size:26px;font-weight:700">${money(d.total_cost)}</div>
+        <div class="sub">${d.requests} requests · ${d.calls} calls · ${d.tokens.toLocaleString()} tokens${d.unknown_cost_calls ? ` · ⚠️ ${d.unknown_cost_calls} unknown` : ""}</div>
+        <div class="sub">${money(d.calculated_cost)} from exact tariffs${d.estimated_cost ? ` · ${money(d.estimated_cost)} estimated` : ""}${d.provider_reported_cost ? ` · ${money(d.provider_reported_cost)} reported by Claude Code` : ""} · prices ${esc(d.pricing_version)}</div>
+        <svg id="spark" viewBox="0 0 280 90" preserveAspectRatio="none">${d.daily.map((x, i) => { const h = Math.max(x.cost / maxDay * 80, x.cost ? 3 : 1);
+          return `<rect x="${i * w + 2}" y="${88 - h}" width="${w - 4}" height="${h}" rx="3" fill="var(--gold)" opacity="${x.cost ? 1 : .25}"><title>${x.day}: ${money(x.cost)}</title></rect>`; }).join("")}</svg></div>
+      <div class="card"><h3 style="margin-top:0">Who used the money</h3>${models.length ? models.map(([n, m]) => { const pct = d.total_cost ? m.cost / d.total_cost * 100 : 0;
+          return `<div style="margin-bottom:9px"><div style="display:flex;justify-content:space-between;font-size:13.5px"><span>${esc(n)}</span><span>${money(m.cost)} · ${pct.toFixed(0)}%</span></div>
+          <div class="track" style="height:9px"><div class="fill" style="width:${pct}%;background:${colourFor(n)}"></div></div></div>`; }).join("") : '<div class="sub">No calls yet.</div>'}</div>
+    </div>
+    <div class="grid2" style="margin-top:16px">
+      <div class="card"><h3 style="margin-top:0">⏳ Budget held (${money(heldTotal)})</h3>
+        ${held.length ? held.map(h => `<div class="rule"><b>${money(h.amount_usd)}</b> · ${esc(h.status)}<div class="sub mono">${esc(h.detail)}</div></div>`).join("")
+          + `<p class="sub">Held amounts are upper bounds, not spending. For a batch, check the Claude Console, then run <code>thrift-router batch-resolve REF --batch-id ID</code> or <code>--not-accepted</code>.</p>`
+          : '<div class="sub">Nothing is held.</div>'}</div>
+      <div class="card"><h3 style="margin-top:0">📌 Saved rules</h3>
+        ${(d.notices || []).map(n => `<div class="banner b-warn">ℹ️ ${esc(n)}</div>`).join("")}
+        ${workloads.length ? workloads.map(([n, r]) => `<div class="rule"><b>${esc(n)}</b> · ${esc(r.route.map(x => x.model).join(" → "))}
+          <div class="sub">required: ${esc((r.required_checks || []).join(", ") || "none")}${r.validated ? ` · validated ${esc(r.validated.date)} (${esc(r.validated.accepted)}${r.validated.demo ? ", simulated" : ""})` : ""}</div></div>`).join("")
+          : '<div class="sub">No rules yet. Run a benchmark and save the winner.</div>'}</div>
+    </div>`;
+}
+
+// ============================== CHAT
+let mode = "", files = [], busy = false;
+$("modes").onclick = e => { const b = e.target.closest(".mode"); if (!b) return; mode = b.dataset.mode;
+  document.querySelectorAll(".mode").forEach(x => x.classList.toggle("on", x === b)); };
 $("attachBtn").onclick = () => $("fileInput").click();
 $("fileInput").onchange = async e => {
-  for (const f of e.target.files) {
-    const data = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result.split(",")[1]); fr.readAsDataURL(f); });
-    files.push({name: f.name, data});
-  }
+  for (const f of e.target.files) files.push({name: f.name, data: await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result.split(",")[1]); fr.readAsDataURL(f); })});
   e.target.value = ""; drawChips();
 };
-function drawChips() {
-  $("chips").innerHTML = files.map((f, i) => `<span class="chip">📄 ${esc(f.name)}<button data-i="${i}">✕</button></span>`).join("");
-}
+function drawChips() { $("chips").innerHTML = files.map((f, i) => `<span class="chip">📄 ${esc(f.name)}<button data-i="${i}">✕</button></span>`).join(""); }
 $("chips").onclick = e => { if (e.target.dataset.i) { files.splice(+e.target.dataset.i, 1); drawChips(); } };
-
-// ---------------- messages
-function scrollDown() { $("messages").scrollTop = $("messages").scrollHeight; }
-function addUser(text, names) {
-  $("empty").hidden = true;
-  const d = document.createElement("div"); d.className = "msg user";
-  d.innerHTML = `<div class="bubble">${esc(text)}${names.length ? `<div class="files">📎 ${names.map(esc).join(", ")}</div>` : ""}</div>`;
-  $("messages").appendChild(d); scrollDown();
-}
+const scrollDown = () => { $("messages").scrollTop = $("messages").scrollHeight; };
+function addUser(text, names) { $("chatEmpty").hidden = true; const d = document.createElement("div"); d.className = "msg user";
+  d.innerHTML = `<div class="bubble">${esc(text)}${names.length ? `<div class="sub">📎 ${names.map(esc).join(", ")}</div>` : ""}</div>`; $("messages").appendChild(d); scrollDown(); }
+function addNote(text, cls = "") { const d = document.createElement("div"); d.className = "note " + cls; d.textContent = text; $("messages").appendChild(d); scrollDown(); return d; }
 function addAnswer(r) {
   const d = document.createElement("div"); d.className = "msg";
-  const [labelMain, labelWhy] = r.label.replace("🔹 ", "").split("   (");
-  const events = (r.events || []).filter(e => !e.startsWith("🔔"));
-  d.innerHTML = `<div class="card">
-      <div class="label" style="background:${r.model ? colourFor(r.model) : "var(--muted)"}">${esc(labelMain)}</div>
-      ${labelWhy ? `<p class="why">${esc(labelWhy.replace(/\)$/, ""))}</p>` : ""}
-      ${events.length ? `<ul class="events">${events.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
-      <div class="body">${md(r.answer)}</div>
-      <div class="foot">
-        ${r.label !== "earlier answer" ? `<span>💷 ${money(r.cost_usd)}${r.cost_complete === false ? " + unknown" : ""} · ${esc(r.status || "")}</span>` : ""}
-        <span class="grow"></span>
-        <button data-act="copy">Copy</button>
-        <button data-act="md">.md</button><button data-act="html">.html</button><button data-act="docx">.docx</button>
-      </div></div>`;
-  d.querySelector(".foot").onclick = e => action(e.target.dataset.act, r.answer);
-  $("messages").appendChild(d);
-  for (const a of r.alerts || []) addNote("🔔 " + a);
-  scrollDown();
+  const [main, why] = r.label.replace("🔹 ", "").split("   (");
+  d.innerHTML = `<div class="card"><div class="label" style="background:${colourFor(r.model)}">${esc(main)}</div>
+    ${why ? `<p class="why">${esc(why.replace(/\)$/, ""))}</p>` : ""}
+    ${(r.events || []).length ? `<ul class="events">${r.events.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
+    <div class="body">${md(r.answer)}</div>
+    <div class="foot"><span>💷 ${money(r.cost_usd)}${r.cost_complete === false ? " + unknown" : ""} · ${esc(r.status)}</span><span class="grow"></span>
+      <button data-act="copy">Copy</button><button data-act="md">.md</button><button data-act="html">.html</button><button data-act="docx">.docx</button></div></div>`;
+  d.querySelector(".foot").onclick = async e => { const act = e.target.dataset.act; if (!act) return;
+    if (act === "copy") return navigator.clipboard.writeText(r.answer);
+    const res = await api("/api/export", {text: r.answer, format: act});
+    if (!res.ok) return addNote((await res.json()).error, "error");
+    const a = Object.assign(document.createElement("a"), {href: URL.createObjectURL(await res.blob()), download: "thrift-answer." + act}); a.click(); };
+  $("messages").appendChild(d); (r.alerts || []).forEach(a => addNote("🔔 " + a)); scrollDown();
 }
-function addNote(text, cls = "") {
-  const d = document.createElement("div"); d.className = "alert " + cls; d.textContent = text;
-  $("messages").appendChild(d); scrollDown(); return d;
-}
-async function action(act, text) {
-  if (!act) return;
-  if (act === "copy") { await navigator.clipboard.writeText(text); return; }
-  const res = await api("/api/export", {text, format: act});
-  if (!res.ok) { addNote((await res.json()).error, "error"); return; }
-  const url = URL.createObjectURL(await res.blob());
-  const a = Object.assign(document.createElement("a"), {href: url, download: "thrift-answer." + act});
-  a.click(); URL.revokeObjectURL(url);
-}
-
-// ---------------- send
 async function send(allowOver = false, again = null) {
-  const req = again || {prompt: $("prompt").value.trim(), mode, files: [...files], session: $("session").value};
+  const req = again || {prompt: $("prompt").value.trim(), mode, files: [...files], session: "web"};
   if (!req.prompt || busy) return;
   busy = true; $("send").disabled = true;
-  if (!again) { addUser(req.prompt, req.files.map(f => f.name)); $("prompt").value = ""; files = []; drawChips(); grow(); }
-  const wait = addNote(req.mode ? `Starting at the ${req.mode} mode step` : "Haiku is sorting the request (a small paid call)", "thinking");
-  wait.innerHTML += '<span class="dots"></span>';
+  if (!again) { addUser(req.prompt, req.files.map(f => f.name)); $("prompt").value = ""; files = []; drawChips(); }
+  const wait = addNote(req.mode ? `Starting at the ${req.mode} mode step` : "Haiku is sorting the request (a small paid call)"); wait.innerHTML += '<span class="dots"></span>';
   const {status, data} = await api("/api/ask", {...req, allow_over_budget: allowOver});
   wait.remove(); busy = false; $("send").disabled = false;
   if (status === 402 && data.budget && confirm(data.error + "\n\nContinue anyway?")) return send(true, req);
-  if (status !== 200) { addNote("❌ " + data.error, "error"); return; }
+  if (status !== 200) return addNote("❌ " + data.error, "error");
   addAnswer(data);
-  refreshReport();
 }
 $("send").onclick = () => send();
 $("prompt").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
-function grow() { const t = $("prompt"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 200) + "px"; }
-$("prompt").addEventListener("input", grow);
-
-// ---------------- live cost panel
-async function refreshReport() {
-  const {data: d} = await api("/api/report?days=7");
-  const b = d.budget, s = d.spend;
-  const meter = (bar, txt, used, limit) => {
-    const pct = limit ? Math.min(used / limit * 100, 100) : 0;
-    $(bar).style.width = pct + "%"; $(bar).classList.toggle("hot", pct >= 80);
-    $(txt).textContent = `${money(used)} of ${money(limit)}`;
-  };
-  meter("dayBar", "dayTxt", s.today, b.daily_usd);
-  meter("monthBar", "monthTxt", s.month, b.monthly_usd);
-  $("fableTxt").textContent = `Fable today: ${s.fable_today} of ${b.fable_calls_per_day} calls`;
-  $("total").textContent = money(d.total_cost);
-  $("totals").textContent = `${d.requests} requests · ${d.calls} API calls · ${d.tokens.toLocaleString()} tokens`;
-
-  const max = Math.max(...d.daily.map(x => x.cost), 0.000001), w = 280 / d.daily.length;
-  $("spark").innerHTML = d.daily.map((x, i) => {
-    const h = Math.max(x.cost / max * 62, x.cost ? 3 : 1);
-    return `<rect x="${i * w + 3}" y="${68 - h}" width="${w - 6}" height="${h}" rx="3" fill="var(--gold)" opacity="${x.cost ? 1 : .25}"><title>${x.day}: ${money(x.cost)}</title></rect>`;
-  }).join("");
-
-  const models = Object.entries(d.by_model);
-  $("byModel").innerHTML = models.length ? models.map(([name, m]) => {
-    const pct = d.total_cost ? m.cost / d.total_cost * 100 : 0;
-    return `<div class="bar"><div class="row"><span>${esc(name)}</span><span>${money(m.cost)} · ${pct.toFixed(0)}%</span></div>
-      <div class="track"><div class="fill" style="width:${pct}%;background:${colourFor(name)}"></div></div>
-      <div class="sub">${m.calls} call${m.calls === 1 ? "" : "s"} · ${m.tokens.toLocaleString()} tokens</div></div>`;
-  }).join("") : '<div class="sub">No requests yet.</div>';
-
-  $("saving").hidden = !d.calls || d.opus_repriced_hypothetical === null;
-  $("saving").innerHTML = `💡 Hypothetical: the final answers' tokens repriced at the Opus rate would be <b>${money(d.opus_repriced_hypothetical)}</b>. `
-    + `This is not a measurement; use <code>thrift-router compare</code> to test a real alternative.`
-    + (d.unknown_cost_calls ? ` ⚠️ ${d.unknown_cost_calls} call(s) have an unknown cost.` : "");
-}
 
 init();
 </script>

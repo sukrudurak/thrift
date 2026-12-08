@@ -10,7 +10,9 @@ Thrift helps you answer that question in three steps:
 
 Every paid call Thrift makes is budget-limited and recorded, with its cost attributed to the request that caused it.
 
-![Thrift web page](https://raw.githubusercontent.com/sukrudurak/thrift/main/docs/web-page.png)
+![Thrift dashboard: benchmark tab](https://raw.githubusercontent.com/sukrudurak/thrift/main/docs/dashboard-benchmark.png)
+
+*The dashboard's Benchmark tab in demo mode (simulated responses).*
 
 ## 🚀 Quick start (free, offline)
 
@@ -136,11 +138,30 @@ if result.status != "verified":
 
 **What Thrift can enforce, and what it depends on:** for every call Thrift itself makes (requests, chat, web, MCP, batches, compare, benchmark, and audit test calls when you use an API key), it never dispatches a call whose reserved upper bound could pass your limit. That bound is calculated from **the tariffs or ceilings in your settings**. If they are lower than what the provider really charges, the money spent can be higher than the limit. Thrift doesn't fetch prices: the defaults were copied from Anthropic's pricing page on 7 December 2026, so check them. Thrift **can't** cap spending inside your own baseline function or your normal Claude Code sessions. Demo mode uses clearly labelled fixture prices.
 
+## 🖥️ The dashboard
+
+```bash
+cd your-project
+thrift-router --web            # opens http://127.0.0.1:8765 (add --demo to try it free)
+```
+
+A local page with four tabs:
+
+| Tab | What it does |
+|---|---|
+| 🔎 **Audit** | Runs the free audit on a folder and shows each finding as a card: confidence, risk, potential impact, what's unknown and the next test |
+| ⚖️ **Benchmark** | Runs an example or your own `bench.json`, charts the cost per accepted result, shows the evidence and failures, and saves the winner as a rule |
+| 💷 **Spending** | Budget (confirmed and held), the last 14 days, who used the money, held reservations and your saved rules |
+| 💬 **Chat** | Ask questions through the router (paid) |
+
+The page only listens on your own computer. Paid actions are labelled, and a live benchmark needs a tick to confirm paid calls.
+
+![Thrift dashboard: audit tab](https://raw.githubusercontent.com/sukrudurak/thrift/main/docs/dashboard-audit.png)
+
 ## 🖥️ Other ways to use it
 
 ```bash
 thrift-router                        # chat with memory (paid)
-thrift-router --web                  # local web page on 127.0.0.1 (paid when you send)
 thrift-router -m code "a CSV to JSON converter"
 thrift-router -f report.pdf -s summary.docx "Summarise this"
 thrift-router --batch prompts.txt    # Batch API, half price, budget reserved up front, never retried
