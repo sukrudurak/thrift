@@ -109,7 +109,7 @@ def test_two_threads_cannot_spend_the_same_allowance():
     assert peak <= 0.12
 
 
-def _child(home, queue):
+def _child(home, queue, barrier):
     os.environ["THRIFT_HOME"] = home
     from thrift_router import paths as p
     p.set_data_dir(home)
@@ -117,8 +117,10 @@ def _child(home, queue):
     _s.path.insert(0, str(Path(__file__).parent))
     from conftest import SlowClient as Slow
     from thrift_router import BudgetExceeded as BE, Thrift as T
+    t = T(client=Slow(2.0), config=_limit_for_one_request())
+    barrier.wait(60)  # both processes start the request at the same moment
     try:
-        T(client=Slow(0.8), config=_limit_for_one_request()).ask("Write a poem", mode="write", use_learning=False)
+        t.ask("Write a poem", mode="write", use_learning=False)
         queue.put("ok")
     except BE:
         queue.put("blocked")
@@ -126,13 +128,13 @@ def _child(home, queue):
 
 def test_two_processes_cannot_spend_the_same_allowance(data_dir):
     ctx = multiprocessing.get_context("spawn")
-    queue = ctx.Queue()
-    procs = [ctx.Process(target=_child, args=(str(data_dir), queue)) for _ in range(2)]
+    queue, barrier = ctx.Queue(), ctx.Barrier(2)
+    procs = [ctx.Process(target=_child, args=(str(data_dir), queue, barrier)) for _ in range(2)]
     for p in procs:
         p.start()
     for p in procs:
-        p.join(60)
-    assert sorted(queue.get(timeout=5) for _ in procs) == ["blocked", "ok"]
+        p.join(120)
+    assert sorted(queue.get(timeout=10) for _ in procs) == ["blocked", "ok"]
 
 
 # ---------------------------------------------------------------- 3. collecting a batch twice records one charge per item
@@ -212,6 +214,6 @@ CLI_EXAMPLES = [
 @pytest.mark.parametrize("args", CLI_EXAMPLES, ids=lambda a: " ".join(a)[:40])
 def test_published_cli_examples_run(args, tmp_path, data_dir):
     cmd = [sys.executable, "-m", "thrift_router"] + [a.replace("{tmp}", str(tmp_path)) for a in args]
-    done = subprocess.run(cmd, capture_output=True, text=True, timeout=120,
-                          env={**os.environ, "THRIFT_HOME": str(data_dir)})
+    done = subprocess.run(cmd, capture_output=True, text=True, timeout=120, encoding="utf-8", errors="replace",
+                          env={**os.environ, "THRIFT_HOME": str(data_dir), "PYTHONIOENCODING": "cp1252"})
     assert done.returncode == 0, done.stderr[-2000:]

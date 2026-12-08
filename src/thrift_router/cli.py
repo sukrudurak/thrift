@@ -239,7 +239,17 @@ def _print_benchmark(report, folder):
     print(f"📄 {folder / 'benchmark.html'}")
 
 
+def _utf8_output():
+    """Windows consoles and pipes may not be UTF-8; print emoji safely instead of crashing."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv=None):
+    _utf8_output()
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "audit":
         return audit_main(argv[1:])
