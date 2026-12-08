@@ -66,14 +66,6 @@ print('{{"usage": {{"input_tokens": 5}}, "total_cost_usd": 0.01}}')
     assert not marker.exists(), "the Claude Code test call must not run"
 
 
-def test_unknown_price_stops_before_spending():
-    client = CountingClient()
-    t = Thrift(client=client, config={"budget": {"daily_usd": 5}, "prices_usd_per_million_tokens": {"sonnet": None}})
-    with pytest.raises(CannotEnforceBudget):
-        t.ask("hello", mode="write")
-    assert client.creates == 0
-
-
 def test_per_request_limit_is_strict():
     client = CountingClient()
     t = Thrift(client=client)

@@ -72,6 +72,8 @@ For each strategy it reports the inputs attempted, accepted, failed and inconclu
 - **Deterministic checks come first:** valid JSON, a JSON schema and known expected values. A valid JSON answer with the wrong total **fails**.
 - **An optional model judge** grades each unverifiable answer on its own, with the source input, in random order and never against the incumbent's answer. Its cost is shown separately from the workload cost, and its verdict is labelled as weaker evidence.
 - **The recommendation** picks the lowest cost per accepted result among the most reliable strategies. **Your current setup can win**, and the result describes only the sample you ran.
+- **Fair after a partial run:** if the spending limit stops a run part-way, strategies may have finished different inputs. The recommendation then uses **only the inputs every strategy completed** (a failed answer stays in; an input a strategy never reached is not counted as a failure). Everything that ran, including money spent on excluded inputs, stays in the report with the reason each input was excluded.
+- **Minimum evidence:** with fewer than 3 shared inputs (change it with `"min_shared_cases"` in the spec) the result is **insufficient evidence**: nothing is recommended and `--save-rule` refuses to save a winner.
 - **Baselines that are approximations** are listed with exactly what differs from your real application.
 
 The bundled `invoices` example (in `src/thrift_router/examples/invoices/`, a good template for your own `bench.json`) has 5 ordinary and 3 hard invoices: a subtotal before the total, a date in words and a currency symbol only. `--example invoices-hard` is a case where direct Sonnet is the better decision.
@@ -122,14 +124,17 @@ if result.status != "verified":
 ## 🎯 Budgets and accounting
 
 - **Before every paid call**, Thrift reserves an upper bound: the exact input size from the free token-counting endpoint (or a byte count for plain text), priced as a cache write, plus the full `max_tokens` of output. The call is refused if that could pass your daily, monthly or per-run limit.
+- **Strict budgets need a price Thrift can rely on:** an **exact tariff** for that model id, or an explicit **ceiling** you configure. A family price (for example "the Sonnet price") is only an estimate: a newly released model may cost more. With a strict limit and no exact tariff or ceiling, Thrift names the model id and stops before spending. Without a strict limit, family estimates are used and labelled *estimate* in every report.
+- **Ceilings are for reserving only.** A ceiling is never reported as what you were charged.
 - **Reservations are atomic** under a file lock, so two requests (threads, the web page, the CLI or other processes sharing the data folder) can't spend the same remaining allowance.
 - **If a cost can't be bounded** (an unknown price, or files without token counting) and a strict limit is set, Thrift explains why and stops before spending.
 - **A lost response** (timeout, dropped connection) may still have been charged. Its reservation stays counted and the cost is recorded as **unknown, never $0**.
 - **The returned cost** of a request includes sorting, retries, escalation and memory summaries. Collecting a batch twice never records it twice.
+- **Batches are never retried automatically**, because creating a batch has no idempotency key, so a repeat could create a second batch. Thrift also turns off the SDK's own automatic retries for that request. If the provider may have accepted a batch but no batch id came back (a timeout, a dropped connection or a server error), the batch's reserved upper bound **stays held** after a restart too. It is shown as *budget held*, not as spending, with a local reference. Check your batches in the Claude Console, then run `thrift-router batch-resolve <reference> --batch-id <id>` or `--not-accepted`. A definite rejection (such as a 400 error) releases the hold straight away.
 - **Labels:** costs are *calculated from returned token usage and configured prices* (with a pricing version), *reported by Claude Code*, or *unknown*. Tokens and money are reported separately, because a route can use more tokens and still cost less.
 - **The report's Opus comparison** reprices your final-answer tokens at the Opus rate. It is a hypothetical, not a measurement. Use a benchmark for a real comparison.
 
-**Where the limit is guaranteed:** every call Thrift itself makes (requests, chat, web, MCP, batches, compare, benchmark, and audit test calls when you use an API key). It **can't** cap spending inside your own baseline function or your normal Claude Code sessions.
+**What Thrift can enforce, and what it depends on:** for every call Thrift itself makes (requests, chat, web, MCP, batches, compare, benchmark, and audit test calls when you use an API key), it never dispatches a call whose reserved upper bound could pass your limit. That bound is calculated from **the tariffs or ceilings in your settings**. If they are lower than what the provider really charges, the money spent can be higher than the limit. Thrift doesn't fetch prices: the defaults were copied from Anthropic's pricing page on 7 December 2026, so check them. Thrift **can't** cap spending inside your own baseline function or your normal Claude Code sessions. Demo mode uses clearly labelled fixture prices.
 
 ## 🖥️ Other ways to use it
 
@@ -138,7 +143,7 @@ thrift-router                        # chat with memory (paid)
 thrift-router --web                  # local web page on 127.0.0.1 (paid when you send)
 thrift-router -m code "a CSV to JSON converter"
 thrift-router -f report.pdf -s summary.docx "Summarise this"
-thrift-router --batch prompts.txt    # Batch API, half price, budget reserved up front
+thrift-router --batch prompts.txt    # Batch API, half price, budget reserved up front, never retried
 thrift-router --report               # free: offline spending report
 ```
 
@@ -167,11 +172,14 @@ Run `thrift-router --init-config` to get your own `~/.thrift-router/config.json`
   "budget": { "strict": true, "daily_usd": 5, "monthly_usd": 50, "fable_calls_per_day": 10 },
   "style": { "language": "British English", "rules": ["Use short sentences."] },
   "custom_checks": [{ "name": "short", "type": "max_words", "value": 400, "applies_to": ["writing"] }],
-  "prices_usd_per_million_tokens": { "models": { "claude-sonnet-5-5": { "input": 2.0, "output": 10.0 } } }
+  "prices_usd_per_million_tokens": {
+    "models": { "claude-sonnet-6-0": { "input": 3.0, "output": 15.0 } },
+    "ceilings": [{ "match": "claude-*", "input": 10.0, "output": 50.0 }]
+  }
 }
 ```
 
-**Prices** aren't provided by the API, so they live in the settings with a version date. A model with no price can't be budgeted strictly. Your log, settings, chats and audits are stored in `~/.thrift-router` (or the folder in `THRIFT_HOME`). Ledgers from earlier versions remain readable.
+**Prices** aren't provided by the API, so they live in the settings with a version date. `models` holds exact tariffs per model id. `ceilings` holds optional conservative maximums (matched by model id pattern), which are used only to reserve money. The family prices are estimates. A model with no exact tariff or ceiling can't be budgeted strictly. The numbers in the example above are placeholders, not real tariffs. Your log, settings, chats and audits are stored in `~/.thrift-router` (or the folder in `THRIFT_HOME`). Ledgers from earlier versions remain readable.
 
 ## 🧪 Development
 

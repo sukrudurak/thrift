@@ -44,6 +44,10 @@ class CannotEnforceBudget(Exception):
     """A strict limit is set, but the cost of the next call can't be bounded."""
 
 
+class BatchSubmissionUnknown(Exception):
+    """A batch may have been accepted, but no batch id came back. Its reservation stays held."""
+
+
 class UnknownPrice(Exception):
     """No price is configured for this model family."""
 
@@ -94,33 +98,121 @@ def new_id(prefix):
 
 
 # ---------------------------------------------------------------- prices
+#
+# Three kinds of rate, kept apart on purpose:
+#   exact     a tariff configured for this exact model id     -> reserving and reporting
+#   ceiling   an explicitly configured conservative maximum    -> reserving only (never reported as spend)
+#   estimate  the price of the model's family                  -> reporting and non-strict reserving only
+# A strict budget never accepts a family estimate: a newly discovered model may have a different tariff.
+
+import fnmatch
+
+
+def _version(prices):
+    return prices.get("_version", "unversioned")
+
+
+def _tier(rate, input_tokens):
+    """Use the long-context tariff when the prompt is above its threshold."""
+    tier = rate.get("long_context")
+    if tier and input_tokens > tier.get("above_input_tokens", float("inf")):
+        return {**rate, **{k: v for k, v in tier.items() if k != "above_input_tokens"}}, " (long-context tier)"
+    return rate, ""
+
+
+def exact_rate(model, prices, input_tokens=0):
+    rate = (prices.get("models") or {}).get(model.get("id", ""))
+    if not rate:
+        return None
+    rate, tier = _tier(rate, input_tokens)
+    return rate, f"exact tariff for {model['id']}{tier} (prices {_version(prices)})"
+
+
+def ceiling_rate(model, prices, input_tokens=0):
+    for c in prices.get("ceilings") or []:
+        pattern = c.get("match", "")
+        if fnmatch.fnmatch(model.get("id", ""), pattern) or (c.get("line") and c["line"] == model.get("line")):
+            rate, tier = _tier(c, input_tokens)
+            return rate, f"configured ceiling '{pattern or c.get('line')}'{tier} (an upper bound, not the real tariff)"
+    return None
+
+
+def estimate_rate(model, prices, input_tokens=0):
+    family = prices.get(model.get("line") or "")
+    if not isinstance(family, dict) or "input" not in family:
+        return None
+    rate, tier = _tier(family, input_tokens)
+    return rate, f"{model.get('line')} family estimate{tier} (prices {_version(prices)}; not a tariff for {model.get('id')})"
+
+
+def _missing_price(model):
+    return (f"No exact price is configured for model {model.get('id')}. A strict budget needs its exact tariff, or "
+            "an explicit conservative ceiling. Add it to your settings under prices_usd_per_million_tokens, "
+            f'for example "models": {{"{model.get("id")}": {{"input": ..., "output": ...}}}} '
+            'or "ceilings": [{"match": "claude-*", "input": ..., "output": ...}].')
+
+
+def reservation_rate(model, prices, strict, input_tokens=0):
+    """Rate used to reserve money before a call. Returns (rate, label, kind). Raises UnknownPrice."""
+    for kind, finder in (("exact", exact_rate), ("ceiling", ceiling_rate)):
+        found = finder(model, prices, input_tokens)
+        if found:
+            return found[0], found[1], kind
+    if strict:
+        raise UnknownPrice(_missing_price(model))
+    found = estimate_rate(model, prices, input_tokens)
+    if found:
+        return found[0], found[1], "estimate"
+    raise UnknownPrice(_missing_price(model))
+
+
+def _priced(usage, rate, prices, batch):
+    per_in = rate["input"] / 1_000_000
+    cost = (usage.get("input_tokens", 0) * per_in
+            + usage.get("cache_creation_input_tokens", 0) * per_in * prices.get("cache_write_multiplier", 1.25)
+            + usage.get("cache_read_input_tokens", 0) * per_in * rate.get("cache_read_multiplier", 0.1)
+            + usage.get("output_tokens", 0) * rate["output"] / 1_000_000)
+    return round(cost * (prices.get("batch_multiplier", 0.5) if batch else 1), 6)
+
+
+def price_usage(usage, model, prices, batch=False):
+    """
+    Cost of one call from its returned usage. Returns a dictionary:
+      cost      exact or estimated cost (None if only a ceiling is configured)
+      kind      "exact", "estimate" or "unknown"
+      source    a label for reports
+      ceiling   the same usage priced at a configured ceiling (an upper bound), if any
+    """
+    tokens_in = sum(usage.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    out = {"cost": None, "kind": "unknown", "source": "unknown: no exact tariff or family estimate", "ceiling": None}
+    c = ceiling_rate(model, prices, tokens_in)
+    if c:
+        out["ceiling"] = _priced(usage, c[0], prices, batch)
+    for kind, finder in (("exact", exact_rate), ("estimate", estimate_rate)):
+        found = finder(model, prices, tokens_in)
+        if found:
+            out.update(cost=_priced(usage, found[0], prices, batch), kind=kind,
+                       source=("calculated: " if kind == "exact" else "estimate: ") + found[1])
+            return out
+    if out["ceiling"] is not None:
+        out["source"] = f"unknown: only a ceiling is configured, so the real cost is at most ${out['ceiling']:.6f}"
+    return out
+
 
 def price_for(model, prices):
-    """
-    Return (price dict, label). A price for the exact model id wins, then the
-    model's family. Raises UnknownPrice when neither exists.
-    """
-    exact = (prices.get("models") or {}).get(model.get("id", ""))
-    if exact:
-        return exact, f"exact price for {model['id']} ({prices.get('_version', 'unversioned')})"
-    family = prices.get(model.get("line") or "")
-    if family:
-        return family, f"{model.get('line')} family price ({prices.get('_version', 'unversioned')})"
-    raise UnknownPrice(f"No price is configured for {model.get('id')} (family: {model.get('line')}). "
-                       "Add it under prices_usd_per_million_tokens in your settings.")
+    """Kept for code written against v0.4.1: exact tariff, else family estimate. Raises UnknownPrice."""
+    found = exact_rate(model, prices) or estimate_rate(model, prices)
+    if not found:
+        raise UnknownPrice(_missing_price(model))
+    return found
 
 
 def cost_from_usage(usage, model, prices, batch=False):
-    """Calculated API cost in USD from the token counts the API returned."""
-    p, label = price_for(model, prices)
-    per_in = p["input"] / 1_000_000
-    cost = (usage.get("input_tokens", 0) * per_in
-            + usage.get("cache_creation_input_tokens", 0) * per_in * prices.get("cache_write_multiplier", 1.25)
-            + usage.get("cache_read_input_tokens", 0) * per_in * p.get("cache_read_multiplier", 0.1)
-            + usage.get("output_tokens", 0) * p["output"] / 1_000_000)
-    if batch:
-        cost *= prices.get("batch_multiplier", 0.5)
-    return round(cost, 6), label
+    """Kept for code written against v0.4.1. Returns (cost, label); raises UnknownPrice if no cost is known."""
+    priced = price_usage(usage, model, prices, batch)
+    if priced["cost"] is None:
+        raise UnknownPrice(priced["source"])
+    return priced["cost"], priced["source"]
 
 
 # ---------------------------------------------------------------- upper bounds
@@ -161,18 +253,21 @@ def input_token_bound(client, model_id, system, messages):
     return bound, "byte-count upper bound"
 
 
-def cost_upper_bound(client, model, system, messages, max_tokens, prices, batch=False):
-    """Returns (amount, explanation). Raises UnknownPrice or CannotEnforceBudget."""
-    p, label = price_for(model, prices)
+def cost_upper_bound(client, model, system, messages, max_tokens, prices, batch=False, strict=True):
+    """
+    The most one call could cost. Returns (amount, explanation, rate kind).
+    Raises UnknownPrice (no rate a strict budget can rely on) or CannotEnforceBudget (input size unknown).
+    """
     tokens, how = input_token_bound(client, model["id"], system, messages)
     if tokens is None:
         raise CannotEnforceBudget(
             f"The input size can't be bounded ({how}), so the cost of this call can't be capped.")
+    rate, label, kind = reservation_rate(model, prices, strict, tokens)
     worst_in = max(prices.get("cache_write_multiplier", 1.25), 1.0)
-    amount = tokens * p["input"] / 1e6 * worst_in + max_tokens * p["output"] / 1e6
+    amount = tokens * rate["input"] / 1e6 * worst_in + max_tokens * rate["output"] / 1e6
     if batch:
         amount *= prices.get("batch_multiplier", 0.5)
-    return round(amount, 6), f"{tokens:,} input tokens ({how}) + up to {max_tokens:,} output tokens, {label}"
+    return round(amount, 6), f"{tokens:,} input tokens ({how}) + up to {max_tokens:,} output tokens, {label}", kind
 
 
 # ---------------------------------------------------------------- operations
@@ -191,6 +286,12 @@ class Operation:
     @property
     def cost_known(self):
         return round(sum(c["cost_usd"] for c in self.calls if c.get("cost_usd") is not None), 6)
+
+    @property
+    def cost_or_none(self):
+        """Known cost, or None when no call of this operation has a known cost (never a misleading $0)."""
+        known = [c["cost_usd"] for c in self.calls if c.get("cost_usd") is not None]
+        return round(sum(known), 6) if known else None
 
     @property
     def complete(self):

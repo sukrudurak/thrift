@@ -31,8 +31,9 @@ from pathlib import Path
 
 from . import checks, discovery, ledger, paths
 from . import files as filetools
-from .accounting import (Budget, BudgetExceeded, CannotEnforceBudget, Operation, UnknownPrice, cost_from_usage,
-                         cost_upper_bound, describe_cost, locked, new_id)
+from .accounting import (BatchSubmissionUnknown, Budget, BudgetExceeded, CannotEnforceBudget, Operation,
+                         UnknownPrice, cost_upper_bound,
+                         describe_cost, locked, new_id, price_usage)
 from .memory import Session
 
 TASK_TYPES = ["writing", "question", "summary", "analysis", "coding",
@@ -95,6 +96,18 @@ def short_name(model):
     return model["display_name"].replace("Claude ", "")
 
 
+def _cost_source(op):
+    kinds = {c.get("cost_kind", "exact") for c in op.calls}
+    if kinds <= {"exact"}:
+        return "calculated from returned token usage and exact configured tariffs"
+    parts = []
+    if "estimate" in kinds:
+        parts.append("includes family-price estimates")
+    if "unknown" in kinds:
+        parts.append("some costs unknown")
+    return "calculated from returned token usage; " + ", ".join(parts)
+
+
 def _status_code(err):
     code = getattr(err, "status_code", None)
     return code if isinstance(code, int) else None
@@ -123,6 +136,11 @@ class Thrift:
         self.client = client
         self.budget = Budget(self.config, ledger)
         self.prices = self.config["prices_usd_per_million_tokens"]
+        if demo:
+            # the pretend models get fixture prices, clearly labelled, so demo numbers are never mistaken for tariffs
+            fixture = json.loads(json.dumps(self.prices))
+            fixture["_version"] = "demo fixture prices (not real tariffs)"
+            self.prices = fixture
 
         self.models = discovery.get_models(client, self.config["models_cache_hours"], refresh_models,
                                            self.cache_name)
@@ -195,15 +213,16 @@ class Thrift:
         if effort:
             kwargs["extra_body"] = {"output_config": {"effort": effort}}
 
-        strict = (self.budget.strict and self.budget.has_limits()) or op.cap_usd is not None
+        strict = ((self.budget.strict and self.budget.has_limits()) or op.cap_usd is not None) and not allow_over
         try:
-            amount, basis = cost_upper_bound(self.client, model, system_blocks, messages, max_tokens, self.prices)
+            amount, basis, rate_kind = cost_upper_bound(self.client, model, system_blocks, messages, max_tokens,
+                                                        self.prices, strict=strict)
         except (UnknownPrice, CannotEnforceBudget) as err:
-            if strict and not allow_over:
+            if strict:
                 raise CannotEnforceBudget(f"{err} A strict spending limit is set, so Thrift stopped before spending. "
-                                          "Add the missing price, send text instead of files, or set "
+                                          "Add the missing price or ceiling, send text instead of files, or set "
                                           "budget.strict to false.") from err
-            amount, basis = 0.0, f"not bounded: {err}"
+            amount, basis, rate_kind = 0.0, f"not bounded: {err}", "unbounded"
 
         for attempt in (1, 2):
             res_id = self.budget.reserve(op, amount, basis, allow_over)
@@ -237,18 +256,26 @@ class Thrift:
         text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
         usage = {k: getattr(response.usage, k, 0) or 0 for k in
                  ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
-        try:
-            cost, pricing = cost_from_usage(usage, model, self.prices)
-            source = "calculated"
-        except UnknownPrice as err:
-            cost, pricing, source = None, None, f"unknown: {err}"
+        priced = price_usage(usage, model, self.prices)
+        cost = priced["cost"]
         with locked():
-            self.budget.settle(res_id, "settled" if cost is not None else "unknown", cost)
+            if priced["kind"] == "exact":
+                self.budget.settle(res_id, "settled", cost)
+            elif priced["ceiling"] is not None:
+                # no exact tariff: the budget keeps the usage priced at the ceiling (an upper bound);
+                # reports show the estimate or "unknown", never the ceiling as real spend
+                self.budget.settle(res_id, "bounded", priced["ceiling"])
+            elif cost is not None:
+                self.budget.settle(res_id, "settled", cost)  # non-strict family estimate
+            else:
+                self.budget.settle(res_id, "unknown")
             entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "res_id": res_id,
                                   "role": role, "model_id": getattr(response, "model", None) or model["id"],
                                   "model_name": short_name(model), "line": model["line"], "effort": effort,
-                                  "step": step, "task_type": task_type, "cost_usd": cost, "cost_source": source,
-                                  "pricing": pricing, "reserved_usd": amount, "latency_ms": latency,
+                                  "step": step, "task_type": task_type, "cost_usd": cost,
+                                  "cost_source": priced["source"], "cost_kind": priced["kind"],
+                                  "cost_ceiling_usd": priced["ceiling"], "reserved_usd": amount,
+                                  "reserve_rate": rate_kind, "reserve_basis": basis, "latency_ms": latency,
                                   **usage, **(extra or {})})
         op.add(entry)
         return text, entry
@@ -494,7 +521,7 @@ class Thrift:
 
         model = rung["model"]
         effort = entry.get("effort") if entry else None
-        cost = op.cost_known if op.calls else None
+        cost = op.cost_or_none
         ledger.write({"kind": "request", "op_id": op.op_id, "task_type": task_type, "mode": mode,
                       "workload": workload, "start_step": start_step, "final_step": rung["step"],
                       "final_model": short_name(model), "final_model_id": model["id"], "status": status,
@@ -512,6 +539,7 @@ class Thrift:
                       step=rung["step"], start_step=start_step, task_type=task_type, reason=reason,
                       cost_usd=cost, events=events, checks=results, alerts=alerts, saved_to=saved,
                       status=status, op_id=op.op_id, cost_complete=op.complete, cost_breakdown=op.by_role(),
+                      cost_source=_cost_source(op),
                       tokens=op.tokens(), models_used=sorted({c["model_id"] for c in op.calls}),
                       pricing_version=self.prices.get("_version"),
                       latency_ms=int((time.monotonic() - started) * 1000))
@@ -558,10 +586,11 @@ class Thrift:
                 blocks += filetools.file_to_blocks(path, cfg["files"]["max_mb"])
             messages = [{"role": "user", "content": blocks + [{"type": "text", "text": text}]}]
             try:
-                amount, basis = cost_upper_bound(self.client, model, system_blocks, messages,
-                                                 rung["max_tokens"], self.prices, batch=True)
+                amount, basis, _kind = cost_upper_bound(self.client, model, system_blocks, messages,
+                                                        rung["max_tokens"], self.prices, batch=True,
+                                                        strict=strict and not allow_over_budget)
                 total += amount
-                bases.add(basis.split(" + ")[0].split("(")[-1].rstrip(")"))
+                bases.add(basis.split(", ", 1)[-1])
             except (UnknownPrice, CannotEnforceBudget) as err:
                 if strict and not allow_over_budget:
                     raise CannotEnforceBudget(f"Batch item {custom_id}: {err} Stopped before sending the batch.")
@@ -574,21 +603,81 @@ class Thrift:
                                "expected": item.get("expected")}
 
         res_id = self.budget.reserve(op, round(total, 6), f"{len(requests)} batch item(s), upper bound "
-                                     f"({', '.join(sorted(bases)) or 'unbounded'})", allow_over_budget)
-        try:
-            batch = self.client.messages.batches.create(requests=requests)
-        except Exception:
-            self.budget.settle(res_id, "released", 0.0)
-            raise
-        record = {"id": batch.id, "op_id": op.op_id, "res_id": res_id, "reserved_usd": round(total, 6),
+                                     f"({'; '.join(sorted(bases)) or 'unbounded'})", allow_over_budget)
+        local_ref = new_id("batchref")  # usable even if the provider never returns a batch id
+        record = {"id": None, "local_ref": local_ref, "status": "submitting", "op_id": op.op_id, "res_id": res_id,
+                  "reserved_usd": round(total, 6),
                   "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                   "mode": mode, "step": rung["step"], "task_type": task_type, "effort": effort, "model": model,
                   "checks": m.get("checks", ["confidence"]), "required_checks": m.get("required_checks", []),
                   "items": meta}
         folder = paths.data_dir() / "batches"
         folder.mkdir(exist_ok=True)
+        ref_file = folder / f"{local_ref}.json"
+        ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+        # Batch creation has no provider idempotency key, so a repeat could create a second batch.
+        # Thrift never retries it and turns off the SDK's own automatic retries for this request.
+        sender = self.client.with_options(max_retries=0) if hasattr(self.client, "with_options") else self.client
+        try:
+            batch = sender.messages.batches.create(requests=requests)
+        except Exception as err:
+            code = _status_code(err)
+            if code is not None and 400 <= code < 500 and code not in (408, 409):
+                # a definite rejection (bad request, auth, rate limit...): nothing was accepted
+                self.budget.settle(res_id, "released", 0.0)
+                record.update(status="rejected", reason=f"{type(err).__name__} {code}: {str(err)[:200]}")
+                ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id,
+                              "res_id": res_id, "outcome": "rejected", "reason": record["reason"]})
+                ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
+                raise
+            # timeout, lost connection or server error: the provider may have accepted the batch
+            reason = f"{type(err).__name__}{f' {code}' if code else ''}: {str(err)[:200]}"
+            with locked():
+                self.budget.settle(res_id, "unknown")
+                ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id,
+                              "res_id": res_id, "outcome": "unknown", "reserved_usd": round(total, 6),
+                              "reason": reason})
+            record.update(status="submission_outcome_unknown", reason=reason)
+            ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
+            raise BatchSubmissionUnknown(
+                f"The batch may or may not have been accepted ({reason}). Its reserved upper bound of "
+                f"${total:.4f} stays held against your budget; this is not confirmed spending. Local reference: "
+                f"{local_ref}. Check your batches in the Claude Console, then run "
+                f"'thrift-router batch-resolve {local_ref} --batch-id <id>' or '... --not-accepted'.") from err
+        record.update(id=batch.id, status="submitted")
+        ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id, "res_id": res_id,
+                      "outcome": "accepted", "batch_id": batch.id})
+        ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
         (folder / f"{batch.id}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
         return batch.id
+
+    def batch_resolve(self, local_ref, batch_id=None, not_accepted=False):
+        """
+        Settle a batch whose submission outcome was unknown, after checking the provider yourself:
+        attach the batch id it really received, or confirm it was not accepted (releases the reservation).
+        """
+        folder = paths.data_dir() / "batches"
+        ref_file = folder / f"{local_ref}.json"
+        if not ref_file.exists():
+            raise ValueError(f"Unknown local reference: {local_ref}")
+        record = json.loads(ref_file.read_text(encoding="utf-8"))
+        if record.get("status") != "submission_outcome_unknown":
+            raise ValueError(f"{local_ref} is not waiting for a decision (status: {record.get('status')}).")
+        if not_accepted == bool(batch_id):
+            raise ValueError("Give either a batch id or --not-accepted.")
+        if not_accepted:
+            self.budget.settle(record["res_id"], "released", 0.0)
+            record.update(status="not_accepted")
+            ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": record["op_id"],
+                          "res_id": record["res_id"], "outcome": "not accepted (confirmed by user)"})
+        else:
+            record.update(id=batch_id, status="submitted")
+            ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": record["op_id"],
+                          "res_id": record["res_id"], "outcome": "accepted (confirmed by user)", "batch_id": batch_id})
+            (folder / f"{batch_id}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+        ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        return record
 
     def batch_status(self, batch_id):
         b = self.client.messages.batches.retrieve(batch_id)
@@ -637,18 +726,16 @@ class Thrift:
                 answer, ctx["confidence"] = checks.split_confidence(text)
                 usage = {k: getattr(message.usage, k, 0) or 0 for k in
                          ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
-                try:
-                    cost, pricing = cost_from_usage(usage, model, self.prices, batch=True)
-                except UnknownPrice:
-                    cost, pricing = None, None
+                priced = price_usage(usage, model, self.prices, batch=True)
+                cost = priced["cost"]
                 row["cost_usd"] = cost
                 if row["newly_recorded"]:
                     ledger.write({"kind": "call", "op_id": record.get("op_id"), "call_id": new_id("call"),
                                   "batch_id": batch_id, "custom_id": entry.custom_id, "role": "batch",
                                   "model_id": model["id"], "model_name": short_name(model), "line": model["line"],
                                   "effort": record["effort"], "step": record["step"], "task_type": record["task_type"],
-                                  "cost_usd": cost, "cost_source": "calculated (batch price)" if cost is not None
-                                  else "unknown: no price", "pricing": pricing, **usage})
+                                  "cost_usd": cost, "cost_source": priced["source"] + " (batch price)",
+                                  "cost_kind": priced["kind"], "cost_ceiling_usd": priced["ceiling"], **usage})
                 ctx["expected"] = info.get("expected")
                 specs = specs_base + ([{"type": "expected", "name": "expected", "required": True}]
                                       if info.get("expected") else [])
@@ -666,10 +753,10 @@ class Thrift:
                 rows.append(row)
             # once every item is recorded, the batch's reservation is no longer needed
             recorded_now = ledger.recorded_batch_items(batch_id)
-            settled = any(e.get("kind") == "settle" and e.get("res_id") == record.get("res_id")
-                          for e in ledger._raw())
-            if record.get("res_id") and not settled and set(record["items"]) <= recorded_now:
-                self.budget.settle(record["res_id"], "released")
+            latest = ledger.latest_settle(record.get("res_id"))
+            already_released = latest is not None and latest.get("status") == "released"
+            if record.get("res_id") and not already_released and set(record["items"]) <= recorded_now:
+                self.budget.settle(record["res_id"], "released")  # the items now carry their own costs
         summary = ["# Batch results", "", f"Batch: {batch_id}", "",
                    "| Item | Name | Result | Problems | Cost |", "|---|---|---|---|---|"]
         summary += [f"| {r['id']} | {r['name']} | {r['status']} | {r['problems'] or '-'} | "

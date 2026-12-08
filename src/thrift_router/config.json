@@ -157,11 +157,46 @@
   "custom_checks": [],
   "prices_usd_per_million_tokens": {
     "_version": "2026-12-07",
-    "_note": "The API does not give prices, so they live here. Checked on 7 December 2026 at platform.claude.com/docs/en/about-claude/pricing. A brand-new model uses its family's price until this is updated.",
+    "_note": "The API does not provide prices. Exact tariffs below were copied from platform.claude.com/docs/en/about-claude/pricing on 7 December 2026; check them before relying on a strict budget.",
+    "models": {
+      "claude-haiku-5-5": {
+        "input": 0.1,
+        "output": 0.5,
+        "cache_read_multiplier": 0.1,
+        "long_context": {
+          "above_input_tokens": 100000,
+          "input": 0.5,
+          "output": 2.5
+        }
+      },
+      "claude-sonnet-5-5": {
+        "input": 2.0,
+        "output": 10.0,
+        "cache_read_multiplier": 0.05
+      },
+      "claude-opus-5-5": {
+        "input": 4.0,
+        "output": 20.0,
+        "cache_read_multiplier": 0.05
+      },
+      "claude-fable-5-2": {
+        "input": 8.0,
+        "output": 40.0,
+        "cache_read_multiplier": 0.025
+      }
+    },
+    "ceilings": [],
+    "_ceilings_note": "Optional conservative maximums, e.g. {\"match\": \"claude-sonnet-*\", \"input\": 6, \"output\": 30}. Used only to reserve money for models without an exact tariff; never reported as real spend.",
+    "_family_note": "Family prices below are estimates for models without an exact tariff. Strict budgets never accept them.",
     "haiku": {
       "input": 0.1,
       "output": 0.5,
-      "cache_read_multiplier": 0.1
+      "cache_read_multiplier": 0.1,
+      "long_context": {
+        "above_input_tokens": 100000,
+        "input": 0.5,
+        "output": 2.5
+      }
     },
     "sonnet": {
       "input": 2.0,
@@ -179,8 +214,7 @@
       "cache_read_multiplier": 0.025
     },
     "cache_write_multiplier": 1.25,
-    "batch_multiplier": 0.5,
-    "models": {}
+    "batch_multiplier": 0.5
   },
   "escalate_on_low_confidence": true,
   "required_by_task_type": {

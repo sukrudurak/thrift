@@ -10,7 +10,8 @@ cli.py - the thrift-router command.
   thrift-router -f report.pdf "Summarise"     attach files (PDF, Word, images, code)
   thrift-router --save answer.docx "..."      save the answer (.md .txt .html .docx)
   thrift-router --session work "..."          remember the conversation
-  thrift-router --batch prompts.txt           many requests at half price
+  thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
+  thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
   thrift-router --mcp                         run as an MCP server
   thrift-router --report                      money and token report
@@ -27,7 +28,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, paths
-from .accounting import BudgetExceeded, CannotEnforceBudget, describe_cost
+from .accounting import BatchSubmissionUnknown, BudgetExceeded, CannotEnforceBudget, describe_cost
 from .core import Thrift
 from .files import FileError
 from .memory import Session, list_sessions
@@ -203,6 +204,8 @@ def benchmark_main(argv):
     p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
     p.add_argument("--save-rule", metavar="NAME", help="save the recommended route as a workload rule")
     p.add_argument("--strategy", help="with --save-rule: save this strategy instead of the recommended one")
+    p.add_argument("--force-save", action="store_true",
+                   help="save a rule even when the run had insufficient evidence (not recommended)")
     p.add_argument("--allow-function-spend", action="store_true",
                    help="run a baseline function even though Thrift can't cap what it spends")
     args = p.parse_args(argv)
@@ -215,7 +218,7 @@ def benchmark_main(argv):
     _print_benchmark(report, folder)
     if args.save_rule:
         try:
-            file, rule = save_rule(args.save_rule, report, spec, args.strategy)
+            file, rule = save_rule(args.save_rule, report, spec, args.strategy, force=args.force_save)
             print(f"💾 Saved workload rule '{args.save_rule}' to {file} (models pinned: "
                   f"{', '.join(s['model'] for s in rule['route'])})")
             print(f"   Use it with: thrift.ask(text, workload=\"{args.save_rule}\")")
@@ -227,11 +230,16 @@ def _print_benchmark(report, folder):
     from .accounting import describe_cost as dc
     if report["demo"]:
         print("⚠️ DEMO: simulated responses. Not live results.")
-    print(f"\n{'Strategy':<22} {'Accepted':>9} {'Failed':>7} {'Inconcl.':>9} {'Cost':>12} {'Per accepted':>13}")
-    for s, v in report["strategies"].items():
+    ev = report["evidence"]
+    print(f"\nEvidence: {ev['planned']} planned, {ev['shared']} completed by every strategy, {ev['excluded']} excluded "
+          f"(minimum {ev['min_shared_cases']}).")
+    print(f"{'Strategy':<22} {'Accepted':>9} {'Failed':>7} {'Inconcl.':>9} {'Per accepted':>13} {'Spent (all)':>12}")
+    for s, v in report["comparison"].items():
+        full = report["strategies"][s]
         per = dc(v["cost_per_accepted_usd"]) if v["cost_per_accepted_usd"] is not None else "unavailable"
         print(f"{s:<22} {v['accepted']:>4}/{v['attempted']:<4} {v['failed']:>7} {v['inconclusive']:>9} "
-              f"{dc(v['total_cost_usd'], not v['unknown_cost_items']):>12} {per:>13}")
+              f"{per:>13} {dc(full['total_cost_usd'], not full['unknown_cost_items']):>12}")
+    print("(Accepted and cost per accepted use the shared inputs only; 'Spent (all)' includes excluded inputs.)")
     rec = report["recommendation"]
     print(f"\n✅ Recommended: {rec['strategy'] or 'none'}. {rec['why']}")
     if report.get("judge_model"):
@@ -257,6 +265,20 @@ def main(argv=None):
         return compare_main(argv[1:])
     if argv and argv[0] == "benchmark":
         return benchmark_main(argv[1:])
+    if argv and argv[0] == "batch-resolve":
+        r = argparse.ArgumentParser(prog="thrift-router batch-resolve",
+                                    description="Decide a batch whose submission outcome was unknown, after checking "
+                                                "your batches in the Claude Console.")
+        r.add_argument("local_ref", help="the local reference Thrift printed (batchref_...)")
+        r.add_argument("--batch-id", help="the provider's batch id, if the batch was accepted")
+        r.add_argument("--not-accepted", action="store_true", help="the provider has no such batch: release the hold")
+        r.add_argument("--demo", action="store_true")
+        a = r.parse_args(argv[1:])
+        record = Thrift(demo=a.demo).batch_resolve(a.local_ref, a.batch_id, a.not_accepted)
+        print(f"✅ {a.local_ref}: {record['status']}"
+              + (f". Collect it with: thrift-router --batch-results {a.batch_id}" if a.batch_id else
+                 ". The held amount has been released."))
+        return
     if argv and argv[0] == "feedback" and len(argv) == 3 and argv[2] in ("good", "bad"):
         from . import ledger
         ledger.write({"kind": "feedback", "op_id": argv[1], "accepted": argv[2] == "good"})
@@ -327,11 +349,16 @@ def main(argv=None):
         if is_folder and not args.prompt:
             sys.exit("With a folder, add --prompt to say what to do with each file.")
         if args.no_wait:
-            batch_id = thrift.batch_submit(items, args.mode, args.step, args.prompt)
+            try:
+                batch_id = thrift.batch_submit(items, args.mode, args.step, args.prompt)
+            except BatchSubmissionUnknown as err:
+                sys.exit(f"⚠️ {err}")
             print(f"📦 Batch sent: {batch_id}\nCollect it later with: thrift-router --batch-results {batch_id}")
         else:
-            batch_id, rows = thrift.batch_run(items, args.mode, args.step, args.prompt, args.out,
-                                              on_event=print)
+            try:
+                batch_id, rows = thrift.batch_run(items, args.mode, args.step, args.prompt, args.out, on_event=print)
+            except BatchSubmissionUnknown as err:
+                sys.exit(f"⚠️ {err}")
             print(_batch_summary(rows))
     elif args.request:
         mode, text = parse_mode(" ".join(args.request), thrift.modes)

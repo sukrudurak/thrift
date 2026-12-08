@@ -182,3 +182,9 @@ class DemoClient:
     def __init__(self):
         self.models = _Models()
         self.messages = _Messages()
+        self.options = {}
+
+    def with_options(self, **options):
+        """Like the real client: returns a client with changed options (here: remembers them)."""
+        self.options.update(options)
+        return self

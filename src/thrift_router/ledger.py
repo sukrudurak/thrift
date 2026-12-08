@@ -104,7 +104,9 @@ def _committed(entries):
         elif kind == "reserve":
             s = settled.get(e["res_id"])
             if s is None or s.get("status") == "unknown":
-                total += e["amount_usd"]
+                total += e["amount_usd"]          # in flight, or a lost response: keep the full upper bound
+            elif s.get("status") == "bounded":
+                total += s.get("actual_usd") or 0  # real usage priced at a configured ceiling (an upper bound)
     return total
 
 
@@ -120,11 +122,55 @@ def spend_summary():
                            and e.get("line") == "fable"),
         "unknown_calls_month": sum(1 for e in entries if e.get("kind") == "call" and e["time"].startswith(month)
                                    and e.get("cost_usd") is None),
+        "held_month": round(sum(h["amount_usd"] for h in held_reservations()
+                                if h["time"].startswith(month)), 6),
     }
 
 
 def op_committed(op_id):
     return _committed([e for e in _raw(days=32) if e.get("op_id") == op_id])
+
+
+def latest_settle(res_id):
+    found = None
+    for e in _raw():
+        if e.get("kind") == "settle" and e.get("res_id") == res_id:
+            found = e
+    return found
+
+
+def held_reservations(days=32):
+    """
+    Money held but not confirmed as spent: calls in flight, lost responses and
+    batches whose submission outcome is unknown. Each is an upper bound.
+    """
+    entries = _raw(days)
+    latest = {}
+    for e in entries:
+        if e.get("kind") == "settle":
+            latest[e["res_id"]] = e
+    batches = {e["res_id"]: e for e in entries if e.get("kind") == "batch_submission"}
+    lost = {e["res_id"]: e for e in entries if e.get("kind") == "call" and e.get("outcome") == "lost"}
+    held = []
+    for e in entries:
+        if e.get("kind") != "reserve":
+            continue
+        s = latest.get(e["res_id"])
+        if s is not None and s.get("status") != "unknown":
+            continue
+        b = batches.get(e["res_id"])
+        if s is None:
+            status, detail = "in flight", "a call is running (or was interrupted)"
+        elif b is not None:
+            status = "batch submission outcome unknown"
+            detail = f"local reference {b['local_ref']}: {b.get('reason', '')}"
+        elif e["res_id"] in lost:
+            status, detail = "response lost", lost[e["res_id"]].get("model_id", "")
+        else:
+            status, detail = "outcome unknown", ""
+        held.append({"res_id": e["res_id"], "op_id": e.get("op_id"), "op_kind": e.get("op_kind"),
+                     "amount_usd": e["amount_usd"], "status": status, "detail": detail, "time": e["time"]})
+    return held
 
 
 def recorded_batch_items(batch_id):
@@ -258,9 +304,11 @@ def report_data(prices, budget, days=7):
               "cost": round(by_day.get((today - timedelta(days=i)).isoformat(), 0), 6)}
              for i in range(min(days, 31) - 1, -1, -1)]
     reported = sum(e["cost_usd"] for e in known if str(e.get("cost_source", "")).startswith("provider-reported"))
+    estimated = sum(e["cost_usd"] for e in known if e.get("cost_kind") == "estimate")
     return {
         "days": days, "requests": len(requests), "calls": len(calls), "total_cost": round(total, 6),
-        "provider_reported_cost": round(reported, 6), "calculated_cost": round(total - reported, 6),
+        "provider_reported_cost": round(reported, 6), "estimated_cost": round(estimated, 6),
+        "calculated_cost": round(total - reported - estimated, 6), "held": held_reservations(days),
         "unknown_cost_calls": len(unknown), "cost_source": "calculated from returned token usage and configured prices",
         "pricing_version": prices.get("_version", "unversioned"),
         "tokens": sum(e.get("input_tokens", 0) + e.get("output_tokens", 0) + e.get("cache_creation_input_tokens", 0)
@@ -280,14 +328,16 @@ def _bar(share, width=20):
 
 def build_report(prices, budget, days=7):
     d = report_data(prices, budget, days)
-    if not d["calls"]:
+    if not d["calls"] and not d["held"]:
         return f"No calls in the last {days} days yet."
     total = d["total_cost"]
     unknown_note = (f" + {d['unknown_cost_calls']} call(s) with unknown cost" if d["unknown_cost_calls"] else "")
     lines = [f"📊 THRIFT REPORT - last {days} days", "=" * 52,
              f"Requests: {d['requests']}   API calls: {d['calls']}   Tokens: {d['tokens']:,}",
              f"API cost: ${total:.4f}{unknown_note}",
-             f"  ${d['calculated_cost']:.4f} calculated by Thrift from token usage (prices {d['pricing_version']})"
+             f"  ${d['calculated_cost']:.4f} calculated by Thrift from token usage and exact tariffs (prices {d['pricing_version']})"
+             + (f"\n  ${d['estimated_cost']:.4f} ESTIMATED from family prices (no exact tariff configured)"
+                if d["estimated_cost"] else "")
              + (f"\n  ${d['provider_reported_cost']:.4f} reported by Claude Code (audit test calls)"
                 if d["provider_reported_cost"] else ""),
              "  These are calculated amounts, not an invoice.", "",
@@ -313,6 +363,11 @@ def build_report(prices, budget, days=7):
                   f"  Thrift's calculated cost (all calls):          ${total:.4f}",
                   "  A direct Opus call would have used a different number of tokens and might have",
                   "  answered differently. Use `thrift-router compare` for a real comparison."]
+    if d["held"]:
+        lines += ["", "⏳ BUDGET HELD (not confirmed spending; each amount is an upper bound)"]
+        for h in d["held"]:
+            lines.append(f"  ${h['amount_usd']:.4f}  {h['status']}  {h['detail']}".rstrip())
+        lines.append("  Held amounts stay unavailable until resolved (for batches: thrift-router batch-resolve REF ...).")
     s = d["spend"]
     daily, monthly = budget.get("daily_usd"), budget.get("monthly_usd")
     lines += ["", "🎯 BUDGET (spent or reserved)"]

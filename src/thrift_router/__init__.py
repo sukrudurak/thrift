@@ -2,7 +2,7 @@
 
 __version__ = "0.4.1"
 
-from .accounting import BudgetExceeded, CannotEnforceBudget  # noqa: E402
+from .accounting import BatchSubmissionUnknown, BudgetExceeded, CannotEnforceBudget  # noqa: E402
 from .core import Result, Thrift  # noqa: E402
 
-__all__ = ["Thrift", "Result", "BudgetExceeded", "CannotEnforceBudget", "__version__"]
+__all__ = ["Thrift", "Result", "BudgetExceeded", "CannotEnforceBudget", "BatchSubmissionUnknown", "__version__"]

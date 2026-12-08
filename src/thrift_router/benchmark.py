@@ -305,9 +305,10 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
         on_event(f"   {i}/{len(inputs)} inputs done (${runner.spent():.4f} spent so far)")
 
     summary = {s: summarise(rows, spec) for s, rows in results.items()}
-    rec = recommend(summary, strategies)
+    comparison, evidence, rec = shared_comparison(results, strategies, [i["id"] for i in inputs], spec, stopped)
     report = {"name": spec.get("name", "Benchmark"), "time": datetime.now().isoformat(timespec="seconds"),
-              "demo": t.demo, "sample_size": len(inputs), "strategies": summary, "rows": results,
+              "demo": t.demo, "sample_size": evidence["shared"], "strategies": summary, "comparison": comparison,
+              "evidence": evidence, "rows": results,
               "recommendation": rec, "differences": differences, "stopped": stopped,
               "pricing_version": t.prices.get("_version"),
               "judge_cost_usd": runner.ops["judge"].cost_known, "judge_model": judge_model["id"] if judge_model else None,
@@ -351,6 +352,51 @@ def summarise(rows, spec):
     return out
 
 
+DEFAULT_MIN_SHARED_CASES = 3
+
+
+def shared_comparison(results, strategies, planned_ids, spec, stopped=None):
+    """
+    Compare strategies only on the inputs that EVERY strategy completed.
+
+    A run can stop part-way (for example at the spending limit) and the order of
+    strategies changes from input to input, so different strategies may have
+    finished different inputs. Comparing their own rates would let a strategy win
+    on an easier sample. A completed input that failed its checks stays in the
+    comparison; an input a strategy never finished is excluded for everyone, and
+    is never counted as a quality failure.
+
+    Minimum evidence rule: with fewer than min_shared_cases shared inputs
+    (default 3, set "min_shared_cases" in the spec) there is no recommendation.
+    """
+    completed = {s: {r["input"] for r in results.get(s, [])} for s in strategies}
+    shared = set.intersection(*completed.values()) if strategies else set()
+    shared_ids = [i for i in planned_ids if i in shared]
+    excluded = []
+    for i in planned_ids:
+        if i in shared:
+            continue
+        missing = [s for s in strategies if i not in completed[s]]
+        why = "not completed by " + ", ".join(missing)
+        if stopped:
+            why += " (the run stopped before finishing it)"
+        excluded.append({"input": i, "reason": why})
+    comparison = {s: summarise([r for r in results.get(s, []) if r["input"] in shared], spec) for s in strategies}
+    minimum = int(spec.get("min_shared_cases", DEFAULT_MIN_SHARED_CASES))
+    evidence = {"planned": len(planned_ids), "shared": len(shared_ids), "excluded": len(excluded),
+                "excluded_inputs": excluded, "min_shared_cases": minimum, "shared_inputs": shared_ids}
+    if len(shared_ids) < minimum:
+        rec = {"strategy": None, "status": "insufficient_evidence",
+               "why": (f"Insufficient evidence: only {len(shared_ids)} input(s) were completed by every strategy, "
+                       f"and at least {minimum} are needed for a fair comparison. No strategy is recommended. "
+                       "Raise --max-usd or reduce the number of strategies, then run again.")}
+    else:
+        rec = recommend(comparison, strategies)
+        rec["status"] = "ok" if rec["strategy"] else "no_winner"
+        rec["why"] += f" Compared on the {len(shared_ids)} input(s) every strategy completed."
+    return comparison, evidence, rec
+
+
 def recommend(summary, strategies):
     """Pick the cheapest cost per accepted result among strategies that accept as many inputs as the best one."""
     candidates = {s: v for s, v in summary.items() if v["attempted"] and v["accepted"]}
@@ -382,6 +428,22 @@ def to_markdown(r, spec):
           f"{r['settings']['max_tokens']} · required checks: {', '.join(r['settings']['required_checks']) or 'none'}", ""]
     if r["stopped"]:
         L += [f"🛑 {r['stopped']}", ""]
+    ev = r.get("evidence") or {}
+    if ev:
+        L += [f"**Evidence:** {ev['planned']} input(s) planned, **{ev['shared']} completed by every strategy** "
+              f"(used for the comparison), {ev['excluded']} excluded. Minimum for a recommendation: "
+              f"{ev['min_shared_cases']}.", ""]
+        L += [f"- Excluded {x['input']}: {x['reason']}" for x in ev["excluded_inputs"]]
+        if ev["excluded_inputs"]:
+            L += [""]
+        L += ["## Comparison on the shared inputs", "",
+              "| Strategy | Accepted | Failed | Inconclusive | Cost (shared inputs) | Cost per accepted |",
+              "|---|---|---|---|---|---|"]
+        for s, v in (r.get("comparison") or {}).items():
+            per = describe_cost(v["cost_per_accepted_usd"]) if v["cost_per_accepted_usd"] is not None else "unavailable"
+            L.append(f"| {s} | {v['accepted']}/{v['attempted']} | {v['failed']} | {v['inconclusive']} | "
+                     f"{describe_cost(v['total_cost_usd'], not v['unknown_cost_items'])} | {per} |")
+        L += ["", "## Everything that ran (including excluded inputs)", ""]
     rows = []
     for s, v in r["strategies"].items():
         rows.append((s, f"{v['attempted']}", f"{v['accepted']}", f"{v['failed']}", f"{v['inconclusive']}",
@@ -404,8 +466,8 @@ def to_markdown(r, spec):
               "against another strategy's answer.", ""]
     rec = r["recommendation"]
     L += ["## Recommendation", "", f"**{rec['strategy'] or 'None'}**: {rec['why']}",
-          f"This describes what happened on {r['sample_size']} input(s). A small sample can miss rare failures; "
-          "run more inputs before relying on it.", ""]
+          f"This describes what happened on {r['sample_size']} shared input(s). A small sample can miss rare "
+          "failures; run more inputs before relying on it.", ""]
     for d in r["differences"]:
         L += [f"⚠️ {d}", ""]
     for s, v in r["strategies"].items():
@@ -425,13 +487,17 @@ def to_markdown(r, spec):
     return "\n".join(L) + "\n"
 
 
-def save_rule(name, report, spec, strategy=None):
+def save_rule(name, report, spec, strategy=None, force=False):
     """Save the recommended strategy as a routing rule in your settings, with its models pinned."""
     from . import paths
-    strategy = strategy or report["recommendation"]["strategy"]
+    rec = report["recommendation"]
+    if rec.get("status") == "insufficient_evidence" and not force:
+        raise ValueError("This run has insufficient evidence for a fair comparison, so no rule can be saved from it. "
+                         + rec["why"])
+    strategy = strategy or rec["strategy"]
     if not strategy:
         raise ValueError("There is no recommended strategy to save.")
-    v = report["strategies"][strategy]
+    v = (report.get("comparison") or report["strategies"])[strategy]
     if strategy == "thrift":
         raise ValueError("The automatic route can't be pinned as a rule. Benchmark a rule:A>B route and save that.")
     if strategy == "baseline":
@@ -449,7 +515,7 @@ def save_rule(name, report, spec, strategy=None):
             "checks": spec.get("checks", []), "instructions": spec.get("instructions", ""),
             "system": spec.get("system"), "schema": spec.get("schema"),
             "validated": {"benchmark": report["name"], "date": report["time"], "strategy": strategy,
-                          "accepted": f"{v['accepted']}/{v['attempted']}",
+                          "accepted": f"{v['accepted']}/{v['attempted']} shared inputs",
                           "cost_per_accepted_usd": v["cost_per_accepted_usd"], "demo": report["demo"],
                           "pricing_version": report["pricing_version"]}}
     file = paths.user_config_file()
