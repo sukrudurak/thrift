@@ -145,7 +145,7 @@ def test_benchmark_recommends_the_existing_setup_when_it_is_best(tmp_path):
     report, folder = run_benchmark(load_spec(example_path("invoices-hard")), demo=True, max_usd=5, out=tmp_path,
                                    on_event=lambda m: None)
     assert report["recommendation"]["strategy"] == "baseline"
-    md = (folder / "benchmark.md").read_text()
+    md = (folder / "benchmark.md").read_text(encoding="utf-8")
     assert "simulated responses" in md and "not live results" in md.lower()
 
 

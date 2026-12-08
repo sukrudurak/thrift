@@ -40,6 +40,7 @@ def test_exhausted_budget_blocks_every_paid_path(tmp_path, data_dir):
     assert client.creates == 0, "no paid call may be dispatched"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the fake 'claude' command is a script that Windows can't run directly")
 def test_budget_blocks_audit_measurement_on_api_key(tmp_path, data_dir, monkeypatch):
     """The audit's Claude Code test calls are refused before they run when the strict budget is used up."""
     write_legacy_ledger(data_dir, cost=10.0)
