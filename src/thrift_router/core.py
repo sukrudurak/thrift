@@ -5,18 +5,21 @@ core.py - the Thrift class. Use it in your own Python code:
 
     thrift = Thrift()                       # reads ANTHROPIC_API_KEY
     result = thrift.ask("Explain recursion simply")
-    print(result.label)                     # 🔹 Sonnet 5.5 · high · question task · step 1
-    print(result.answer)
-    print(result.cost_usd)
+    print(result.status)                    # verified / accepted_unverified / failed / budget_stopped
+    print(result.answer, result.cost_usd)
 
 How one request travels:
-  1. Haiku (the receptionist) reads the request and suggests a step.
-     A mode such as "code" or "review" skips this and uses a fixed step.
-  2. The learning log can change the starting step.
-  3. The chosen model answers. Free checks test the answer.
-  4. Small style problems -> one cheap retry with the same model.
-     Low confidence, broken code or failed rules -> move up one step.
-  5. Every call is logged for the learning log, the budget and the report.
+  1. Where to start: a named workload rule (no paid sorting), a mode, or Haiku
+     sorting an open-ended request (a small paid call).
+  2. For open-ended requests the learning log can start higher, but only from
+     verified results or user feedback.
+  3. The model answers and local checks test the answer. Required checks
+     decide acceptance; optional checks and model confidence are reported.
+  4. A failed required check gets one cheap retry when the same model can
+     usually fix it, otherwise the request moves up the route.
+  5. Every paid call is reserved first, then recorded with its real cost and
+     attributed to this request. The returned cost includes sorting, retries,
+     escalation and memory summaries.
 """
 
 import json
@@ -24,11 +27,12 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-
 from pathlib import Path
 
 from . import checks, discovery, ledger, paths
 from . import files as filetools
+from .accounting import (Budget, BudgetExceeded, CannotEnforceBudget, Operation, UnknownPrice, cost_from_usage,
+                         cost_upper_bound, describe_cost, locked, new_id)
 from .memory import Session
 
 TASK_TYPES = ["writing", "question", "summary", "analysis", "coding",
@@ -51,9 +55,7 @@ After your answer, add one final line exactly like this:
 CONFIDENCE: n/10
 where n shows how sure you are that the answer is fully correct and complete."""
 
-
-class BudgetExceeded(Exception):
-    """Raised when the daily or monthly budget is used up (unless allow_over_budget=True)."""
+__all__ = ["Thrift", "Result", "BudgetExceeded", "CannotEnforceBudget"]
 
 
 @dataclass
@@ -67,11 +69,20 @@ class Result:
     start_step: int
     task_type: str
     reason: str
-    cost_usd: float
+    cost_usd: float                     # calculated API cost of every attributable call; None if none known
     events: list = field(default_factory=list)
     checks: list = field(default_factory=list)
     alerts: list = field(default_factory=list)
     saved_to: str = None
+    status: str = "accepted_unverified"  # verified / accepted_unverified / failed / budget_stopped
+    op_id: str = None
+    cost_complete: bool = True          # False when a call's cost is unknown (for example a lost response)
+    cost_source: str = "calculated from returned token usage and configured prices"
+    cost_breakdown: dict = field(default_factory=dict)
+    tokens: dict = field(default_factory=dict)
+    models_used: list = field(default_factory=list)
+    pricing_version: str = None
+    latency_ms: int = None
 
     def __str__(self):
         return self.answer
@@ -84,8 +95,13 @@ def short_name(model):
     return model["display_name"].replace("Claude ", "")
 
 
+def _status_code(err):
+    code = getattr(err, "status_code", None)
+    return code if isinstance(code, int) else None
+
+
 class Thrift:
-    """The money-saving Claude model router."""
+    """Routes Claude requests, checks answers and keeps every cost accountable."""
 
     def __init__(self, api_key=None, config=None, client=None, demo=False,
                  data_dir=None, refresh_models=False):
@@ -93,10 +109,10 @@ class Thrift:
             paths.set_data_dir(data_dir)
         self.config = paths.load_config(config)
         self.demo = demo
-        cache_name = "models_cache.json"
+        self.cache_name = "models_cache.json"
         if demo:
             ledger.LEDGER_NAME = "demo_ledger.jsonl"
-            cache_name = "demo_models_cache.json"
+            self.cache_name = "demo_models_cache.json"
         if client is None:
             if demo:
                 from .demo_client import DemoClient
@@ -105,24 +121,33 @@ class Thrift:
                 import anthropic
                 client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
         self.client = client
+        self.budget = Budget(self.config, ledger)
+        self.prices = self.config["prices_usd_per_million_tokens"]
 
-        models = discovery.get_models(client, self.config["models_cache_hours"], refresh_models, cache_name)
-
-        def rung(settings):
-            line = settings["line"]
-            return {**settings, "model": {**models[line], "line": line}} if line in models else None
-
-        self.ladder = [r for r in (rung(s) for s in self.config["ladder"]) if r]
+        self.models = discovery.get_models(client, self.config["models_cache_hours"], refresh_models,
+                                           self.cache_name)
+        self.ladder = [r for r in (self._rung(s) for s in self.config["ladder"]) if r]
         if not self.ladder:
             raise RuntimeError("No Sonnet, Opus or Fable model was found for this API key.")
-        self.receptionist = rung(self.config["receptionist"])
-        self.summariser = rung(self.config["summariser"]) or self.ladder[0]
+        self.receptionist = self._rung(self.config["receptionist"])
+        self.summariser = self._rung(self.config["summariser"]) or self.ladder[0]
+        self.notices = self._workload_notices()
+
+    def _rung(self, settings):
+        line = settings.get("line")
+        if line not in self.models:
+            return None
+        return {**settings, "model": {**self.models[line], "line": line}}
 
     # ------------------------------------------------------------ information
 
     @property
     def modes(self):
         return self.config["modes"]
+
+    @property
+    def workloads(self):
+        return self.config.get("workloads") or {}
 
     def info(self):
         return {
@@ -131,14 +156,17 @@ class Thrift:
             "receptionist": short_name(self.receptionist["model"]) if self.receptionist else None,
             "modes": {name: {"start_step": m["start_step"], "task_type": m["task_type"]}
                       for name, m in self.modes.items()},
+            "workloads": list(self.workloads),
+            "pricing_version": self.prices.get("_version"),
+            "notices": self.notices,
             "demo": self.demo,
         }
 
     def report(self, days=7):
-        return ledger.build_report(self.config["prices_usd_per_million_tokens"], self.config["budget"], days)
+        return ledger.build_report(self.prices, self.config["budget"], days)
 
     def report_data(self, days=7):
-        return ledger.report_data(self.config["prices_usd_per_million_tokens"], self.config["budget"], days)
+        return ledger.report_data(self.prices, self.config["budget"], days)
 
     def rung(self, step):
         """The ladder rung for a step (or the nearest one that exists)."""
@@ -147,37 +175,88 @@ class Thrift:
                 return r
         return self.ladder[-1]
 
-    # ------------------------------------------------------------ API call
+    def feedback(self, op_id, accepted, note=""):
+        """Tell Thrift whether an answer was right. Learning trusts this more than escalation history."""
+        ledger.write({"kind": "feedback", "op_id": op_id, "accepted": bool(accepted), "note": note})
 
-    def _call(self, rung, max_tokens, system, messages, role, step, task_type):
+    # ------------------------------------------------------------ the only place that spends money
+
+    def _call(self, op, rung, max_tokens, system, messages, role, step, task_type,
+              allow_over=False, extra=None):
+        """
+        Make one paid call for operation 'op':
+        reserve an upper bound -> call -> record the real cost (or unknown).
+        Returns (text, call entry).
+        """
         model = rung["model"]
-        effort = discovery.pick_effort(model, rung["effort"])
-        kwargs = dict(model=model["id"], max_tokens=max_tokens, messages=messages,
-                      # the same system prompt is sent every time, so caching makes it cheaper
-                      system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}])
+        effort = discovery.pick_effort(model, rung.get("effort")) if rung.get("effort") else None
+        system_blocks = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+        kwargs = dict(model=model["id"], max_tokens=max_tokens, messages=messages, system=system_blocks)
         if effort:
             kwargs["extra_body"] = {"output_config": {"effort": effort}}
-        try:
-            response = self.client.messages.create(**kwargs)
-        except Exception as err:
-            if effort and "effort" in str(err).lower():  # safety rule: try once without effort
-                kwargs.pop("extra_body")
-                effort = None
-                response = self.client.messages.create(**kwargs)
-            else:
-                raise
-        text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
-        cost = self._log_call(model, effort, response.usage, role, step, task_type)
-        return text, cost, effort
 
-    def _log_call(self, model, effort, usage_obj, role, step, task_type, batch=False):
-        usage = {k: getattr(usage_obj, k, 0) or 0 for k in
+        strict = (self.budget.strict and self.budget.has_limits()) or op.cap_usd is not None
+        try:
+            amount, basis = cost_upper_bound(self.client, model, system_blocks, messages, max_tokens, self.prices)
+        except (UnknownPrice, CannotEnforceBudget) as err:
+            if strict and not allow_over:
+                raise CannotEnforceBudget(f"{err} A strict spending limit is set, so Thrift stopped before spending. "
+                                          "Add the missing price, send text instead of files, or set "
+                                          "budget.strict to false.") from err
+            amount, basis = 0.0, f"not bounded: {err}"
+
+        for attempt in (1, 2):
+            res_id = self.budget.reserve(op, amount, basis, allow_over)
+            started = time.monotonic()
+            try:
+                response = self.client.messages.create(**kwargs)
+                break
+            except Exception as err:
+                code = _status_code(err)
+                if code is not None:
+                    # the API answered with an error: the request was not processed, so nothing was charged
+                    self.budget.settle(res_id, "released", 0.0)
+                    if attempt == 1 and effort and code == 400 and "effort" in str(err).lower():
+                        kwargs.pop("extra_body", None)  # safety rule: try once without the effort setting
+                        effort = None
+                        continue
+                    raise
+                # timeout or lost connection: the provider may have charged, so keep the reservation counted
+                with locked():
+                    self.budget.settle(res_id, "unknown")
+                    entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"),
+                                          "res_id": res_id, "role": role, "model_id": model["id"],
+                                          "model_name": short_name(model), "line": model["line"], "effort": effort,
+                                          "step": step, "task_type": task_type, "cost_usd": None,
+                                          "cost_source": "unknown: the response was lost (the provider may have charged)",
+                                          "reserved_usd": amount, "outcome": "lost", **(extra or {})})
+                op.add(entry)
+                raise
+
+        latency = int((time.monotonic() - started) * 1000)
+        text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
+        usage = {k: getattr(response.usage, k, 0) or 0 for k in
                  ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
-        cost = ledger.cost_usd(usage, model["line"], self.config["prices_usd_per_million_tokens"], batch)
-        ledger.write({"kind": "call", "role": role, "model_id": model["id"], "model_name": short_name(model),
-                      "line": model["line"], "effort": effort, "step": step, "task_type": task_type,
-                      "cost_usd": cost, **usage})
-        return cost
+        try:
+            cost, pricing = cost_from_usage(usage, model, self.prices)
+            source = "calculated"
+        except UnknownPrice as err:
+            cost, pricing, source = None, None, f"unknown: {err}"
+        with locked():
+            self.budget.settle(res_id, "settled" if cost is not None else "unknown", cost)
+            entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "res_id": res_id,
+                                  "role": role, "model_id": getattr(response, "model", None) or model["id"],
+                                  "model_name": short_name(model), "line": model["line"], "effort": effort,
+                                  "step": step, "task_type": task_type, "cost_usd": cost, "cost_source": source,
+                                  "pricing": pricing, "reserved_usd": amount, "latency_ms": latency,
+                                  **usage, **(extra or {})})
+        op.add(entry)
+        return text, entry
+
+    def _start_op(self, kind, cap_usd=None, **details):
+        op = Operation(kind, cap_usd=cap_usd)
+        ledger.write({"kind": "op", "op_id": op.op_id, "op_kind": kind, **details})
+        return op
 
     # ------------------------------------------------------------ prompts
 
@@ -189,7 +268,7 @@ class Thrift:
         lines += [f"- {rule}" for rule in style.get("rules", [])]
         return "\n".join(lines) + extra + CONFIDENCE_RULE
 
-    def _sort(self, request, file_names, session):
+    def _sort(self, op, request, file_names, session, allow_over):
         if not self.receptionist:
             return 1, "other", "no receptionist model found"
         hint = ""
@@ -201,8 +280,8 @@ class Thrift:
         if file_names:
             prompt += "\nAttached files: " + ", ".join(file_names)
         r = self.receptionist
-        text, _, _ = self._call(r, r["max_tokens"], "You only reply with JSON.",
-                                [{"role": "user", "content": prompt}], "receptionist", 0, "sorting")
+        text, _ = self._call(op, r, r["max_tokens"], "You only reply with JSON.",
+                             [{"role": "user", "content": prompt}], "receptionist", 0, "sorting", allow_over)
         try:
             data = json.loads(re.search(r"\{.*\}", text, re.DOTALL).group(0))
             step = min(max(int(data.get("step", 1)), 1), 3)
@@ -211,28 +290,62 @@ class Thrift:
         except (AttributeError, ValueError, TypeError):
             return 1, "other", "receptionist reply was unclear, starting cheap"
 
-    def _summarise(self, old_summary, transcript):
+    def _summarise(self, op, old_summary, transcript, allow_over):
         prompt = ("Summarise this conversation for later use. Keep every fact, decision, name, number, "
                   "requirement and open question. Be short.\n\n"
                   f"Earlier summary:\n{old_summary or '(none)'}\n\nNew messages:\n{transcript}")
         r = self.summariser
-        text, _, _ = self._call(r, r["max_tokens"], "You write short, complete summaries.",
-                                [{"role": "user", "content": prompt}], "memory", 0, "memory")
+        text, _ = self._call(op, r, r["max_tokens"], "You write short, complete summaries.",
+                             [{"role": "user", "content": prompt}], "memory", 0, "memory", allow_over)
         return checks.split_confidence(text)[0]
+
+    # ------------------------------------------------------------ workloads (saved routing rules)
+
+    def _pinned_rung(self, step_rule, index):
+        model_id = step_rule["model"]
+        line = step_rule.get("line") or next((ln for ln, m in self.models.items() if m["id"] == model_id), None) \
+            or next((ln for ln in ("haiku", "sonnet", "opus", "fable", "mythos") if ln in model_id), None)
+        known = next((m for m in self.models.values() if m["id"] == model_id), None)
+        model = {**(known or {"id": model_id, "display_name": model_id, "effort_supported": bool(step_rule.get("effort")),
+                              "effort_levels": []}), "line": line}
+        return {"step": index + 1, "model": model, "effort": step_rule.get("effort"),
+                "max_tokens": step_rule.get("max_tokens", 4000)}
+
+    def _workload_notices(self):
+        """Tell the user when a newer model exists for a pinned rule. Never replace it silently."""
+        notes = []
+        for name, rule in self.workloads.items():
+            for step_rule in rule.get("route", []):
+                pinned = step_rule.get("model", "")
+                line = step_rule.get("line") or next((ln for ln in ("haiku", "sonnet", "opus", "fable") if ln in pinned), None)
+                newest = self.models.get(line, {}).get("id")
+                if newest and newest != pinned:
+                    notes.append(f"Workload '{name}' is pinned to {pinned}; {newest} is now available. "
+                                 f"Re-run its benchmark before changing the rule.")
+        return notes
 
     # ------------------------------------------------------------ main entry
 
-    def ask(self, prompt, mode=None, files=None, session=None, save_as=None,
-            allow_over_budget=False, on_event=None):
+    def ask(self, prompt, mode=None, files=None, session=None, save_as=None, allow_over_budget=False,
+            on_event=None, workload=None, required_checks=None, checks_list=None, expected=None,
+            schema=None, max_usd=None, system=None, use_learning=True):
         """
-        Answer one request with the cheapest model that passes the checks.
+        Answer one request and account for every paid call it makes.
 
         prompt             your request
         mode               optional: "write", "code", "debug", "review", "summarise", "plan" or your own
+        workload           optional: a saved routing rule (pinned models, no paid sorting)
         files              optional list of file paths (PDF, Word, images, code, text)
         session            optional session name: Thrift remembers the conversation
         save_as            optional file path: .md, .txt, .html or .docx
-        allow_over_budget  answer even if the budget is used up
+        required_checks    names of checks that must pass for the answer to count as verified
+                           (replaces the mode's or task type's default required checks)
+        checks_list        extra checks to run (names or rule dictionaries)
+        expected           expected values for this input (dict of field -> value, or text)
+        schema             a JSON schema the answer must match
+        max_usd            a spending limit for this one request (strictly enforced)
+        system             replace Thrift's system prompt (used by benchmarks to match your app)
+        allow_over_budget  answer even if the daily or monthly budget is used up
         on_event           optional function that receives progress messages
         """
         cfg = self.config
@@ -245,129 +358,194 @@ class Thrift:
 
         if mode and mode not in self.modes:
             raise ValueError(f"Unknown mode '{mode}'. Modes: {', '.join(self.modes)}")
+        if workload and workload not in self.workloads:
+            raise ValueError(f"Unknown workload '{workload}'. Saved workloads: {', '.join(self.workloads) or 'none'}")
         problem = ledger.over_budget(cfg["budget"])
         if problem and not allow_over_budget:
             raise BudgetExceeded(problem)
 
+        started = time.monotonic()
+        op = self._start_op("ask", cap_usd=max_usd, mode=mode, workload=workload)
         sess = Session(session) if isinstance(session, str) else session
         blocks, file_names = [], []
         for path in files or []:
             blocks += filetools.file_to_blocks(path, cfg["files"]["max_mb"])
             file_names.append(str(path).replace("\\", "/").split("/")[-1])
 
-        # 1. where to start
-        if mode:
-            m = self.modes[mode]
-            step, task_type, reason = m["start_step"], m["task_type"], f"{mode} mode"
-            request = m["instructions"] + "\n\n" + prompt
-            check_names = m["checks"]
+        # 1. where to start, and the route
+        learned_note = ""
+        if workload:
+            rule = self.workloads[workload]
+            route = [self._pinned_rung(s, i) for i, s in enumerate(rule["route"])]
+            task_type, reason = workload, f"saved rule '{workload}' (no paid sorting)"
+            request = (rule.get("instructions", "") + "\n\n" + prompt).strip()
+            names = rule.get("checks", [])
+            required = list(rule.get("required_checks", []))
+            schema = schema if schema is not None else rule.get("schema")
+            system = system or rule.get("system")
+            start_index = 0
         else:
-            step, task_type, reason = self._sort(prompt, file_names, sess)
-            request = prompt
-            check_names = cfg["checks_by_task_type"].get(task_type, cfg["checks_by_task_type"]["default"])
+            if mode:
+                m = self.modes[mode]
+                step, task_type, reason = m["start_step"], m["task_type"], f"{mode} mode starts at step {m['start_step']}"
+                request = m["instructions"] + "\n\n" + prompt
+                names = m["checks"]
+                required = list(m.get("required_checks", []))
+            else:
+                step, task_type, reason = self._sort(op, prompt, file_names, sess, allow_over_budget)
+                request = prompt
+                by_type = cfg["checks_by_task_type"]
+                names = by_type.get(task_type, by_type["default"])
+                required = list((cfg.get("required_by_task_type") or {}).get(task_type, []))
+            if use_learning:
+                step, learned_note = ledger.learned_start_step(task_type, step, cfg["learning"])
+            max_step = 2 if ledger.spend_summary()["fable_today"] >= cfg["budget"]["fable_calls_per_day"] else 3
+            route = [r for r in self.ladder if r["step"] <= max_step] or self.ladder[:1]
+            start_index = next((i for i, r in enumerate(route) if r["step"] >= min(step, max_step)), len(route) - 1)
+            if max_step == 2 and step >= 3:
+                learned_note = (learned_note + "; " if learned_note else "") + "Fable daily limit reached"
+        if required_checks is not None:
+            # the caller's acceptance criteria replace the defaults (default checks still run as optional)
+            required = list(required_checks)
+        names = list(names) + list(checks_list or [])
+        if expected is not None:
+            required.append("expected")
+        if schema is not None:
+            names.append({"type": "json_schema", "name": "json_schema", "value": schema})
+            required.append("json_schema")
+        specs = checks.normalise_specs(names, required, cfg.get("custom_checks", []), task_type)
+        start_step = route[start_index]["step"]
 
-        # 2. learning log
-        step, learned_note = ledger.learned_start_step(task_type, step, cfg["learning"])
-        start_step = step
-        max_step = 3
-        if ledger.spend_summary()["fable_today"] >= cfg["budget"]["fable_calls_per_day"]:
-            max_step = 2
-        step = min(step, max_step)
-
-        # 3 and 4. answer, check, retry or move up
+        # 2 and 3. answer, check, retry or move up
         history = sess.history() if sess else []
-        system = self._system_prompt(sess.system_note() if sess else "")
-        ctx = {"threshold": cfg["confidence_threshold"], "run_code": cfg["run_code"]}
-        current = request
+        system_text = (system + CONFIDENCE_RULE) if system else self._system_prompt(sess.system_note() if sess else "")
+        ctx = {"threshold": cfg["confidence_threshold"], "run_code": cfg["run_code"],
+               "expected": expected, "schema": schema}
+        current, index = request, start_index
         retries_left = cfg["retries_at_same_step"]
-        total_cost = 0.0
+        answer, results, status, rung, entry = "", [], "accepted_unverified", route[start_index], None
         while True:
-            rung = self.rung(step)
+            rung = route[index]
             messages = history + [{"role": "user", "content": blocks + [{"type": "text", "text": current}]}]
-            text, cost, effort = self._call(rung, rung["max_tokens"], system, messages,
-                                            "answer", rung["step"], task_type)
-            total_cost += cost
+            try:
+                text, entry = self._call(op, rung, rung["max_tokens"], system_text, messages,
+                                         "answer", rung["step"], task_type, allow_over_budget)
+            except (BudgetExceeded, CannotEnforceBudget) as err:
+                if not answer:
+                    raise
+                emit(f"🛑 Stopped: {err}")
+                status = "budget_stopped"
+                break
             answer, ctx["confidence"] = checks.split_confidence(text)
-            results = checks.run_checks(answer, check_names, task_type, ctx, cfg.get("custom_checks", []))
-            failed = [r for r in results if not r["passed"]]
-            if not failed:
+            results = checks.run_checks(answer, specs, ctx)
+            status = checks.verdict(results)
+            failed_required = [r for r in results if r["required"] and r["status"] == checks.FAILED]
+            failed_optional = [r for r in results if not r["required"] and r["status"] == checks.FAILED]
+            can_move_up = index + 1 < len(route)
+            has_required = any(r["required"] for r in results)
+            low_confidence = any(r["name"] == "confidence" and r["status"] == checks.FAILED for r in results)
+
+            if failed_required:
+                problems = "; ".join(f"{r['name']}: {r['reason']}" for r in failed_required)
+                if all(r["fixable"] for r in failed_required) and retries_left > 0:
+                    action = "retry"
+                elif can_move_up:
+                    action = "up"
+                else:
+                    emit(f"❌ Every model on the route failed a required check: {problems}")
+                    break
+            elif failed_optional and all(r["fixable"] for r in failed_optional) and retries_left > 0:
+                problems = "; ".join(f"{r['name']}: {r['reason']}" for r in failed_optional)
+                action = "retry"
+            elif low_confidence and not has_required and cfg.get("escalate_on_low_confidence", True) and can_move_up:
+                problems = "low self-reported confidence (no required checks to rely on)"
+                action = "up"
+            else:
                 break
 
-            problems = "; ".join(r["message"] for r in failed)
-            can_move_up = rung["step"] < min(max_step, self.ladder[-1]["step"])
-            if all(r["fixable"] for r in failed) and retries_left > 0:
+            if action == "retry":
                 retries_left -= 1
-                emit(f"🔁 Fixing at the same step: {problems}")
-                ledger.relabel_last_call("retry")
+                emit(f"🔁 Retrying with the same model: {problems}")
+                ledger.set_role(entry["call_id"], "retry")
+                entry["role"] = "retry"
                 current = (f"{request}\n\nYour previous answer had these problems: {problems}.\n"
                            f"Previous answer:\n{answer}\n\nWrite the full corrected answer.")
-                continue
-            if can_move_up:
+            else:
                 emit(f"⬆️ Moving up from {short_name(rung['model'])}: {problems}")
-                ledger.relabel_last_call("failed")
-                step = rung["step"] + 1
+                ledger.set_role(entry["call_id"], "failed")
+                entry["role"] = "failed"
+                index += 1
                 retries_left = cfg["retries_at_same_step"]
-                short = answer[:cfg["escalation_answer_chars"]]
                 current = (f"{request}\n\n---\nA cheaper model tried this first. Problems found: {problems}.\n"
-                           f"Its answer (shortened):\n{short}\n---\nGive a complete, correct answer.")
-                continue
-            emit(f"⚠️ Best available answer, but: {problems}")
-            break
+                           f"Its answer (shortened):\n{answer[:cfg['escalation_answer_chars']]}\n---\n"
+                           "Give a complete, correct answer.")
 
-        model = rung["model"]
-        ledger.write({"kind": "request", "task_type": task_type, "mode": mode, "start_step": start_step,
-                      "final_step": rung["step"], "final_model": short_name(model),
-                      "cost_usd": round(total_cost, 6)})
-
-        # memory
+        # memory (its cost belongs to this request)
         if sess:
             note = f"[attached: {', '.join(file_names)}]\n" if file_names else ""
             sess.add(note + prompt, answer, task_type)
             if sess.needs_summary(cfg["memory"]):
                 emit("🧠 Summarising older messages to keep the chat cheap")
-                sess.compress(self._summarise, cfg["memory"])
+                try:
+                    sess.compress(lambda old, tr: self._summarise(op, old, tr, allow_over_budget), cfg["memory"])
+                except (BudgetExceeded, CannotEnforceBudget) as err:
+                    emit(f"🧠 Memory not summarised: {err}")
             sess.save()
 
-        # 5. label, alerts and saving
+        model = rung["model"]
+        effort = entry.get("effort") if entry else None
+        cost = op.cost_known if op.calls else None
+        ledger.write({"kind": "request", "op_id": op.op_id, "task_type": task_type, "mode": mode,
+                      "workload": workload, "start_step": start_step, "final_step": rung["step"],
+                      "final_model": short_name(model), "final_model_id": model["id"], "status": status,
+                      "cost_usd": cost, "cost_complete": op.complete})
+
         notes = [n for n in (reason, learned_note) if n]
-        if max_step == 2 and start_step >= 3:
-            notes.append("Fable daily limit reached")
-        label = f"🔹 {short_name(model)} · {effort or 'default'} · {task_type} task · step {rung['step']}"
+        label = f"🔹 {short_name(model)} · {effort or 'default'} · {task_type} task · step {rung['step']} · {status}"
         if notes:
             label += f"   ({'; '.join(notes)})"
         alerts = ledger.new_alerts(cfg["budget"])
         for alert in alerts:
             emit(f"🔔 {alert}")
         saved = filetools.save_answer(answer, save_as) if save_as else None
-
-        return Result(answer=answer, label=label, model=short_name(model), model_id=model["id"],
-                      effort=effort, step=rung["step"], start_step=start_step, task_type=task_type,
-                      reason=reason, cost_usd=round(total_cost, 6), events=events, checks=results,
-                      alerts=alerts, saved_to=saved)
+        return Result(answer=answer, label=label, model=short_name(model), model_id=model["id"], effort=effort,
+                      step=rung["step"], start_step=start_step, task_type=task_type, reason=reason,
+                      cost_usd=cost, events=events, checks=results, alerts=alerts, saved_to=saved,
+                      status=status, op_id=op.op_id, cost_complete=op.complete, cost_breakdown=op.by_role(),
+                      tokens=op.tokens(), models_used=sorted({c["model_id"] for c in op.calls}),
+                      pricing_version=self.prices.get("_version"),
+                      latency_ms=int((time.monotonic() - started) * 1000))
 
     # ------------------------------------------------------------ batch mode (half price)
 
-    def batch_submit(self, items, mode=None, step=None, prompt=None):
+    def batch_submit(self, items, mode=None, step=None, prompt=None, allow_over_budget=False):
         """
         Send many requests at once through the Batch API (half price, results
         usually within an hour). There is no moving up during a batch, so pick
-        the step with 'mode' or 'step'. Failed checks are listed in the results.
+        the step with 'mode' or 'step'. The upper bound for the whole batch is
+        reserved before it is sent.
 
-        items   list of prompts (strings) or file paths, or dicts with
-                "prompt", "files" and "name"
+        items   list of prompts (strings) or file paths, or dicts with "prompt", "files" and "name"
         prompt  used for every file item, e.g. "Summarise this document"
         """
         cfg = self.config
         if mode and mode not in self.modes:
             raise ValueError(f"Unknown mode '{mode}'")
+        problem = ledger.over_budget(cfg["budget"])
+        if problem and not allow_over_budget:
+            raise BudgetExceeded(problem)
         m = self.modes.get(mode, {})
         step = step or m.get("start_step") or cfg["batch"]["default_step"]
         task_type = m.get("task_type", "batch")
         rung = self.rung(step)
-        effort = discovery.pick_effort(rung["model"], rung["effort"])
+        model = rung["model"]
+        effort = discovery.pick_effort(model, rung["effort"])
         system = self._system_prompt()
+        system_blocks = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+        op = self._start_op("batch", mode=mode, step=rung["step"])
 
-        requests, meta = [], {}
+        requests, meta, total, bases = [], {}, 0.0, set()
+        strict = self.budget.strict and self.budget.has_limits()
         for i, item in enumerate(items, start=1):
             if isinstance(item, str) and not prompt:
                 item = {"prompt": item, "name": item[:40]}
@@ -378,18 +556,35 @@ class Thrift:
             blocks = []
             for path in item.get("files", []):
                 blocks += filetools.file_to_blocks(path, cfg["files"]["max_mb"])
-            params = {"model": rung["model"]["id"], "max_tokens": rung["max_tokens"],
-                      "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-                      "messages": [{"role": "user", "content": blocks + [{"type": "text", "text": text}]}]}
+            messages = [{"role": "user", "content": blocks + [{"type": "text", "text": text}]}]
+            try:
+                amount, basis = cost_upper_bound(self.client, model, system_blocks, messages,
+                                                 rung["max_tokens"], self.prices, batch=True)
+                total += amount
+                bases.add(basis.split(" + ")[0].split("(")[-1].rstrip(")"))
+            except (UnknownPrice, CannotEnforceBudget) as err:
+                if strict and not allow_over_budget:
+                    raise CannotEnforceBudget(f"Batch item {custom_id}: {err} Stopped before sending the batch.")
+            params = {"model": model["id"], "max_tokens": rung["max_tokens"], "system": system_blocks,
+                      "messages": messages}
             if effort:
                 params["output_config"] = {"effort": effort}
             requests.append({"custom_id": custom_id, "params": params})
-            meta[custom_id] = {"name": str(item.get("name", custom_id)), "preview": text[:80]}
+            meta[custom_id] = {"name": str(item.get("name", custom_id)), "preview": text[:80],
+                               "expected": item.get("expected")}
 
-        batch = self.client.messages.batches.create(requests=requests)
-        record = {"id": batch.id, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                  "mode": mode, "step": rung["step"], "task_type": task_type, "effort": effort,
-                  "model": rung["model"], "checks": m.get("checks", ["confidence"]), "items": meta}
+        res_id = self.budget.reserve(op, round(total, 6), f"{len(requests)} batch item(s), upper bound "
+                                     f"({', '.join(sorted(bases)) or 'unbounded'})", allow_over_budget)
+        try:
+            batch = self.client.messages.batches.create(requests=requests)
+        except Exception:
+            self.budget.settle(res_id, "released", 0.0)
+            raise
+        record = {"id": batch.id, "op_id": op.op_id, "res_id": res_id, "reserved_usd": round(total, 6),
+                  "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                  "mode": mode, "step": rung["step"], "task_type": task_type, "effort": effort, "model": model,
+                  "checks": m.get("checks", ["confidence"]), "required_checks": m.get("required_checks", []),
+                  "items": meta}
         folder = paths.data_dir() / "batches"
         folder.mkdir(exist_ok=True)
         (folder / f"{batch.id}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -403,49 +598,89 @@ class Thrift:
                            ("processing", "succeeded", "errored", "canceled", "expired")} if counts else {}}
 
     def batch_collect(self, batch_id, out_dir=None):
-        """Get the results of a finished batch, check them, log the cost and save each answer."""
+        """
+        Get the results of a finished batch, check them, record each item's cost
+        once (collecting again never counts twice) and save each answer.
+        """
         record_file = paths.data_dir() / "batches" / f"{batch_id}.json"
         if not record_file.exists():
             raise ValueError(f"Unknown batch: {batch_id}")
         record = json.loads(record_file.read_text(encoding="utf-8"))
         if self.batch_status(batch_id)["status"] != "ended":
             return None
+        entries = list(self.client.messages.batches.results(batch_id))  # network first, then lock briefly
         out = Path(out_dir or f"thrift-batch-{batch_id[-8:]}")
         out.mkdir(parents=True, exist_ok=True)
         ctx = {"threshold": self.config["confidence_threshold"], "run_code": self.config["run_code"]}
+        specs_base = checks.normalise_specs(record["checks"], record.get("required_checks", []),
+                                            self.config.get("custom_checks", []), record["task_type"])
+        model = record["model"]
         rows = []
-        for entry in self.client.messages.batches.results(batch_id):
-            info = record["items"].get(entry.custom_id, {"name": entry.custom_id})
-            row = {"id": entry.custom_id, "name": info["name"], "passed": False, "problems": "", "cost_usd": 0}
-            if entry.result.type != "succeeded":
-                row["problems"] = f"request {entry.result.type}"
+        with locked():
+            already = ledger.recorded_batch_items(batch_id)
+            for entry in entries:
+                info = record["items"].get(entry.custom_id, {"name": entry.custom_id})
+                row = {"id": entry.custom_id, "name": info["name"], "status": "failed", "problems": "",
+                       "cost_usd": 0.0, "newly_recorded": entry.custom_id not in already}
+                if entry.result.type != "succeeded":
+                    row["problems"] = f"request {entry.result.type} (not charged)"
+                    if row["newly_recorded"]:
+                        ledger.write({"kind": "call", "op_id": record.get("op_id"), "call_id": new_id("call"),
+                                      "batch_id": batch_id, "custom_id": entry.custom_id, "role": "batch",
+                                      "model_id": model["id"], "model_name": short_name(model), "line": model["line"],
+                                      "cost_usd": 0.0, "cost_source": f"not charged ({entry.result.type})",
+                                      "input_tokens": 0, "output_tokens": 0})
+                    rows.append(row)
+                    continue
+                message = entry.result.message
+                text = "".join(b.text for b in message.content if getattr(b, "type", "") == "text")
+                answer, ctx["confidence"] = checks.split_confidence(text)
+                usage = {k: getattr(message.usage, k, 0) or 0 for k in
+                         ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+                try:
+                    cost, pricing = cost_from_usage(usage, model, self.prices, batch=True)
+                except UnknownPrice:
+                    cost, pricing = None, None
+                row["cost_usd"] = cost
+                if row["newly_recorded"]:
+                    ledger.write({"kind": "call", "op_id": record.get("op_id"), "call_id": new_id("call"),
+                                  "batch_id": batch_id, "custom_id": entry.custom_id, "role": "batch",
+                                  "model_id": model["id"], "model_name": short_name(model), "line": model["line"],
+                                  "effort": record["effort"], "step": record["step"], "task_type": record["task_type"],
+                                  "cost_usd": cost, "cost_source": "calculated (batch price)" if cost is not None
+                                  else "unknown: no price", "pricing": pricing, **usage})
+                ctx["expected"] = info.get("expected")
+                specs = specs_base + ([{"type": "expected", "name": "expected", "required": True}]
+                                      if info.get("expected") else [])
+                results = checks.run_checks(answer, specs, ctx)
+                row["status"] = checks.verdict(results)
+                row["problems"] = "; ".join(f"{r['name']}: {r['reason']}" for r in results
+                                            if r["status"] in (checks.FAILED, checks.INCONCLUSIVE))
+                if row["newly_recorded"]:
+                    ledger.write({"kind": "request", "op_id": record.get("op_id"), "batch_id": batch_id,
+                                  "custom_id": entry.custom_id, "task_type": record["task_type"],
+                                  "mode": record["mode"], "start_step": record["step"], "final_step": record["step"],
+                                  "final_model": short_name(model), "status": row["status"], "cost_usd": cost})
+                safe = re.sub(r"[^A-Za-z0-9._-]", "_", info["name"].replace("\\", "/").split("/")[-1])[:60]
+                row["saved_to"] = filetools.save_answer(answer, out / f"{entry.custom_id}_{safe}.md")
                 rows.append(row)
-                continue
-            message = entry.result.message
-            text = "".join(b.text for b in message.content if getattr(b, "type", "") == "text")
-            answer, ctx["confidence"] = checks.split_confidence(text)
-            row["cost_usd"] = self._log_call(record["model"], record["effort"], message.usage, "batch",
-                                             record["step"], record["task_type"], batch=True)
-            ledger.write({"kind": "request", "task_type": record["task_type"], "mode": record["mode"],
-                          "start_step": record["step"], "final_step": record["step"],
-                          "final_model": short_name(record["model"]), "cost_usd": row["cost_usd"]})
-            results = checks.run_checks(answer, record["checks"], record["task_type"], ctx,
-                                        self.config.get("custom_checks", []))
-            failed = [r["message"] for r in results if not r["passed"]]
-            row.update(passed=not failed, problems="; ".join(failed))
-            safe = re.sub(r"[^A-Za-z0-9._-]", "_", info["name"].replace("\\", "/").split("/")[-1])[:60]
-            row["saved_to"] = filetools.save_answer(answer, out / f"{entry.custom_id}_{safe}.md")
-            rows.append(row)
+            # once every item is recorded, the batch's reservation is no longer needed
+            recorded_now = ledger.recorded_batch_items(batch_id)
+            settled = any(e.get("kind") == "settle" and e.get("res_id") == record.get("res_id")
+                          for e in ledger._raw())
+            if record.get("res_id") and not settled and set(record["items"]) <= recorded_now:
+                self.budget.settle(record["res_id"], "released")
         summary = ["# Batch results", "", f"Batch: {batch_id}", "",
-                   "| Item | Name | Checks | Cost |", "|---|---|---|---|"]
-        summary += [f"| {r['id']} | {r['name']} | {'✅' if r['passed'] else '❌ ' + r['problems']} | "
-                    f"${r['cost_usd']:.4f} |" for r in rows]
+                   "| Item | Name | Result | Problems | Cost |", "|---|---|---|---|---|"]
+        summary += [f"| {r['id']} | {r['name']} | {r['status']} | {r['problems'] or '-'} | "
+                    f"{describe_cost(r['cost_usd'])} |" for r in rows]
         (out / "_summary.md").write_text("\n".join(summary) + "\n", encoding="utf-8")
         return rows
 
-    def batch_run(self, items, mode=None, step=None, prompt=None, out_dir=None, poll_seconds=30, on_event=None):
-        """Submit a batch and wait until it is finished. Returns the result rows."""
-        batch_id = self.batch_submit(items, mode, step, prompt)
+    def batch_run(self, items, mode=None, step=None, prompt=None, out_dir=None, poll_seconds=30, on_event=None,
+                  allow_over_budget=False):
+        """Submit a batch and wait until it is finished. Returns (batch id, result rows)."""
+        batch_id = self.batch_submit(items, mode, step, prompt, allow_over_budget)
         if on_event:
             on_event(f"📦 Batch {batch_id} sent with {len(items)} item(s). Waiting for results...")
         while True:
@@ -453,3 +688,4 @@ class Thrift:
             if rows is not None:
                 return batch_id, rows
             time.sleep(poll_seconds)
+

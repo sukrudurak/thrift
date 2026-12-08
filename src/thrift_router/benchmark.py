@@ -1,0 +1,460 @@
+"""
+benchmark.py - test your current setup against cheaper alternatives on real inputs.
+
+    thrift-router benchmark --spec bench.json
+
+Strategies (pick any):
+  baseline        your current setup: a model with your settings, or your own Python function
+  haiku, sonnet,  one direct call to that model family (newest model), or an exact model id
+  opus, fable
+  thrift          the full Thrift route: real paid sorting, retries, escalation and checks
+  rule:A>B        a saved-rule style route with no sorting, e.g. rule:haiku>sonnet
+
+For every strategy the report shows inputs attempted / accepted / failed /
+inconclusive, the cost and its source, cost per accepted result (failed attempts
+included), response time, failures by input, model ids, settings and the
+pricing version. Judging costs are kept separate from workload costs.
+Every paid call is reserved against --max-usd before it is made.
+"""
+
+import importlib
+import json
+import random
+import re
+import statistics
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+from . import checks
+from .accounting import BudgetExceeded, CannotEnforceBudget, Operation, describe_cost
+from .core import Thrift, short_name
+
+FAMILIES = ("haiku", "sonnet", "opus", "fable", "mythos")
+
+JUDGE_PROMPT = """You are grading one answer to a task. Judge it on its own: is it correct and complete for the task,
+using the source material below? Small wording differences don't matter.
+Reply with JSON only: {{"verdict": "PASS" or "FAIL", "reason": "max 20 words"}}
+
+TASK AND SOURCE:
+{task}
+
+ANSWER:
+{answer}"""
+
+
+# ------------------------------------------------------------------ spec
+
+EXAMPLES = {"invoices": "bench.json", "invoices-hard": "bench_hard.json"}
+
+
+def example_path(name):
+    """Bundled examples: 'invoices' and 'invoices-hard'."""
+    from importlib import resources
+    if name not in EXAMPLES:
+        raise ValueError(f"Unknown example '{name}'. Examples: {', '.join(EXAMPLES)}")
+    return Path(str(resources.files("thrift_router").joinpath("examples/invoices", EXAMPLES[name])))
+
+
+def load_spec(path=None, **overrides):
+    spec = {}
+    base = Path(".")
+    if path:
+        base = Path(path).expanduser().resolve().parent
+        spec = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    spec.update({k: v for k, v in overrides.items() if v is not None})
+    inputs = spec.get("inputs", [])
+    if isinstance(inputs, str):
+        file = (base / inputs) if not Path(inputs).is_absolute() else Path(inputs)
+        if file.is_dir():
+            inputs = [{"id": f.name, "text": "", "files": [str(f)]} for f in sorted(file.iterdir()) if f.is_file()]
+        elif file.suffix == ".jsonl":
+            inputs = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        else:
+            inputs = [{"id": f"input {i}", "text": line} for i, line in
+                      enumerate(file.read_text(encoding="utf-8").splitlines(), 1) if line.strip()]
+    for i, item in enumerate(inputs, 1):
+        item.setdefault("id", f"input {i}")
+        item["files"] = [str((base / f) if not Path(f).is_absolute() else Path(f)) for f in item.get("files", [])]
+    spec["inputs"] = inputs
+    if spec.get("system_file"):
+        spec["system"] = (base / spec["system_file"]).read_text(encoding="utf-8")
+    if isinstance(spec.get("schema"), str):
+        spec["schema"] = json.loads((base / spec["schema"]).read_text(encoding="utf-8"))
+    spec.setdefault("strategies", ["baseline", "haiku", "sonnet", "thrift"])
+    spec.setdefault("max_tokens", 1000)
+    spec["_base"] = str(base)
+    return spec
+
+
+def _prompt(spec, item):
+    text = item.get("prompt") or item.get("text") or ""
+    return ((spec.get("instructions", "") + "\n\n") if spec.get("instructions") else "") + text
+
+
+def _specs(spec, item):
+    names = list(spec.get("checks", []))
+    required = list(spec.get("required_checks", []))
+    if spec.get("schema"):
+        names.append({"type": "json_schema", "name": "json_schema", "value": spec["schema"]})
+        if "json_schema" not in required:
+            required.append("json_schema")
+    if item.get("expected") is not None and "expected" not in required:
+        required.append("expected")
+    return checks.normalise_specs(names, required)
+
+
+# ------------------------------------------------------------------ runners
+
+class Runner:
+    def __init__(self, thrift, spec, cap_usd, allow_function_spend=False):
+        self.t, self.spec, self.cap = thrift, spec, cap_usd
+        self.allow_function_spend = allow_function_spend
+        self.ops = {"workload": Operation("benchmark"), "judge": Operation("benchmark-judge")}
+        self.thrift_spend = 0.0  # spend inside full-route requests (their own operations)
+
+    def spent(self):
+        return self.ops["workload"].cost_known + self.ops["judge"].cost_known + self.thrift_spend
+
+    def _remaining(self):
+        return max(0.0, self.cap - self.spent())
+
+    def resolve(self, name):
+        """'haiku' -> newest Haiku; an exact model id is used as it is."""
+        if name in self.t.models:
+            return {**self.t.models[name], "line": name}
+        for line, m in self.t.models.items():
+            if m["id"] == name:
+                return {**m, "line": line}
+        line = next((f for f in FAMILIES if f in name), None)
+        return {"id": name, "display_name": name, "line": line, "effort_supported": False, "effort_levels": []}
+
+    def direct(self, model, item, settings, label):
+        """One direct call with your system prompt and settings; checks run locally."""
+        op = self.ops["workload"]
+        op.cap_usd = self.cap - (self.ops["judge"].cost_known + self.thrift_spend)
+        rung = {"model": model, "effort": settings.get("effort"), "max_tokens": settings.get("max_tokens",
+                                                                                              self.spec["max_tokens"])}
+        blocks = []
+        from .files import file_to_blocks
+        for f in item.get("files", []):
+            blocks += file_to_blocks(f)
+        content = blocks + [{"type": "text", "text": _prompt(self.spec, item)}]
+        before = len(op.calls)
+        started = time.monotonic()
+        text, entry = self.t._call(op, rung, rung["max_tokens"], self.spec.get("system") or "You are a helpful assistant.",
+                                   [{"role": "user", "content": content}], "benchmark", 0, label,
+                                   extra={"strategy": label, "input_id": item["id"]})
+        calls = op.calls[before:]
+        return self._judge_local(text, item, calls, int((time.monotonic() - started) * 1000), [model["id"]])
+
+    def function(self, item):
+        """Your own application function, called with the input."""
+        b = self.spec["baseline"]
+        module_name, _, attr = b["function"].partition(":")
+        sys.path.insert(0, str(Path(self.spec["_base"]) / b.get("python_path", ".")))
+        try:
+            func = getattr(importlib.import_module(module_name), attr)
+        finally:
+            sys.path.pop(0)
+        started = time.monotonic()
+        out = func(dict(item))
+        latency = int((time.monotonic() - started) * 1000)
+        text, cost, model_ids, source = out, None, [], "unknown: your function did not return usage"
+        if isinstance(out, dict):
+            text = out.get("text") or json.dumps(out.get("result", out))
+            model_ids = [out["model"]] if out.get("model") else []
+            if out.get("cost_usd") is not None:
+                cost, source = float(out["cost_usd"]), "reported by your function"
+            elif out.get("usage") and out.get("model"):
+                from .accounting import cost_from_usage, UnknownPrice
+                try:
+                    cost, _ = cost_from_usage(out["usage"], self.resolve(out["model"]), self.t.prices)
+                    source = "calculated from the usage your function returned"
+                except UnknownPrice:
+                    pass
+        call = {"cost_usd": cost, "cost_source": source, "model_id": ",".join(model_ids) or "?"}
+        if cost is not None:
+            self.thrift_spend += cost
+        return self._judge_local(str(text), item, [call], latency, model_ids)
+
+    def route(self, item, workload=None):
+        """The full Thrift route (or a saved-rule route): real sorting, retries, escalation and checks."""
+        remaining = self._remaining()
+        # The route decides with the checks it would have in production (no expected values),
+        # then the final answer is graded with the expected values like every other strategy.
+        runtime_required = [c for c in self.spec.get("required_checks", []) if c != "expected"]
+        result = self.t.ask(_prompt(self.spec, item), files=item.get("files"), system=self.spec.get("system"),
+                            required_checks=runtime_required, checks_list=self.spec.get("checks", []),
+                            schema=self.spec.get("schema"), max_usd=remaining, workload=workload,
+                            use_learning=False)
+        if result.cost_usd is not None:
+            self.thrift_spend += result.cost_usd
+        steps = [f"{role}: {v['calls']} call(s)" for role, v in result.cost_breakdown.items()]
+        graded = self._judge_local(result.answer, item, [{"cost_usd": result.cost_usd}], result.latency_ms,
+                                   result.models_used)
+        graded.update({"cost_usd": result.cost_usd, "cost_complete": result.cost_complete,
+                       "route_status": result.status,
+                       "path": "; ".join(steps) + (" · " + " ".join(result.events) if result.events else "")})
+        return graded
+
+    def _judge_local(self, text, item, calls, latency, model_ids):
+        answer, confidence = checks.split_confidence(text)
+        ctx = {"confidence": confidence, "expected": item.get("expected"), "schema": self.spec.get("schema"),
+               "run_code": self.t.config["run_code"], "threshold": self.t.config["confidence_threshold"]}
+        results = checks.run_checks(answer, _specs(self.spec, item), ctx)
+        v = checks.verdict(results)
+        known = [c["cost_usd"] for c in calls if c.get("cost_usd") is not None]
+        return {"status": "verified" if v == "verified" else ("failed" if v == "failed" else "inconclusive"),
+                "answer": answer, "cost_usd": round(sum(known), 6) if known else None,
+                "cost_complete": all(c.get("cost_usd") is not None for c in calls), "latency_ms": latency,
+                "problems": _problems(results), "model_ids": model_ids,
+                "cost_source": calls[0].get("cost_source") if calls else None, "path": "1 direct call"}
+
+    def judge(self, item, answer, model):
+        """Optional model judge: grades each answer on its own with the source, never against the incumbent."""
+        op = self.ops["judge"]
+        op.cap_usd = self.cap - (self.ops["workload"].cost_known + self.thrift_spend)
+        blocks = []
+        from .files import file_to_blocks
+        for f in item.get("files", []):
+            blocks += file_to_blocks(f)
+        text, _ = self.t._call(op, {"model": model, "effort": "low", "max_tokens": 300}, 300,
+                               "You only reply with JSON.",
+                               [{"role": "user", "content": blocks + [{"type": "text", "text": JUDGE_PROMPT.format(
+                                   task=_prompt(self.spec, item)[:6000], answer=answer[:6000])}]}],
+                               "judge", 0, "judge", extra={"input_id": item["id"]})
+        try:
+            v = json.loads(re.search(r"\{.*\}", text, re.DOTALL).group(0))
+            return v.get("verdict", "?"), v.get("reason", "")
+        except (AttributeError, json.JSONDecodeError):
+            return "?", "judge reply unclear"
+
+
+def _problems(results):
+    return "; ".join(f"{r['name']}: {r['reason']}" for r in results
+                     if r["required"] and r["status"] != checks.PASSED)
+
+
+# ------------------------------------------------------------------ main
+
+def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow_function_spend=False,
+                  thrift=None):
+    t = thrift or Thrift(demo=demo)
+    runner = Runner(t, spec, max_usd, allow_function_spend)
+    inputs = spec["inputs"]
+    if not inputs:
+        raise ValueError("The benchmark has no inputs.")
+    strategies = list(spec["strategies"])
+    baseline = spec.get("baseline") or {}
+    if "baseline" in strategies and not baseline:
+        strategies.remove("baseline")
+    if baseline.get("function") and not allow_function_spend and t.budget.has_limits():
+        raise CannotEnforceBudget("Your baseline is your own function, and Thrift can't cap what it spends. "
+                                  "Run with --allow-function-spend if you accept that.")
+
+    differences = []
+    if baseline.get("model"):
+        differences.append("The baseline is approximated as a direct call to "
+                           f"{baseline['model']} with the spec's system prompt and settings; your application's own "
+                           "pre- and post-processing, retries and other calls were not run.")
+    on_event(f"⚖️ {len(inputs)} input(s) × {len(strategies)} strategy(ies). Every call is reserved against "
+             f"the ${max_usd:.2f} limit before it is made." + ("  [DEMO: simulated responses]" if t.demo else ""))
+
+    results = {s: [] for s in strategies}
+    judge_model = runner.resolve(spec["judge"]["model"]) if (spec.get("judge") or {}).get("enabled") else None
+    stopped = None
+    for i, item in enumerate(inputs, 1):
+        order = list(strategies)
+        random.Random(i).shuffle(order)  # different order per input: no strategy always goes first
+        for strategy in order:
+            try:
+                if strategy == "baseline":
+                    row = runner.function(item) if baseline.get("function") else \
+                        runner.direct(runner.resolve(baseline["model"]), item, baseline, "baseline")
+                elif strategy == "thrift":
+                    row = runner.route(item)
+                elif strategy.startswith("rule:"):
+                    route = [runner.resolve(x) for x in strategy[5:].split(">")]
+                    t.config.setdefault("workloads", {})["__benchmark__"] = {
+                        "route": [{"model": m["id"], "line": m["line"], "max_tokens": spec["max_tokens"]} for m in route],
+                        "required_checks": spec.get("required_checks", []), "checks": spec.get("checks", [])}
+                    row = runner.route(item, workload="__benchmark__")
+                else:
+                    row = runner.direct(runner.resolve(strategy), item, {"max_tokens": spec["max_tokens"]}, strategy)
+            except (BudgetExceeded, CannotEnforceBudget) as err:
+                stopped = f"Stopped at input {i} ({strategy}): {err}"
+                break
+            row["input"] = item["id"]
+            if judge_model and row["status"] == "inconclusive":
+                try:
+                    verdict, reason = runner.judge(item, row["answer"], judge_model)
+                    row["judge"] = f"{verdict}: {reason}"
+                    if verdict == "PASS":
+                        row["status"] = "accepted_by_judge"
+                    elif verdict == "FAIL":
+                        row["status"] = "failed"
+                        row["problems"] = f"judge: {reason}"
+                except (BudgetExceeded, CannotEnforceBudget) as err:
+                    row["judge"] = f"not judged: {err}"
+            results[strategy].append(row)
+        if stopped:
+            on_event("🛑 " + stopped)
+            break
+        on_event(f"   {i}/{len(inputs)} inputs done (${runner.spent():.4f} spent so far)")
+
+    summary = {s: summarise(rows, spec) for s, rows in results.items()}
+    rec = recommend(summary, strategies)
+    report = {"name": spec.get("name", "Benchmark"), "time": datetime.now().isoformat(timespec="seconds"),
+              "demo": t.demo, "sample_size": len(inputs), "strategies": summary, "rows": results,
+              "recommendation": rec, "differences": differences, "stopped": stopped,
+              "pricing_version": t.prices.get("_version"),
+              "judge_cost_usd": runner.ops["judge"].cost_known, "judge_model": judge_model["id"] if judge_model else None,
+              "settings": {"max_tokens": spec["max_tokens"], "required_checks": spec.get("required_checks", []),
+                           "baseline": baseline}}
+    folder = Path(out or "thrift-benchmark")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "benchmark.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    md = to_markdown(report, spec)
+    (folder / "benchmark.md").write_text(md, encoding="utf-8")
+    from .files import markdown_to_html
+    (folder / "benchmark.html").write_text(markdown_to_html(md, "Thrift benchmark"), encoding="utf-8")
+    return report, folder
+
+
+def summarise(rows, spec):
+    attempted = len(rows)
+    accepted = [r for r in rows if r["status"] in ("verified", "accepted_by_judge")]
+    by_judge = sum(1 for r in rows if r["status"] == "accepted_by_judge")
+    failed = [r for r in rows if r["status"] == "failed"]
+    known = [r["cost_usd"] for r in rows if r["cost_usd"] is not None]
+    unknown = attempted - len(known)
+    total = round(sum(known), 6) if known else None
+    latencies = [r["latency_ms"] for r in rows if r.get("latency_ms") is not None]
+    out = {"attempted": attempted, "accepted": len(accepted), "accepted_by_judge": by_judge, "failed": len(failed),
+           "inconclusive": attempted - len(accepted) - len(failed),
+           "total_cost_usd": total, "unknown_cost_items": unknown,
+           "cost_source": next((r.get("cost_source") for r in rows if r.get("cost_source")),
+                               "calculated from returned token usage and configured prices"),
+           "cost_per_accepted_usd": round(total / len(accepted), 6) if (accepted and total is not None and not unknown)
+           else None,
+           "latency_ms_mean": int(statistics.mean(latencies)) if latencies else None,
+           "latency_ms_max": max(latencies) if latencies else None,
+           "model_ids": sorted({m for r in rows for m in r.get("model_ids", []) if m}),
+           "failures": [(r["input"], r["problems"]) for r in rows if r["status"] not in ("verified", "accepted_by_judge")]}
+    volume = spec.get("volume_per_month")
+    if volume and attempted and total is not None and not unknown:
+        out["monthly_projection"] = {"volume": volume, "cost_usd": round(total / attempted * volume, 2),
+                                     "assumption": f"inputs like these {attempted} sample(s), same mix and lengths, "
+                                                   "current prices; not a measurement"}
+    return out
+
+
+def recommend(summary, strategies):
+    """Pick the cheapest cost per accepted result among strategies that accept as many inputs as the best one."""
+    candidates = {s: v for s, v in summary.items() if v["attempted"] and v["accepted"]}
+    if not candidates:
+        return {"strategy": None, "why": "No strategy produced a verified result, so no recommendation can be made."}
+    best_rate = max(v["accepted"] / v["attempted"] for v in candidates.values())
+    good = {s: v for s, v in candidates.items() if v["accepted"] / v["attempted"] >= best_rate - 1e-9}
+    priced = {s: v for s, v in good.items() if v["cost_per_accepted_usd"] is not None}
+    if not priced:
+        return {"strategy": None, "why": "The most reliable strategies have unknown costs, so they can't be ranked."}
+    choice = min(priced, key=lambda s: priced[s]["cost_per_accepted_usd"])
+    base = priced.get("baseline")
+    if base and choice != "baseline" and base["cost_per_accepted_usd"] <= priced[choice]["cost_per_accepted_usd"] * 1.05:
+        choice = "baseline"  # within 5%: keep what already works
+    v = summary[choice]
+    why = (f"{choice} accepted {v['accepted']} of {v['attempted']} (the best rate) at "
+           f"${v['cost_per_accepted_usd']:.4f} per accepted result, the lowest among equally reliable strategies.")
+    if choice == "baseline":
+        why += " Keep your current setup."
+    return {"strategy": choice, "why": why}
+
+
+def to_markdown(r, spec):
+    L = [f"# ⚖️ {r['name']}", ""]
+    if r["demo"]:
+        L += ["> **DEMO RUN: simulated responses.** These numbers show how the benchmark works. They are not "
+              "live results and say nothing about real model quality or savings.", ""]
+    L += [f"{r['time']} · {r['sample_size']} input(s) · prices {r['pricing_version']} · max_tokens "
+          f"{r['settings']['max_tokens']} · required checks: {', '.join(r['settings']['required_checks']) or 'none'}", ""]
+    if r["stopped"]:
+        L += [f"🛑 {r['stopped']}", ""]
+    rows = []
+    for s, v in r["strategies"].items():
+        rows.append((s, f"{v['attempted']}", f"{v['accepted']}", f"{v['failed']}", f"{v['inconclusive']}",
+                     describe_cost(v["total_cost_usd"], not v["unknown_cost_items"]),
+                     describe_cost(v["cost_per_accepted_usd"]) if v["cost_per_accepted_usd"] is not None else "unavailable",
+                     f"{v['latency_ms_mean']} / {v['latency_ms_max']}" if v["latency_ms_mean"] is not None else "-",
+                     ", ".join(v["model_ids"])))
+    L += ["| Strategy | Attempted | Accepted | Failed | Inconclusive | Workload cost | Cost per accepted | "
+          "Time ms (mean / max) | Model ids |", "|---|---|---|---|---|---|---|---|---|"]
+    L += ["| " + " | ".join(x.replace("|", "\\|") for x in row) + " |" for row in rows]
+    if any(v.get("accepted_by_judge") for v in r["strategies"].values()):
+        L += ["", "Accepted counts include answers accepted only by the model judge: " + ", ".join(
+            f"{s} {v['accepted_by_judge']}" for s, v in r["strategies"].items() if v.get("accepted_by_judge"))
+              + ". A judge's verdict is weaker evidence than a deterministic check."]
+    L += ["", "Cost per accepted result includes money spent on failed and inconclusive attempts. "
+          "Costs are calculated from returned token usage and configured prices unless marked otherwise.", ""]
+    if r.get("judge_model"):
+        L += [f"Judging (separate from workload cost): {describe_cost(r['judge_cost_usd'])} with {r['judge_model']}. "
+              "Each inconclusive answer was graded on its own with the source input, in random order, never "
+              "against another strategy's answer.", ""]
+    rec = r["recommendation"]
+    L += ["## Recommendation", "", f"**{rec['strategy'] or 'None'}**: {rec['why']}",
+          f"This describes what happened on {r['sample_size']} input(s). A small sample can miss rare failures; "
+          "run more inputs before relying on it.", ""]
+    for d in r["differences"]:
+        L += [f"⚠️ {d}", ""]
+    for s, v in r["strategies"].items():
+        if v.get("monthly_projection"):
+            p = v["monthly_projection"]
+            L += [f"- {s}: about ${p['cost_usd']:,.2f} per month at {p['volume']:,} inputs ({p['assumption']})"]
+    L += ["", "## Failures by input", ""]
+    for s, v in r["strategies"].items():
+        for inp, problem in v["failures"]:
+            L.append(f"- **{s}** · {inp}: {problem or 'not verified (no required check passed)'}")
+    L += ["", "## Every result", ""]
+    for s, rows_ in r["rows"].items():
+        for row in rows_:
+            extra = f" · judge {row['judge']}" if row.get("judge") else ""
+            L.append(f"- {s} · {row['input']} · {row['status']} · {describe_cost(row['cost_usd'], row['cost_complete'])}"
+                     f" · {row.get('latency_ms', '-')} ms · {row.get('path', '')}{extra}")
+    return "\n".join(L) + "\n"
+
+
+def save_rule(name, report, spec, strategy=None):
+    """Save the recommended strategy as a routing rule in your settings, with its models pinned."""
+    from . import paths
+    strategy = strategy or report["recommendation"]["strategy"]
+    if not strategy:
+        raise ValueError("There is no recommended strategy to save.")
+    v = report["strategies"][strategy]
+    if strategy == "thrift":
+        raise ValueError("The automatic route can't be pinned as a rule. Benchmark a rule:A>B route and save that.")
+    if strategy == "baseline":
+        raise ValueError("The baseline is your current setup; there is nothing to change.")
+    ids = v["model_ids"] if not strategy.startswith("rule:") else None
+    if strategy.startswith("rule:"):
+        order = strategy[5:].split(">")
+        ids = []
+        for fam in order:
+            match = next((m for m in v["model_ids"] if fam in m), None) or fam
+            ids.append(match)
+    route = [{"model": mid, "max_tokens": spec["max_tokens"]} for mid in ids]
+    # 'expected' values exist only for benchmark inputs, so they can't be required for new inputs
+    rule = {"route": route, "required_checks": [c for c in spec.get("required_checks", []) if c != "expected"],
+            "checks": spec.get("checks", []), "instructions": spec.get("instructions", ""),
+            "system": spec.get("system"), "schema": spec.get("schema"),
+            "validated": {"benchmark": report["name"], "date": report["time"], "strategy": strategy,
+                          "accepted": f"{v['accepted']}/{v['attempted']}",
+                          "cost_per_accepted_usd": v["cost_per_accepted_usd"], "demo": report["demo"],
+                          "pricing_version": report["pricing_version"]}}
+    file = paths.user_config_file()
+    data = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+    data.setdefault("workloads", {})[name] = rule
+    paths.data_dir()
+    file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return file, rule

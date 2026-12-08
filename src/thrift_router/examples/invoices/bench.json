@@ -1,0 +1,30 @@
+{
+  "name": "Invoice extraction",
+  "inputs": "invoices.jsonl",
+  "system": "You extract invoice fields. Reply with JSON only.",
+  "instructions": "Extract invoice_number, date (YYYY-MM-DD), total (a number) and currency (ISO code like GBP) from this invoice. Reply with JSON only.",
+  "max_tokens": 400,
+  "schema": "schema.json",
+  "required_checks": [
+    "json",
+    "json_schema",
+    "expected"
+  ],
+  "baseline": {
+    "label": "current app: Opus for every invoice",
+    "model": "opus",
+    "max_tokens": 400
+  },
+  "strategies": [
+    "baseline",
+    "haiku",
+    "sonnet",
+    "rule:haiku>sonnet",
+    "thrift"
+  ],
+  "judge": {
+    "enabled": false,
+    "model": "sonnet"
+  },
+  "volume_per_month": 20000
+}

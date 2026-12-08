@@ -2,7 +2,10 @@
 mcp_server.py - Thrift as an MCP server.
 
 Claude Desktop, Claude Code and other MCP clients can then send tasks
-through Thrift, so each task goes to the cheapest model that can do it.
+through Thrift. It is a tool Claude can choose to call; it does NOT reroute the
+rest of your Claude Code or Claude Desktop traffic. Calls made through this
+tool use your Anthropic API key and are billed to it, separately from any
+Claude subscription.
 
     pip install "thrift-router[mcp]"
     claude mcp add thrift -- thrift-router --mcp        (Claude Code)
@@ -10,12 +13,13 @@ through Thrift, so each task goes to the cheapest model that can do it.
 Tools: thrift_ask, thrift_report, thrift_modes
 """
 
-from .core import BudgetExceeded, Thrift
+from .accounting import BudgetExceeded, CannotEnforceBudget, describe_cost
+from .core import Thrift
 from .files import FileError
 
-INSTRUCTIONS = ("Thrift answers a request with the cheapest Claude model that can do it well "
-                "(Haiku sorts, then Sonnet, Opus or Fable). Use thrift_ask for tasks you want done "
-                "cheaply, and thrift_report to see what was spent.")
+INSTRUCTIONS = ("Thrift answers a request through a cost-aware route: a cheaper Claude model is tried first "
+                "where the route allows it, the answer is checked locally and it moves up when a required check "
+                "fails. Calls use the user's API key and are budget-limited. Use thrift_report to see spending.")
 
 
 def _make_server():
@@ -36,7 +40,7 @@ def build(thrift):
     @server.tool()
     def thrift_ask(prompt: str, mode: str = "", files: list[str] | None = None,
                    session: str = "", save_as: str = "") -> str:
-        """Answer a request with the cheapest Claude model that passes Thrift's checks.
+        """Answer a request through Thrift's checked, budget-limited route (paid: uses your API key).
 
         prompt:  the request
         mode:    optional: write, code, debug, review, summarise, plan (or empty for automatic)
@@ -47,9 +51,11 @@ def build(thrift):
         try:
             r = thrift.ask(prompt, mode=mode or None, files=files or [], session=session or None,
                            save_as=save_as or None)
-        except (BudgetExceeded, FileError, ValueError) as err:
+        except (BudgetExceeded, CannotEnforceBudget, FileError, ValueError) as err:
             return f"Thrift could not answer: {err}"
-        lines = [r.label, f"Cost: ${r.cost_usd:.4f}"] + r.events
+        lines = [r.label, f"Result: {r.status}",
+                 f"Calculated API cost: {describe_cost(r.cost_usd, r.cost_complete)} (prices {r.pricing_version})"]
+        lines += r.events
         if r.saved_to:
             lines.append(f"Saved to: {r.saved_to}")
         return "\n".join(lines) + "\n\n" + r.answer

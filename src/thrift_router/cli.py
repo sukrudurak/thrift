@@ -1,6 +1,9 @@
 """
 cli.py - the thrift-router command.
 
+  Free:   thrift-router audit --no-measure   thrift-router --report   anything with --demo
+  Paid:   requests, chat, --web, --mcp, --batch, compare, benchmark (your API key, budget-limited)
+
   thrift-router                               chat (with memory)
   thrift-router "your request"                one request
   thrift-router --mode code "a CSV parser"    use a mode
@@ -14,6 +17,7 @@ cli.py - the thrift-router command.
   thrift-router --demo ...                    practise with no API key
   thrift-router audit [FOLDER]                find wasted tokens in a project and its Claude Code setup
   thrift-router compare --inputs F --models opus,sonnet   test a cheaper model on real inputs
+  thrift-router benchmark --spec bench.json   current setup vs direct models vs the full Thrift route
 """
 
 import argparse
@@ -23,7 +27,8 @@ import sys
 from pathlib import Path
 
 from . import __version__, paths
-from .core import BudgetExceeded, Thrift
+from .accounting import BudgetExceeded, CannotEnforceBudget, describe_cost
+from .core import Thrift
 from .files import FileError
 from .memory import Session, list_sessions
 
@@ -39,23 +44,29 @@ HELP = """Commands:
 Anything else goes to Haiku, who chooses the step for you."""
 
 
-def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=None):
+def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=None, workload=None):
     """Ask, handle the budget question and print the result. Returns the Result or None."""
     try:
         try:
             result = thrift.ask(text, mode=mode, files=files, session=session, save_as=save_as,
-                                on_event=lambda m: print("   " + m))
+                                workload=workload, on_event=lambda m: print("   " + m))
+        except CannotEnforceBudget as err:
+            print(f"🛑 {err}")
+            return None
         except BudgetExceeded as err:
             if not sys.stdin.isatty() or input(f"⚠️ {err} Continue anyway? (y/n) ").strip().lower() != "y":
                 print("Stopped.")
                 return None
             result = thrift.ask(text, mode=mode, files=files, session=session, save_as=save_as,
-                                allow_over_budget=True, on_event=lambda m: print("   " + m))
+                                workload=workload, allow_over_budget=True, on_event=lambda m: print("   " + m))
     except (FileError, ValueError) as err:
         print(f"❌ {err}")
         return None
     print(result.label)
-    print(f"   💷 this request: ${result.cost_usd:.4f}")
+    print(f"   🧾 request id: {result.op_id} (tell Thrift if it was right: thrift-router feedback {result.op_id} good|bad)")
+    print(f"   💷 this request: {describe_cost(result.cost_usd, result.cost_complete)} "
+          f"(calculated API cost of {sum(v['calls'] for v in result.cost_breakdown.values())} call(s), "
+          f"prices {result.pricing_version})")
     if result.saved_to:
         print(f"   💾 saved to {result.saved_to}")
     print()
@@ -138,7 +149,9 @@ def audit_main(argv):
                                 description="Find where Claude tokens and money are wasted. Reads and measures only; "
                                             "changes nothing in the project.")
     p.add_argument("project", nargs="?", default=".", help="project folder (default: this folder)")
-    p.add_argument("--no-measure", action="store_true", help="skip the 4 tiny claude -p test calls")
+    p.add_argument("--no-measure", action="store_true", help="free: skip the 4 tiny claude -p test calls")
+    p.add_argument("--allow-uncapped", action="store_true",
+                   help="measure even if your Claude Code version can't cap the test calls")
     p.add_argument("--measure-model", help="model for the test calls (default: your normal model)")
     p.add_argument("--cap", type=float, default=0.10, help="spending cap per test call in USD (default 0.10)")
     p.add_argument("--out", help="also copy the report to this folder")
@@ -146,7 +159,7 @@ def audit_main(argv):
     args = p.parse_args(argv)
     from .audit.report import run_audit, summary_text, write_report
     data = run_audit(args.project, not args.no_measure, args.measure_model, args.cap,
-                     on_event=(lambda m: None) if args.json else print)
+                     on_event=(lambda m: None) if args.json else print, allow_uncapped=args.allow_uncapped)
     run_dir, previous = write_report(data, args.out)
     if args.json:
         print(json.dumps(data, indent=2, default=str))
@@ -158,22 +171,72 @@ def audit_main(argv):
 
 def compare_main(argv):
     p = argparse.ArgumentParser(prog="thrift-router compare",
-                                description="Phase 2: test a cheaper model against the current one on real inputs.")
-    p.add_argument("--inputs", required=True, help=".jsonl, .txt (one per line) or a folder of files")
-    p.add_argument("--models", required=True, help="current model first, e.g. opus,sonnet or opus,haiku")
+                                description="Paid: compare your current model with cheaper ones on real inputs. "
+                                            "Every call is reserved against --max-usd first.")
+    p.add_argument("--inputs", required=True, help=".jsonl (with optional 'expected'), .txt or a folder of files")
+    p.add_argument("--models", required=True, help="current model first, e.g. opus,sonnet,haiku")
     p.add_argument("--system", help="file with the system prompt this step uses")
-    p.add_argument("--prompt", help="with a folder: the request for every file")
-    p.add_argument("--effort", help="effort for every model (default medium)")
-    p.add_argument("--max-usd", type=float, default=1.0, help="stop before spending more than this (default 1.00)")
-    p.add_argument("--no-judge", action="store_true", help="don't let the current model judge the answers")
+    p.add_argument("--prompt", help="instructions added before every input")
+    p.add_argument("--effort", help="effort for the current model")
+    p.add_argument("--required", help="comma-separated checks that must pass, e.g. json,expected")
+    p.add_argument("--max-usd", type=float, default=1.0, help="hard limit for the whole run (default 1.00)")
+    p.add_argument("--no-judge", action="store_true", help="don't use a model judge for unverifiable answers")
     p.add_argument("--out", help="folder for the results (default ./thrift-compare)")
-    p.add_argument("--demo", action="store_true", help="practise without an API key")
+    p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
     args = p.parse_args(argv)
     from .audit.compare import run_compare
     system = Path(args.system).read_text(encoding="utf-8") if args.system else ""
-    rows, folder, spent = run_compare(args.inputs, args.models, system, args.prompt, args.max_usd,
-                                      not args.no_judge, args.demo, args.out, args.effort)
-    print(f"✅ Compared {len(rows)} input(s) for ${spent:.4f}. Results: {folder / 'compare.html'}")
+    required = [x.strip() for x in args.required.split(",")] if args.required else None
+    report, folder = run_compare(args.inputs, args.models, system, args.prompt, args.max_usd,
+                                 not args.no_judge, args.demo, args.out, args.effort, required_checks=required)
+    _print_benchmark(report, folder)
+
+
+def benchmark_main(argv):
+    p = argparse.ArgumentParser(prog="thrift-router benchmark",
+                                description="Paid unless --demo: run the same inputs through your current setup and "
+                                            "alternatives (direct models, rules and the full Thrift route).")
+    p.add_argument("--spec", help="your benchmark file (JSON)")
+    p.add_argument("--example", choices=["invoices", "invoices-hard"], help="use a bundled example instead")
+    p.add_argument("--max-usd", type=float, default=2.0, help="hard limit for the whole run (default 2.00)")
+    p.add_argument("--out", help="folder for the results (default ./thrift-benchmark)")
+    p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
+    p.add_argument("--save-rule", metavar="NAME", help="save the recommended route as a workload rule")
+    p.add_argument("--strategy", help="with --save-rule: save this strategy instead of the recommended one")
+    p.add_argument("--allow-function-spend", action="store_true",
+                   help="run a baseline function even though Thrift can't cap what it spends")
+    args = p.parse_args(argv)
+    from .benchmark import example_path, load_spec, run_benchmark, save_rule
+    if not args.spec and not args.example:
+        p.error("give --spec FILE or --example invoices")
+    spec = load_spec(args.spec or example_path(args.example))
+    report, folder = run_benchmark(spec, demo=args.demo, max_usd=args.max_usd, out=args.out,
+                                   allow_function_spend=args.allow_function_spend)
+    _print_benchmark(report, folder)
+    if args.save_rule:
+        try:
+            file, rule = save_rule(args.save_rule, report, spec, args.strategy)
+            print(f"💾 Saved workload rule '{args.save_rule}' to {file} (models pinned: "
+                  f"{', '.join(s['model'] for s in rule['route'])})")
+            print(f"   Use it with: thrift.ask(text, workload=\"{args.save_rule}\")")
+        except ValueError as err:
+            print(f"ℹ️ Rule not saved: {err}")
+
+
+def _print_benchmark(report, folder):
+    from .accounting import describe_cost as dc
+    if report["demo"]:
+        print("⚠️ DEMO: simulated responses. Not live results.")
+    print(f"\n{'Strategy':<22} {'Accepted':>9} {'Failed':>7} {'Inconcl.':>9} {'Cost':>12} {'Per accepted':>13}")
+    for s, v in report["strategies"].items():
+        per = dc(v["cost_per_accepted_usd"]) if v["cost_per_accepted_usd"] is not None else "unavailable"
+        print(f"{s:<22} {v['accepted']:>4}/{v['attempted']:<4} {v['failed']:>7} {v['inconclusive']:>9} "
+              f"{dc(v['total_cost_usd'], not v['unknown_cost_items']):>12} {per:>13}")
+    rec = report["recommendation"]
+    print(f"\n✅ Recommended: {rec['strategy'] or 'none'}. {rec['why']}")
+    if report.get("judge_model"):
+        print(f"   Judging cost (separate): {dc(report['judge_cost_usd'])}")
+    print(f"📄 {folder / 'benchmark.html'}")
 
 
 def main(argv=None):
@@ -182,13 +245,24 @@ def main(argv=None):
         return audit_main(argv[1:])
     if argv and argv[0] == "compare":
         return compare_main(argv[1:])
+    if argv and argv[0] == "benchmark":
+        return benchmark_main(argv[1:])
+    if argv and argv[0] == "feedback" and len(argv) == 3 and argv[2] in ("good", "bad"):
+        from . import ledger
+        ledger.write({"kind": "feedback", "op_id": argv[1], "accepted": argv[2] == "good"})
+        print(f"Thanks. Learning will treat {argv[1]} as {'accepted' if argv[2] == 'good' else 'not accepted'}.")
+        return
     p = argparse.ArgumentParser(prog="thrift-router",
-                                description="Thrift - spend tokens wisely. A money-saving Claude model router.")
+                                description="Thrift - find where Claude spending goes and test cheaper routes.",
+                                epilog="Free: audit --no-measure, --report, --demo. Paid (your API key): requests, "
+                                       "chat, --web, --mcp, --batch, compare and benchmark without --demo. "
+                                       "audit without --no-measure makes 4 tiny capped Claude Code calls.")
     p.add_argument("request", nargs="*", help="a request to answer once (start with /MODE to use a mode)")
     p.add_argument("-m", "--mode", help="write, code, debug, review, summarise, plan or your own")
     p.add_argument("-f", "--file", action="append", default=[], help="attach a file (repeat for more)")
     p.add_argument("-s", "--save", help="save the answer: .md .txt .html or .docx")
     p.add_argument("--session", help="remember the conversation under this name")
+    p.add_argument("-w", "--workload", help="use a saved routing rule (no paid sorting)")
     p.add_argument("--sessions", action="store_true", help="list saved conversations")
     p.add_argument("--batch", metavar="FILE_OR_FOLDER", help="many requests at half price")
     p.add_argument("--prompt", help="with --batch and a folder: the request for every file")
@@ -219,12 +293,20 @@ def main(argv=None):
         run(demo=args.demo, run_code=args.run_code)
         return
 
+    if args.report:  # free and offline: reads the local ledger only
+        from . import ledger
+        if args.demo:
+            ledger.LEDGER_NAME = "demo_ledger.jsonl"
+        cfg = paths.load_config()
+        print(ledger.build_report(cfg["prices_usd_per_million_tokens"], cfg["budget"], args.days))
+        return
+
     overrides = {"run_code": {"enabled": True}} if args.run_code else None
     thrift = Thrift(config=overrides, demo=args.demo, refresh_models=args.refresh_models)
+    for notice in thrift.notices:
+        print(f"ℹ️ {notice}")
 
-    if args.report:
-        print(thrift.report(args.days))
-    elif args.web:
+    if args.web:
         from .web import serve
         serve(thrift, args.port)
     elif args.batch_results:
@@ -243,16 +325,22 @@ def main(argv=None):
             print(_batch_summary(rows))
     elif args.request:
         mode, text = parse_mode(" ".join(args.request), thrift.modes)
-        ask_and_print(thrift, text, args.mode or mode, args.file, args.session, args.save)
+        ask_and_print(thrift, text, args.mode or mode, args.file, args.session, args.save, args.workload)
     else:
         chat(thrift, args.session or "chat")
 
 
 def _batch_summary(rows):
-    ok = sum(1 for r in rows if r["passed"])
-    cost = sum(r["cost_usd"] for r in rows)
-    lines = [f"✅ {ok} of {len(rows)} passed the checks. Total cost: ${cost:.4f} (half price)"]
-    lines += [f"   ❌ {r['name']}: {r['problems']}" for r in rows if not r["passed"]]
+    verified = sum(1 for r in rows if r["status"] == "verified")
+    failed = [r for r in rows if r["status"] == "failed"]
+    known = [r["cost_usd"] for r in rows if r["cost_usd"] is not None]
+    unknown = len(rows) - len(known)
+    lines = [f"📦 {len(rows)} item(s): {verified} verified, {len(failed)} failed, "
+             f"{len(rows) - verified - len(failed)} unverified (no required checks passed or ran).",
+             f"   Calculated cost (batch price): ${sum(known):.4f}" + (f" + {unknown} unknown" if unknown else "")]
+    if rows and not any(r["newly_recorded"] for r in rows):
+        lines.append("   These results were already collected before, so nothing was charged or recorded twice.")
+    lines += [f"   ❌ {r['name']}: {r['problems']}" for r in failed]
     if rows and rows[0].get("saved_to"):
         lines.append(f"💾 Answers saved in {Path(rows[0]['saved_to']).parent}")
     return "\n".join(lines)

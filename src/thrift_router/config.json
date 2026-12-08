@@ -1,102 +1,196 @@
 {
   "_about": "Default settings for Thrift. Run 'thrift-router --init-config' to get your own copy in ~/.thrift-router/config.json. Your copy only needs the values you want to change.",
-
   "ladder": [
-    { "step": 1, "line": "sonnet", "effort": "high",   "max_tokens": 8000 },
-    { "step": 2, "line": "opus",   "effort": "medium", "max_tokens": 12000 },
-    { "step": 3, "line": "fable",  "effort": "low",    "max_tokens": 6000 }
+    {
+      "step": 1,
+      "line": "sonnet",
+      "effort": "high",
+      "max_tokens": 8000
+    },
+    {
+      "step": 2,
+      "line": "opus",
+      "effort": "medium",
+      "max_tokens": 12000
+    },
+    {
+      "step": 3,
+      "line": "fable",
+      "effort": "low",
+      "max_tokens": 6000
+    }
   ],
-
-  "receptionist": { "line": "haiku", "effort": "low", "max_tokens": 300 },
-  "summariser":   { "line": "haiku", "effort": "low", "max_tokens": 800 },
-
+  "receptionist": {
+    "line": "haiku",
+    "effort": "low",
+    "max_tokens": 300
+  },
+  "summariser": {
+    "line": "haiku",
+    "effort": "low",
+    "max_tokens": 800
+  },
   "confidence_threshold": 7,
   "retries_at_same_step": 1,
   "escalation_answer_chars": 1500,
-
   "style": {
     "language": "",
     "rules": []
   },
-
   "learning": {
     "look_back": 20,
     "min_history": 3,
     "escalation_rate_to_start_higher": 0.6,
     "try_lower_step_every": 10
   },
-
   "budget": {
-    "daily_usd": 5.00,
-    "monthly_usd": 50.00,
+    "strict": true,
+    "daily_usd": 5.0,
+    "monthly_usd": 50.0,
     "fable_calls_per_day": 10,
-    "alert_at_percent": [50, 80, 100]
+    "alert_at_percent": [
+      50,
+      80,
+      100
+    ],
+    "_note": "strict: before every paid call Thrift reserves an upper bound and stops if it could pass a limit, or if the cost can't be bounded (unknown price or input size)."
   },
-
   "memory": {
     "keep_recent_messages": 6,
     "summarise_after_chars": 12000
   },
-
   "run_code": {
     "enabled": false,
-    "timeout_seconds": 10
+    "timeout_seconds": 10,
+    "_warning": "Runs generated code on your computer as you, in an empty temporary folder with a time limit. This is not a sandbox: the code can read and change your files and use the network."
   },
-
-  "files": { "max_mb": 20 },
-
-  "batch": { "default_step": 1 },
-
+  "files": {
+    "max_mb": 20
+  },
+  "batch": {
+    "default_step": 1
+  },
   "models_cache_hours": 24,
-
   "modes": {
     "write": {
-      "start_step": 1, "task_type": "writing",
-      "checks": ["confidence"],
-      "instructions": "Write clear, well-organised text that suits the reader described in the request."
+      "start_step": 1,
+      "task_type": "writing",
+      "checks": [
+        "confidence"
+      ],
+      "instructions": "Write clear, well-organised text that suits the reader described in the request.",
+      "required_checks": []
     },
     "code": {
-      "start_step": 1, "task_type": "coding",
-      "checks": ["has_code", "code_syntax", "code_runs", "confidence"],
-      "instructions": "Write working code. Put each file in its own fenced code block with the language name."
+      "start_step": 1,
+      "task_type": "coding",
+      "checks": [
+        "has_code",
+        "code_syntax",
+        "code_runs",
+        "confidence"
+      ],
+      "instructions": "Write working code. Put each file in its own fenced code block with the language name.",
+      "required_checks": [
+        "code_syntax"
+      ]
     },
     "debug": {
-      "start_step": 2, "task_type": "debugging",
-      "checks": ["has_code", "code_syntax", "code_runs", "confidence"],
-      "instructions": "Find the cause of the bug. Explain it briefly, then give the corrected code in a fenced code block."
+      "start_step": 2,
+      "task_type": "debugging",
+      "checks": [
+        "has_code",
+        "code_syntax",
+        "code_runs",
+        "confidence"
+      ],
+      "instructions": "Find the cause of the bug. Explain it briefly, then give the corrected code in a fenced code block.",
+      "required_checks": [
+        "has_code",
+        "code_syntax"
+      ]
     },
     "review": {
-      "start_step": 3, "task_type": "review",
-      "checks": ["confidence"],
-      "instructions": "Review the work like an expert. List the most important problems first. Be short and direct."
+      "start_step": 3,
+      "task_type": "review",
+      "checks": [
+        "confidence"
+      ],
+      "instructions": "Review the work like an expert. List the most important problems first. Be short and direct.",
+      "required_checks": []
     },
     "summarise": {
-      "start_step": 1, "task_type": "summary",
-      "checks": ["confidence"],
-      "instructions": "Summarise the content. Start with the main point, then give the key details."
+      "start_step": 1,
+      "task_type": "summary",
+      "checks": [
+        "confidence"
+      ],
+      "instructions": "Summarise the content. Start with the main point, then give the key details.",
+      "required_checks": []
     },
     "plan": {
-      "start_step": 2, "task_type": "planning",
-      "checks": ["confidence"],
-      "instructions": "Make a clear step-by-step plan. Include risks and the decisions that need to be made."
+      "start_step": 2,
+      "task_type": "planning",
+      "checks": [
+        "confidence"
+      ],
+      "instructions": "Make a clear step-by-step plan. Include risks and the decisions that need to be made.",
+      "required_checks": []
     }
   },
-
   "checks_by_task_type": {
-    "coding":    ["code_syntax", "code_runs", "confidence"],
-    "debugging": ["has_code", "code_syntax", "code_runs", "confidence"],
-    "default":   ["confidence"]
+    "coding": [
+      "code_syntax",
+      "code_runs",
+      "confidence"
+    ],
+    "debugging": [
+      "has_code",
+      "code_syntax",
+      "code_runs",
+      "confidence"
+    ],
+    "default": [
+      "confidence"
+    ]
   },
-
   "custom_checks": [],
-
   "prices_usd_per_million_tokens": {
+    "_version": "2026-12-07",
     "_note": "The API does not give prices, so they live here. Checked on 7 December 2026 at platform.claude.com/docs/en/about-claude/pricing. A brand-new model uses its family's price until this is updated.",
-    "haiku":  { "input": 0.10, "output": 0.50,  "cache_read_multiplier": 0.10 },
-    "sonnet": { "input": 2.00, "output": 10.00, "cache_read_multiplier": 0.05 },
-    "opus":   { "input": 4.00, "output": 20.00, "cache_read_multiplier": 0.05 },
-    "fable":  { "input": 8.00, "output": 40.00, "cache_read_multiplier": 0.025 },
+    "haiku": {
+      "input": 0.1,
+      "output": 0.5,
+      "cache_read_multiplier": 0.1
+    },
+    "sonnet": {
+      "input": 2.0,
+      "output": 10.0,
+      "cache_read_multiplier": 0.05
+    },
+    "opus": {
+      "input": 4.0,
+      "output": 20.0,
+      "cache_read_multiplier": 0.05
+    },
+    "fable": {
+      "input": 8.0,
+      "output": 40.0,
+      "cache_read_multiplier": 0.025
+    },
     "cache_write_multiplier": 1.25,
-    "batch_multiplier": 0.5
-  }
+    "batch_multiplier": 0.5,
+    "models": {}
+  },
+  "escalate_on_low_confidence": true,
+  "required_by_task_type": {
+    "coding": [
+      "code_syntax"
+    ],
+    "debugging": [
+      "has_code",
+      "code_syntax"
+    ]
+  },
+  "workloads": {}
 }

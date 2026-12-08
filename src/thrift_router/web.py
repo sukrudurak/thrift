@@ -18,7 +18,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .core import BudgetExceeded
+from .accounting import BudgetExceeded, CannotEnforceBudget
 from .files import FileError, save_answer
 from .memory import Session, list_sessions
 
@@ -97,6 +97,8 @@ def make_handler(thrift, port):
                     result = thrift.ask(body.get("prompt", ""), mode=body.get("mode") or None,
                                         files=paths_in, session=body.get("session") or None,
                                         allow_over_budget=bool(body.get("allow_over_budget")))
+                except CannotEnforceBudget as err:
+                    return self._send(402, {"error": str(err), "budget": False})
                 except BudgetExceeded as err:
                     return self._send(402, {"error": str(err), "budget": True})
                 except (FileError, ValueError) as err:

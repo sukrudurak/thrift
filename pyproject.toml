@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "thrift-router"
 dynamic = ["version"]
-description = "Spend tokens wisely: audit Claude token waste in any project and route every request to the cheapest model that can do it well."
+description = "Find where Claude spending goes, test cheaper routes on your own inputs and keep every paid call accountable."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -39,3 +39,7 @@ path = "src/thrift_router/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/thrift_router"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]

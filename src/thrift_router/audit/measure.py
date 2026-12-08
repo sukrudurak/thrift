@@ -1,5 +1,5 @@
 """
-measure.py - measures the real fixed cost of one `claude -p` call.
+measure.py - compares a tiny `claude -p` call in your setup with a stripped-down one.
 
 Four tiny calls ("Reply with ok"):
   baseline 1 and 2   in your project, the way you normally run it
@@ -124,7 +124,8 @@ def measure(project, info, model=None, cap_usd=0.10):
     b, m = ok(out["baseline"]), ok(out["minimal"])
     out["baseline_tokens"] = max((r["total_input"] for r in b), default=None)
     out["minimal_tokens"] = max((r["total_input"] for r in m), default=None)
-    out["test_cost_usd"] = round(sum(r.get("cost_usd") or 0 for r in b + m), 4)
+    costs = [r.get("cost_usd") for r in b + m]
+    out["test_cost_usd"] = None if (not costs or any(c is None for c in costs)) else round(sum(costs), 4)
     if out["baseline_tokens"] and out["minimal_tokens"]:
         out["overhead_tokens"] = out["baseline_tokens"] - out["minimal_tokens"]
     return out

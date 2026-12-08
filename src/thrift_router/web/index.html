@@ -109,7 +109,7 @@ aside h3:first-child{margin-top:0}
     <div id="messages">
       <div class="empty" id="empty">
         <h2>Ask anything.</h2>
-        <div>Thrift sends each request to the cheapest Claude model that can do it well, and moves up only when a check fails.</div>
+        <div>Thrift tries a cheaper Claude model first when it can, checks the answer and moves up when a required check fails. Every call's cost is recorded.</div>
         <div class="ladder-pic" id="ladderPic"></div>
         <div class="sub">Choose a mode below or leave it on Auto, and Haiku will decide.</div>
       </div>
@@ -126,7 +126,7 @@ aside h3:first-child{margin-top:0}
     </div>
   </section>
   <aside>
-    <h3>Budget</h3>
+    <h3>Budget (spent or reserved)</h3>
     <div class="meter"><div class="row"><span>Today</span><span id="dayTxt"></span></div><div class="track"><div class="fill" id="dayBar"></div></div></div>
     <div class="meter"><div class="row"><span>This month</span><span id="monthTxt"></span></div><div class="track"><div class="fill" id="monthBar"></div></div></div>
     <div class="sub" id="fableTxt"></div>
@@ -151,7 +151,7 @@ const colourFor = name => COLOURS[Object.keys(COLOURS).find(k => name.toLowerCas
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const md = text => (window.marked && window.DOMPurify) ? DOMPurify.sanitize(marked.parse(text)) : `<pre style="white-space:pre-wrap">${esc(text)}</pre>`;
-const money = n => "$" + (n || 0).toFixed(n < 1 ? 4 : 2);
+const money = n => (n === null || n === undefined) ? "unknown" : "$" + n.toFixed(n < 1 ? 4 : 2);
 
 let mode = "", files = [], busy = false;
 
@@ -237,7 +237,7 @@ function addAnswer(r) {
       ${events.length ? `<ul class="events">${events.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
       <div class="body">${md(r.answer)}</div>
       <div class="foot">
-        ${r.cost_usd != null ? `<span>💷 ${money(r.cost_usd)}</span>` : ""}
+        ${r.label !== "earlier answer" ? `<span>💷 ${money(r.cost_usd)}${r.cost_complete === false ? " + unknown" : ""} · ${esc(r.status || "")}</span>` : ""}
         <span class="grow"></span>
         <button data-act="copy">Copy</button>
         <button data-act="md">.md</button><button data-act="html">.html</button><button data-act="docx">.docx</button>
@@ -267,11 +267,11 @@ async function send(allowOver = false, again = null) {
   if (!req.prompt || busy) return;
   busy = true; $("send").disabled = true;
   if (!again) { addUser(req.prompt, req.files.map(f => f.name)); $("prompt").value = ""; files = []; drawChips(); grow(); }
-  const wait = addNote(req.mode ? `Starting at the ${req.mode} mode step` : "Haiku is choosing the cheapest model", "thinking");
+  const wait = addNote(req.mode ? `Starting at the ${req.mode} mode step` : "Haiku is sorting the request (a small paid call)", "thinking");
   wait.innerHTML += '<span class="dots"></span>';
   const {status, data} = await api("/api/ask", {...req, allow_over_budget: allowOver});
   wait.remove(); busy = false; $("send").disabled = false;
-  if (status === 402 && confirm(data.error + "\n\nContinue anyway?")) return send(true, req);
+  if (status === 402 && data.budget && confirm(data.error + "\n\nContinue anyway?")) return send(true, req);
   if (status !== 200) { addNote("❌ " + data.error, "error"); return; }
   addAnswer(data);
   refreshReport();
@@ -310,11 +310,10 @@ async function refreshReport() {
       <div class="sub">${m.calls} call${m.calls === 1 ? "" : "s"} · ${m.tokens.toLocaleString()} tokens</div></div>`;
   }).join("") : '<div class="sub">No requests yet.</div>';
 
-  const saved = d.opus_only_estimate - d.total_cost;
-  $("saving").hidden = !d.calls;
-  $("saving").innerHTML = saved >= 0
-    ? `💡 About <b>${money(saved)}</b> saved compared with using Opus for everything.`
-    : `💡 ${money(-saved)} more than Opus-only this week (many tasks needed to move up).`;
+  $("saving").hidden = !d.calls || d.opus_repriced_hypothetical === null;
+  $("saving").innerHTML = `💡 Hypothetical: the final answers' tokens repriced at the Opus rate would be <b>${money(d.opus_repriced_hypothetical)}</b>. `
+    + `This is not a measurement; use <code>thrift-router compare</code> to test a real alternative.`
+    + (d.unknown_cost_calls ? ` ⚠️ ${d.unknown_cost_calls} call(s) have an unknown cost.` : "");
 }
 
 init();

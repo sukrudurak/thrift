@@ -1,7 +1,8 @@
-"""Thrift - spend tokens wisely. A money-saving Claude model router."""
+"""Thrift - measure Claude spending, test cheaper routes and keep every cost accountable."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
-from .core import BudgetExceeded, Result, Thrift  # noqa: E402
+from .accounting import BudgetExceeded, CannotEnforceBudget  # noqa: E402
+from .core import Result, Thrift  # noqa: E402
 
-__all__ = ["Thrift", "Result", "BudgetExceeded", "__version__"]
+__all__ = ["Thrift", "Result", "BudgetExceeded", "CannotEnforceBudget", "__version__"]

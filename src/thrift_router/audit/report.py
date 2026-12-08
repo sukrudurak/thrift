@@ -29,7 +29,8 @@ def _slug(project):
     return re.sub(r"[^A-Za-z0-9_-]", "_", Path(project).resolve().name) or "project"
 
 
-def run_audit(project=".", do_measure=True, measure_model=None, cap_usd=0.10, on_event=print):
+def run_audit(project=".", do_measure=True, measure_model=None, cap_usd=0.10, on_event=print,
+              allow_uncapped=False):
     project = Path(project).resolve()
     started = time.time()
     why = []
@@ -51,18 +52,56 @@ def run_audit(project=".", do_measure=True, measure_model=None, cap_usd=0.10, on
                    "The setup sizes in this report are estimates (about 4 characters per token).")
     elif not do_measure:
         why.append("**Measurement skipped** because you used `--no-measure`. Setup sizes are estimates.")
+    elif "--max-budget-usd" not in cli["flags"] and not allow_uncapped:
+        why.append("**Measurement skipped**: your Claude Code version has no `--max-budget-usd` flag, so the "
+                   "test calls could not be capped. Run with `--allow-uncapped` if you accept that, or update "
+                   "Claude Code. Setup sizes are estimates.")
     else:
-        on_event(f"📏 Measuring 4 tiny `claude -p` calls ({cli['version']}); each is capped at ${cap_usd:.2f}")
+        capped = "--max-budget-usd" in cli["flags"]
+        reservation = None
+        if plan == "api":
+            from ..accounting import Budget, Operation
+            from .. import ledger as _ledger
+            budget = Budget(paths.load_config(), _ledger)
+            op = Operation("audit_measure")
+            if capped:
+                reservation = (budget, budget.reserve(op, round(cap_usd * 4, 6),
+                                                      f"4 claude -p test calls capped at ${cap_usd:.2f} each"), op)
+            elif budget.has_limits() and budget.strict:
+                raise SystemExit("Stopped before spending: a strict budget is set and the test calls can't be capped "
+                                 "on this Claude Code version. Use --no-measure.")
+        on_event(f"📏 Measuring 4 tiny `claude -p` calls ({cli['version']})"
+                 + (f"; each is capped at ${cap_usd:.2f}" if capped else "; NOT capped (--allow-uncapped)"))
         meas = measure.measure(project, cli, measure_model, cap_usd)
-        why.append("**Measured with 4 tiny real calls** (\"Reply with ok\"), because only a real call shows "
-                   "everything Claude Code sends: system prompt, tools, CLAUDE.md, skills and MCP. "
-                   f"They cost about ${meas['test_cost_usd']:.4f}"
-                   + (" of your subscription usage" if plan == "subscription" else "") + ".")
+        if reservation:
+            budget, res_id, op = reservation
+            reported = [r.get("cost_usd") for r in meas["baseline"] + meas["minimal"]]
+            if any(c is None for c in reported):
+                budget.settle(res_id, "unknown")
+            else:
+                from .. import ledger as _ledger
+                from ..accounting import locked
+                with locked():
+                    budget.settle(res_id, "settled", round(sum(reported), 6))
+                    _ledger.write({"kind": "call", "op_id": op.op_id, "call_id": f"call_{res_id[4:]}",
+                                   "role": "audit", "model_id": ",".join(sorted({m for r in meas["baseline"]
+                                                                                 for m in r.get("models", [])})) or "?",
+                                   "model_name": "Claude Code (audit test)", "line": "claude-code",
+                                   "cost_usd": round(sum(reported), 6),
+                                   "cost_source": "provider-reported by Claude Code (total_cost_usd)",
+                                   "input_tokens": sum(r.get("total_input", 0) for r in meas["baseline"] + meas["minimal"]),
+                                   "output_tokens": sum(r.get("output_tokens", 0) for r in meas["baseline"] + meas["minimal"])})
+        cost_note = (f"Claude Code reported ${meas['test_cost_usd']:.4f} for them"
+                     + (" (on a subscription this is usage, not money charged)" if plan == "subscription" else "")
+                     if meas.get("test_cost_usd") is not None else "Their cost was not reported")
+        why.append("**Measured with 4 tiny real calls** (\"Reply with ok\"): one way of running Claude Code compared "
+                   "with a stripped-down one. The difference shows what your setup adds to a small call in this "
+                   f"configuration; it does not prove how much can safely be removed from every session. {cost_note}.")
         why.append("**Each test ran twice**, because the first call usually writes the cache "
                    "(cache_creation) and the second reads it (cache_read). One call alone is misleading.")
         why.append("**The minimal test ran in an empty temporary folder** with "
                    f"{', '.join('`' + f + '`' for f in meas['minimal_flags'])}, so nothing from your setup "
-                   "was loaded. The difference between the two numbers is what your setup adds to every call.")
+                   "was loaded. The difference between the two numbers is what your setup adds to a small call in this configuration.")
         if meas["missing_flags"]:
             why.append(f"Your Claude Code version doesn't have {', '.join(meas['missing_flags'])}, "
                        "so those were left out of the minimal test (checked with `claude --help` first).")
@@ -94,14 +133,18 @@ def run_audit(project=".", do_measure=True, measure_model=None, cap_usd=0.10, on
         where = ", ".join(h["where"] for h in headless[:4]) or "every Claude Code request in this project"
         if over > 2000:
             findings.append(finding(
-                "Every call carries the whole Claude Code setup", where,
-                f"measured {base:,} input tokens per call vs {meas['minimal_tokens']:,} minimal "
-                f"({over:,} extra, {share:.0%})",
+                "Large fixed context on small calls", where,
+                f"a tiny test call used {base:,} input tokens in your setup vs {meas['minimal_tokens']:,} in a "
+                f"stripped-down configuration ({over:,} more, {share:.0%})",
                 "For scripts: add the minimal flags (" + " ".join(meas["minimal_flags"]) + ") or `--bare`, "
                 "plus only the tools the script needs. For daily use: trim the items in the setup table.",
-                f"~{over:,} tokens per call ({share:.0%})", min(90, int(share * 100)),
-                "low" if headless else "none",
-                "These tokens are sent before your prompt on every call, even for one-word answers.", check=1))
+                f"up to ~{over:,} input tokens per small call, if your scripts don't need what's loaded",
+                min(90, int(share * 100)), "low" if headless else "none",
+                "This is the difference between two configurations on a tiny prompt. It shows what your setup adds; "
+                "it doesn't prove that all of it can be removed, because some of it may be needed.", check=1,
+                confidence="high", next_test="Run one real script call with the minimal flags plus only the tools "
+                "it needs and check the result is still correct.",
+                missing="how many headless calls run per day"))
         state, text = answers.get(1, ("not found", ""))
         answers[1] = ("found" if over > 2000 or state == "found" else "not found",
                       f"Measured: {base:,} tokens per call in your setup, {meas['minimal_tokens']:,} minimal "
@@ -134,7 +177,7 @@ def _merge(findings):
     """One row per kind of problem: the same issue at several places becomes one row."""
     merged = {}
     for f in findings:
-        key = (f["issue"], f["risk"], f["fix"])
+        key = (f["issue"], f["risk"], f["fix"], f.get("confidence"))
         if key not in merged:
             merged[key] = dict(f, places=[f["where"]], evidences=[f["evidence"]])
         else:
@@ -183,15 +226,24 @@ def _table(rows, headers):
 def to_markdown(d, previous=None):
     L = [f"# 🪙 Thrift audit: {Path(d['project']).name}", "",
          f"{d['time']} · plan: **{d['plan']}** · {len(d['calls'])} model call site(s) · "
-         f"{len(d['findings'])} finding(s) · took {d['seconds']}s", ""]
+         f"{len(d['findings'])} finding(s) · took {d['seconds']}s", "",
+         "The audit reads and parses your files; it does not run your code. It recognises supported call "
+         "patterns and can miss calls behind your own wrappers, dynamic code or files outside its limits.", ""]
 
     L += ["## 💡 Findings (no-risk fixes first, then biggest saving)", ""]
     if d["findings"]:
-        rows = [(i, f["issue"], f["where"], f["evidence"], f["fix"], f["saving"], f["risk"])
+        rows = [(i, ("🔬 " if f.get("kind") == "investigate" else "") + f["issue"], f["where"], f["evidence"],
+                 f.get("confidence", "-"), f["fix"], f["saving"], f["risk"], f.get("next_test", "-"))
                 for i, f in enumerate(d["findings"], 1)]
-        L += [_table(rows, ["#", "Issue", "Where", "Evidence", "Fix", "Expected saving", "Risk to quality"]), ""]
-        L += ["**Why each one matters**", ""]
-        L += [f"{i}. **{f['issue']}**: {f['why']}" for i, f in enumerate(d["findings"], 1)] + [""]
+        L += [_table(rows, ["#", "Issue", "Where", "Evidence", "Confidence", "Fix", "Potential impact",
+                            "Risk to quality", "Next test"]), ""]
+        L += ["🔬 = worth investigating: the saving is a hypothesis until the next test confirms it.", "",
+              "**Confidence**: high = seen in the call itself; medium = followed to a constant or a clear pattern; "
+              "low = a file-level clue, a wrapper or a variable the audit can't follow.", "",
+              "**Why each one matters, and what the source code can't tell**", ""]
+        L += [f"{i}. **{f['issue']}**: {f['why']}" + (f" *Runtime data missing: {f['missing']}.*"
+                                                       if f.get("missing", "-") != "-" else "")
+              for i, f in enumerate(d["findings"], 1)] + [""]
     else:
         L += ["No waste found. 🎉", ""]
 
@@ -295,13 +347,16 @@ def write_report(d, out_dir=None):
 def summary_text(d, run_dir):
     lines = ["", f"📋 {len(d['findings'])} finding(s), sorted: no-risk fixes first, then biggest saving"]
     for i, f in enumerate(d["findings"][:8], 1):
-        lines.append(f"  {i}. [{f['risk']}] {f['issue']} - {f['where'][:60]} - saves {f['saving']}")
+        tag = "investigate" if f.get("kind") == "investigate" else f["risk"]
+        lines.append(f"  {i}. [{tag} · {f.get('confidence', '-')} confidence] {f['issue']} - {f['where'][:55]}")
     if len(d["findings"]) > 8:
         lines.append(f"  ... and {len(d['findings']) - 8} more in the report")
     m = d.get("measurement")
     if m and m.get("baseline_tokens"):
-        lines.append(f"\n📏 Each call: {m['baseline_tokens']:,} tokens in your setup vs {m['minimal_tokens']:,} minimal"
-                     f" (test calls cost ${m['test_cost_usd']:.4f})")
+        reported = (f"Claude Code reported ${m['test_cost_usd']:.4f} for the test calls"
+                    if m.get("test_cost_usd") is not None else "test-call cost not reported")
+        lines.append(f"\n📏 A small call: {m['baseline_tokens']:,} input tokens in your setup vs "
+                     f"{m['minimal_tokens']:,} stripped down ({reported})")
     lines.append(f"\n📄 Report:  {run_dir / 'report.html'}")
     lines.append(f"   Phase 2: {run_dir / 'phase2-prompt.md'}")
     return "\n".join(lines)

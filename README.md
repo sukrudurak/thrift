@@ -1,230 +1,186 @@
 # 🪙 Thrift
 
-**Spend tokens wisely.** Thrift finds where your tokens are wasted, and sends every Claude request to the **cheapest model that can do it well**. It moves up to a stronger model only when a check fails.
+**Which change can I make in this project to reduce my Claude costs while keeping the quality my application needs?**
 
-It finds the newest Claude models by itself, so you never need to update model names.
+Thrift helps you answer that question in three steps:
 
-```bash
-pip install thrift-router
-thrift-router --demo        # try it with no API key and no cost
-```
+1. **Find** likely savings: an audit reads your project and your Claude Code setup and points to specific calls, with evidence and a confidence level.
+2. **Test** them: a benchmark runs your real inputs through your current setup and cheaper alternatives, and reports the cost per accepted result.
+3. **Adopt and measure**: save the winning route as a rule with pinned models, then measure again.
+
+Every paid call Thrift makes is budget-limited and recorded, with its cost attributed to the request that caused it.
 
 ![Thrift web page](https://raw.githubusercontent.com/sukrudurak/thrift/main/docs/web-page.png)
 
-## 🪜 How it works
-
-| Step | Model (newest found) | Effort | Used for |
-|---|---|---|---|
-| 🛎️ Sorting | Haiku | low | Reads each request and chooses the step |
-| 1 | Sonnet | high | Clear everyday tasks |
-| 2 | Opus | medium | Big connected tasks |
-| 3 | Fable | low | Hard but short expert questions |
-
-1. **Haiku sorts** the request. A mode such as `code` or `review` skips this.
-2. The **learning log** can start higher if this kind of task usually needs it.
-3. The model answers and **free checks** test the answer on your computer (confidence, code syntax, running the code, your own rules).
-4. A small problem gets **one cheap retry**. A real problem **moves up one step**.
-5. Every call is logged for the **money report**, the **budget** and the learning log.
-
-Each answer starts with a label that shows the decision:
-
-```
-🔹 Sonnet 5.5 · high · coding task · step 1   (single script)
-```
-
-## 🔎 Audit: find wasted tokens in any project
+## 🚀 Quick start (free, offline)
 
 ```bash
+pip install thrift-router
 cd your-project
-thrift-router audit
+thrift-router audit --no-measure              # free: reads your files, changes nothing
+thrift-router benchmark --example invoices --demo   # free: simulated responses
 ```
 
-The audit works on its own and asks no questions. It **only reads and measures**: nothing in your project or settings is changed.
+The demo benchmark uses **simulated responses**. It shows how the benchmark works, not how real models perform.
 
-**A) Your Claude Code setup (the fixed cost every session pays)**
-- Ranks what loads before you type: CLAUDE.md files and their imports, memory, skills, agents, commands, plugins and MCP servers.
-- Flags CLAUDE.md sections that are long, repeated or stale, and skills or MCP servers that look unrelated to the project.
-- Measures the real fixed cost with 4 tiny `claude -p` calls: twice in your setup and twice in an empty folder with nothing loaded. Each test runs twice because the first call writes the cache and the second reads it. Every call has a spending cap (`--cap`, default $0.10). It checks `claude --help` first, so it only uses flags your version has. Skip it with `--no-measure`.
-- Decides by itself whether you use an API key or a subscription, and says why.
+## 💷 What costs money
 
-**B) Model calls in the code**
-- Finds every call to Anthropic, OpenAI, Gemini, Bedrock/Vertex, the `claude` CLI, the Agent SDK, raw HTTP model APIs, and paid generation (fal, Replicate, ElevenLabs and others).
-- For each one: model, max_tokens, caching, loops, retries, images, logging.
-- Ranks steps by real spend if your project logs usage (JSON lines with token counts). Otherwise it labels savings as estimates.
-
-**The 11 checks** (found / not found / can't tell): hidden per-call overhead, model choice, prompt caching, images and files, one call per item, rework, output waste, paid generation settings, loops without a ceiling, missing logging and session habits (read as numbers only from Claude Code's session logs).
-
-**The report** is one table: issue, where, evidence, fix, expected saving and risk to quality. No-risk fixes come first, then the biggest savings. A section called *"Why the audit did it this way"* explains every decision it made on its own. Reports are saved in `~/.thrift-router/audits/`. The next audit of the same project shows **before → after** numbers.
-
-**Phase 2** only happens when you start it:
-- `phase2-prompt.md`: tick the fixes you approve and give the file to Claude Code. It includes the rules (one fix at a time, test before switching models, never remove skills or MCP servers itself).
-- `thrift-router compare`: before moving a step to a cheaper model, run both on 5-10 real inputs. The current model judges each cheaper answer. The command stops on its own before going over `--max-usd` (default $1).
-
-```bash
-thrift-router compare --inputs real_inputs.jsonl --models opus,sonnet --system prompt.txt
-```
-
-## ✨ Features
-
-| Feature | How to use it |
+| Free | Paid (uses your Anthropic API key, budget-limited) |
 |---|---|
-| 🖥️ Web page with chat, modes, file upload and a live cost chart | `thrift-router --web` |
-| 🔌 MCP server for Claude Desktop, Claude Code and other agents | `thrift-router --mcp` |
-| 🐍 Python library | `from thrift_router import Thrift` |
-| 📎 File input: PDF, Word, images, code and text | `-f report.pdf` |
-| 💾 File output: Markdown, text, HTML and Word | `--save answer.docx` |
-| 📦 Batch mode at **half price** | `--batch prompts.txt` |
-| 🧠 Conversation memory, with older messages summarised by Haiku | `--session work` |
-| ▶️ Run code answers to test them | `--run-code` |
-| ✅ Your own checks without coding | `custom_checks` in settings |
-| 🎯 Daily and monthly budget with alerts | `budget` in settings |
-| 📊 Money report: which model used the most money and tokens | `--report` |
-| 🔎 Token waste audit for any project and Claude Code setup | `thrift-router audit` |
-| ⚖️ Test a cheaper model on real inputs | `thrift-router compare` |
-| 🧪 Demo mode with no API key | `--demo` |
+| `thrift-router audit --no-measure` | Requests, chat, `--web`, `--mcp` and `--batch` |
+| `thrift-router --report` | `thrift-router compare` and `benchmark` without `--demo` |
+| Anything with `--demo` | `thrift-router audit` without `--no-measure` (4 tiny capped Claude Code calls) |
 
-## 🚀 Install
+Set your key with `export ANTHROPIC_API_KEY="your-key"` (Windows: `set ANTHROPIC_API_KEY=your-key`). API usage is billed to that key. It is separate from any Claude Pro or Max subscription.
+
+## 🔎 1. Audit: find likely savings
 
 ```bash
-pip install thrift-router                 # core
-pip install "thrift-router[files]"        # + saving as Word and HTML
-pip install "thrift-router[mcp]"          # + MCP server
-pip install "thrift-router[all]"          # everything
+thrift-router audit                  # adds 4 tiny Claude Code test calls, each capped
+thrift-router audit --no-measure     # free
 ```
 
-Set your API key from [platform.claude.com](https://platform.claude.com):
+The audit **reads and parses** your files. It does not run your code and changes nothing.
+
+- **Your Claude Code setup:** CLAUDE.md files and their imports, memory, skills, agents, commands, plugins and MCP servers, with estimated sizes. Skills and servers that look unrelated to the project are suggested for review. The audit never turns anything off.
+- **Your model calls:** Python files are analysed call by call (model, max_tokens, prompt caching, loops, retries, images, logging). Other languages use pattern matching. The audit recognises the supported SDKs, raw HTTP calls, the `claude` CLI and paid generation APIs. It **can miss** calls behind your own wrappers, dynamic code or files outside its limits, and says so.
+- **Evidence levels:** *high* means it was seen in the call itself, *medium* means it was followed to a constant or a clear pattern, and *low* means a file-level clue, a wrapper or a variable the audit can't follow. A caching marker elsewhere in a file never clears a different call.
+- **Three opportunities first:** repeated identical requests, expensive high-volume steps with checkable output, and long repeated prompt prefixes without caching.
+- **Honest about what's missing:** source code alone rarely shows how often a call runs or what it costs per month. Each finding names the runtime data that is missing and the next test to run. Unproven savings are marked 🔬 *investigate*.
+- **The Claude Code measurement** compares a tiny `claude -p` call in your setup with a stripped-down one. The difference shows what your setup adds to a small call in that configuration. It does **not** prove that all of it can be removed. The test calls are skipped if your Claude Code version can't cap them.
+
+The report is sorted with no-risk fixes first, then by potential impact. It also gives a `phase2-prompt.md` for applying approved fixes with Claude Code. A later audit of the same project shows before → after numbers.
+
+## ⚖️ 2. Benchmark: test before you switch
 
 ```bash
-export ANTHROPIC_API_KEY="your-key"       # Windows: set ANTHROPIC_API_KEY=your-key
+thrift-router benchmark --example invoices --demo     # free simulation
+thrift-router benchmark --spec my-bench.json --max-usd 2               # paid, hard limit $2
 ```
 
-## 💻 Command line
+A benchmark runs the same inputs through several **strategies**:
+
+| Strategy | What runs |
+|---|---|
+| `baseline` | Your current setup: a model with your settings, or your own Python function |
+| `haiku`, `sonnet`, `opus`, `fable` or a model id | One direct call to that model |
+| `rule:haiku>sonnet` | A rule route: Haiku first, Sonnet if a required check fails, with no sorting call |
+| `thrift` | The full Thrift route: the real paid sorting call, retries, escalation and checks |
+
+For each strategy it reports the inputs attempted, accepted, failed and inconclusive, the cost and its source, and the **cost per accepted result** (money spent on failed attempts is included). It also shows response time including sorting and retries, failures by input, model ids, settings, the pricing version and, if you give a monthly volume, a projection with its assumptions.
+
+- **Deterministic checks come first:** valid JSON, a JSON schema and known expected values. A valid JSON answer with the wrong total **fails**.
+- **An optional model judge** grades each unverifiable answer on its own, with the source input, in random order and never against the incumbent's answer. Its cost is shown separately from the workload cost, and its verdict is labelled as weaker evidence.
+- **The recommendation** picks the lowest cost per accepted result among the most reliable strategies. **Your current setup can win**, and the result describes only the sample you ran.
+- **Baselines that are approximations** are listed with exactly what differs from your real application.
+
+The bundled `invoices` example (in `src/thrift_router/examples/invoices/`, a good template for your own `bench.json`) has 5 ordinary and 3 hard invoices: a subtotal before the total, a date in words and a currency symbol only. `--example invoices-hard` is a case where direct Sonnet is the better decision.
+
+`thrift-router compare --inputs inputs.jsonl --models opus,sonnet` is a shortcut that treats the first model as your current setup.
+
+## 📌 3. Adopt: saved routing rules
 
 ```bash
-thrift-router                                         # chat with memory
-thrift-router "Explain DNS in simple words"           # one request
-thrift-router -m code "A CSV to JSON converter"       # use a mode
-thrift-router "/review Is this plan sound?"           # same, shorter
-thrift-router -f contract.pdf "List the risks"        # attach files
-thrift-router -s notes.docx "Meeting notes template"  # save the answer
-thrift-router --session project "..."                 # remember the conversation
-thrift-router --report --days 30                      # money report
+thrift-router benchmark --spec bench.json --save-rule extract_invoice_fields
 ```
 
-**Modes:** `write`, `code`, `debug`, `review`, `summarise` and `plan`. Add your own in the settings.
-
-**In the chat:** `/code ...`, `/file path`, `/save path`, `/clear`, `/report`, `/models`, `/help`, `/quit`.
-
-## 📦 Batch mode (half price)
-
-The Batch API costs half as much and usually returns results within an hour.
-
-```bash
-thrift-router --batch prompts.txt                                  # one prompt per line
-thrift-router --batch requests.jsonl                               # {"prompt": "...", "files": [...], "name": "..."}
-thrift-router --batch ./documents --prompt "Summarise this file"   # every file in a folder
-thrift-router --batch prompts.txt --no-wait                        # send now, collect later
-thrift-router --batch-results msgbatch_...                         # collect
-```
-
-Each answer is saved as a Markdown file, with a `_summary.md` showing which items passed the checks. A batch can't move up during the run, so choose the step with `--mode` or `--step`.
-
-## 🐍 Python library
+This saves the recommended route in `~/.thrift-router/config.json` with **pinned model ids**. Then:
 
 ```python
-from thrift_router import Thrift, BudgetExceeded
-
-thrift = Thrift()                                  # reads ANTHROPIC_API_KEY
-
-result = thrift.ask("Write a regex for UK postcodes", mode="code")
-print(result.label)        # 🔹 Sonnet 5.5 · high · coding task · step 1
-print(result.answer)
-print(result.cost_usd)
-
-# files, memory and saving
-thrift.ask("Summarise this", files=["report.pdf"], session="research", save_as="summary.docx")
-
-# half price batches
-batch_id, rows = thrift.batch_run(["Explain DNS", "Explain TCP"], mode="write")
-
-# report and settings
-print(thrift.report(days=30))
-thrift = Thrift(config={"budget": {"daily_usd": 2}}, demo=True)
+thrift.ask(invoice_text, workload="extract_invoice_fields")
 ```
 
-`ask()` returns a `Result` with `answer`, `label`, `model`, `effort`, `step`, `task_type`, `cost_usd`, `events`, `checks`, `alerts` and `saved_to`. It raises `BudgetExceeded` when the budget is used up, unless you pass `allow_over_budget=True`.
+- **No paid sorting call:** the rule's route and required checks are used directly.
+- **Pinned models stay pinned:** when a newer model appears, Thrift tells you and suggests re-running the benchmark. It never replaces a validated model silently.
+- **Open-ended requests** still use automatic sorting.
 
-## 🔌 MCP server
+## 🧭 How the automatic route works (and what it doesn't do)
+
+- An open-ended request is first **sorted by Haiku** (a small paid call). Haiku chooses the starting step but **doesn't answer** the request.
+- The ladder is **Sonnet (high effort) → Opus (medium) → Fable (low)**, using the newest model in each family. Thrift does **not** test every model for every request.
+- A **mode** (`code`, `debug`, `review`, ...) or the **learning log** can start higher immediately. Learning only uses results that passed their required checks or that you marked as accepted (`thrift-router feedback <request id> good|bad`).
+- A failed **required check** gets one retry with the same model when it can usually fix it, otherwise the request moves up. When there are no required checks, low self-reported confidence can move it up, but the result is reported as unverified.
+
+## ✅ Checks you can trust
+
+Every check ends as **passed**, **failed**, **skipped** or **inconclusive**, with a reason.
+
+- **Required checks** decide acceptance. A skipped or inconclusive required check never counts as a pass.
+- **Results** come back as `verified`, `accepted_unverified`, `failed` (a required check failed on every model on the route) or `budget_stopped`.
+- **Model confidence** is extra information, not proof.
+- **Built-in checks:** `json`, `json_schema`, `expected`, `code_syntax`, `has_code`, `code_runs`, `confidence`, `british_spelling` and `no_comma_before_and_but`, plus rules such as `max_words` and `must_include`.
+
+```python
+result = thrift.ask(text, schema=invoice_schema, expected={"total": 1200.0},
+                    required_checks=["json", "json_schema", "expected"])
+if result.status != "verified":
+    ...  # your application decides what to do
+```
+
+**Running generated code (`--run-code`) is off by default.** It runs the code on your computer as you, in an empty temporary folder with a time limit. This is **not a sandbox**: the code can read and change your files and use the network. A program that exits without an error has only shown that it ran, not that its output is right.
+
+## 🎯 Budgets and accounting
+
+- **Before every paid call**, Thrift reserves an upper bound: the exact input size from the free token-counting endpoint (or a byte count for plain text), priced as a cache write, plus the full `max_tokens` of output. The call is refused if that could pass your daily, monthly or per-run limit.
+- **Reservations are atomic** under a file lock, so two requests (threads, the web page, the CLI or other processes sharing the data folder) can't spend the same remaining allowance.
+- **If a cost can't be bounded** (an unknown price, or files without token counting) and a strict limit is set, Thrift explains why and stops before spending.
+- **A lost response** (timeout, dropped connection) may still have been charged. Its reservation stays counted and the cost is recorded as **unknown, never $0**.
+- **The returned cost** of a request includes sorting, retries, escalation and memory summaries. Collecting a batch twice never records it twice.
+- **Labels:** costs are *calculated from returned token usage and configured prices* (with a pricing version), *reported by Claude Code*, or *unknown*. Tokens and money are reported separately, because a route can use more tokens and still cost less.
+- **The report's Opus comparison** reprices your final-answer tokens at the Opus rate. It is a hypothetical, not a measurement. Use a benchmark for a real comparison.
+
+**Where the limit is guaranteed:** every call Thrift itself makes (requests, chat, web, MCP, batches, compare, benchmark, and audit test calls when you use an API key). It **can't** cap spending inside your own baseline function or your normal Claude Code sessions.
+
+## 🖥️ Other ways to use it
 
 ```bash
-pip install "thrift-router[mcp]"
-claude mcp add thrift -- thrift-router --mcp           # Claude Code
+thrift-router                        # chat with memory (paid)
+thrift-router --web                  # local web page on 127.0.0.1 (paid when you send)
+thrift-router -m code "a CSV to JSON converter"
+thrift-router -f report.pdf -s summary.docx "Summarise this"
+thrift-router --batch prompts.txt    # Batch API, half price, budget reserved up front
+thrift-router --report               # free: offline spending report
 ```
 
-Claude Desktop (`claude_desktop_config.json`):
+```python
+from thrift_router import Thrift, BudgetExceeded, CannotEnforceBudget
 
-```json
-{
-  "mcpServers": {
-    "thrift": {
-      "command": "thrift-router",
-      "args": ["--mcp"],
-      "env": { "ANTHROPIC_API_KEY": "your-key" }
-    }
-  }
-}
+thrift = Thrift()
+result = thrift.ask("Explain DNS simply", max_usd=0.05)
+print(result.status, result.cost_usd, result.cost_breakdown, result.models_used)
 ```
 
-Tools: `thrift_ask` (prompt, mode, files, session, save_as), `thrift_report` and `thrift_modes`.
+**MCP server** (`pip install "thrift-router[mcp]"`, then `claude mcp add thrift -- thrift-router --mcp`): Thrift becomes a **tool** that Claude Code or Claude Desktop can choose to call. It does **not** reroute the rest of your Claude traffic. Calls through the tool use your API key and are billed to it, separately from a Claude subscription.
+
+## 🤝 How Thrift relates to other tools
+
+- **LiteLLM** is a production gateway with routing, fallbacks and budget controls across many providers, keys and teams. Use it to run traffic in production. Thrift helps you decide, on your own workload, **whether** routing pays off at all. A direct model is allowed to win.
+- **ccusage** turns Claude Code's local logs into daily, monthly and session usage reports. Thrift's audit instead connects spending to a **specific call site or configuration** and proposes a testable change. It only links spending to a function when the evidence supports it.
+- **Promptfoo** is a mature, configurable evaluation framework with deterministic and model-graded assertions. Thrift's benchmark is narrower: it starts from an expensive call the audit found, needs little setup, and compares your current setup with a full routed strategy on **cost per accepted result**. If you already have Promptfoo tests, keep using them for quality.
 
 ## ⚙️ Settings
 
-Run `thrift-router --init-config` once, then edit `~/.thrift-router/config.json`. You only need to keep the values you change. Everything else uses the defaults.
+Run `thrift-router --init-config` to get your own `~/.thrift-router/config.json`. It only needs the values you change.
 
 ```json
 {
+  "budget": { "strict": true, "daily_usd": 5, "monthly_usd": 50, "fable_calls_per_day": 10 },
   "style": { "language": "British English", "rules": ["Use short sentences."] },
-  "budget": { "daily_usd": 5, "monthly_usd": 50, "fable_calls_per_day": 10, "alert_at_percent": [50, 80, 100] },
-  "run_code": { "enabled": true, "timeout_seconds": 10 },
-  "custom_checks": [
-    { "name": "short", "type": "max_words", "value": 400, "applies_to": ["writing", "summary"] },
-    { "name": "has example", "type": "must_include", "value": ["Example"], "applies_to": "all" },
-    { "type": "british_spelling" }
-  ],
-  "modes": {
-    "email": { "start_step": 1, "task_type": "writing", "checks": ["confidence"],
-               "instructions": "Write a short, friendly email." }
-  }
+  "custom_checks": [{ "name": "short", "type": "max_words", "value": 400, "applies_to": ["writing"] }],
+  "prices_usd_per_million_tokens": { "models": { "claude-sonnet-5-5": { "input": 2.0, "output": 10.0 } } }
 }
 ```
 
-**Custom check types:** `max_words`, `min_words`, `must_include`, `must_not_include`, `regex_must_match`, `regex_must_not_match`, `british_spelling` and `no_comma_before_and_but`. Add `"fix_at_same_step": false` to move up a step instead of retrying.
+**Prices** aren't provided by the API, so they live in the settings with a version date. A model with no price can't be budgeted strictly. Your log, settings, chats and audits are stored in `~/.thrift-router` (or the folder in `THRIFT_HOME`). Ledgers from earlier versions remain readable.
 
-**Prices** are kept in the settings, because the API does not provide them. A new model uses its family's price until you update it.
+## 🧪 Development
 
-## ⚠️ Good to know
+```bash
+pip install -e ".[all]" pytest
+pytest
+```
 
-- **Running code is off by default.** With `--run-code`, Thrift runs Python and JavaScript answers on your computer in an empty temporary folder with a time limit. Only turn it on if you trust the kind of requests you send.
-- The web page only listens on your own computer (`127.0.0.1`).
-- Your log, settings and chats are stored in `~/.thrift-router`. Set `THRIFT_HOME` to use another folder.
-- In demo mode the answers are fake. Only the routing is real.
-
-## 📁 Project files
-
-| File | Job |
-|---|---|
-| `core.py` | The `Thrift` class: sorting, ladder, retries, memory, batches |
-| `cli.py` | The `thrift-router` command |
-| `web.py` + `web/index.html` | The local web page |
-| `mcp_server.py` | The MCP server |
-| `discovery.py` | Finds the newest model in each family |
-| `checks.py` | Built-in and custom checks, running code |
-| `files.py` | Reading and saving files |
-| `memory.py` | Conversation memory |
-| `ledger.py` | Learning log, budget, alerts and report |
-| `demo_client.py` | A pretend API for demos and tests |
-| `audit/` | The audit: setup, measurement, code scan, sessions, report, compare |
-| `config.json` | Default settings |
+The tests use the demo client and fixtures, so they make no paid calls.
 
 ## 👤 Author
 

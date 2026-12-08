@@ -1,9 +1,20 @@
 """
-ledger.py - the learning log, the budget, the alerts and the money report.
+ledger.py - the append-only record of everything Thrift spends.
 
-Every API call is saved as one line in ~/.thrift-router/ledger.jsonl.
-Thrift reads this file to learn which step each task type really needs,
-to check the daily and monthly budget and to build the report.
+Every paid call, reservation and request is one JSON line in
+~/.thrift-router/ledger.jsonl. Lines are only ever added (never rewritten),
+under a file lock, so the CLI, the web server and other Python processes can
+share one data folder safely. Ledgers from older versions stay readable.
+
+Entry kinds:
+  op        an operation started (ask, batch, compare, benchmark, audit)
+  reserve   money reserved before a paid call
+  settle    a reservation replaced by the real cost, released or marked unknown
+  call      one paid call with its tokens and calculated cost
+  role      a later label for a call (for example "failed" after it moved up)
+  request   the outcome of one ask() (used for learning and reports)
+  feedback  a user's verdict on a request
+  alert     a budget alert that was shown
 """
 
 import json
@@ -11,6 +22,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from . import paths
+from .accounting import locked
 
 LEDGER_NAME = "ledger.jsonl"
 
@@ -26,92 +38,130 @@ def _now():
 # ---------------------------------------------------------------- read and write
 
 def write(entry):
+    """Append one entry under the lock."""
     entry = {"time": _now().isoformat(timespec="seconds"), **entry}
-    with ledger_file().open("a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\n")
+    with locked():
+        with ledger_file().open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, default=str) + "\n")
+    return entry
 
 
-def read_all(days=None):
+def _raw(days=None):
     if not ledger_file().exists():
         return []
-    entries = [json.loads(line) for line in ledger_file().read_text(encoding="utf-8").splitlines() if line.strip()]
+    entries = []
+    for line in ledger_file().read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entries.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue  # a half-written line from a crash is skipped, not fatal
     if days is not None:
         since = _now() - timedelta(days=days)
         entries = [e for e in entries if datetime.fromisoformat(e["time"]) >= since]
     return entries
 
 
+def read_all(days=None):
+    """All entries, with later 'role' labels applied to their calls."""
+    entries = _raw(days)
+    roles = {e["call_id"]: e["role"] for e in entries if e.get("kind") == "role"}
+    for e in entries:
+        if e.get("kind") == "call" and e.get("call_id") in roles:
+            e["role"] = roles[e["call_id"]]
+    return entries
+
+
+def set_role(call_id, role):
+    """Label one specific call (append-only and safe under concurrency)."""
+    write({"kind": "role", "call_id": call_id, "role": role})
+
+
 def relabel_last_call(role):
-    """Change the role of the last logged call (for example answer -> failed)."""
-    lines = ledger_file().read_text(encoding="utf-8").splitlines()
-    for i in range(len(lines) - 1, -1, -1):
-        entry = json.loads(lines[i])
-        if entry.get("kind") == "call":
-            entry["role"] = role
-            lines[i] = json.dumps(entry)
-            break
-    ledger_file().write_text("\n".join(lines) + "\n", encoding="utf-8")
+    """Kept for compatibility with v0.2/v0.3 code. New code uses set_role(call_id, role)."""
+    calls = [e for e in _raw() if e.get("kind") == "call" and e.get("call_id")]
+    if calls:
+        set_role(calls[-1]["call_id"], role)
 
 
-# ---------------------------------------------------------------- cost
+# ---------------------------------------------------------------- spending
 
-def cost_usd(usage, line, prices, batch=False):
-    """Work out the price of one call from its token counts."""
-    p = prices.get(line) or prices["sonnet"]
-    per_token = p["input"] / 1_000_000
-    cost = (usage.get("input_tokens", 0) * per_token
-            + usage.get("cache_creation_input_tokens", 0) * per_token * prices.get("cache_write_multiplier", 1.25)
-            + usage.get("cache_read_input_tokens", 0) * per_token * p.get("cache_read_multiplier", 0.1)
-            + usage.get("output_tokens", 0) * p["output"] / 1_000_000)
-    if batch:
-        cost *= prices.get("batch_multiplier", 0.5)
-    return round(cost, 6)
+def _committed(entries):
+    """
+    Money committed: known call costs, plus reservations that are still open
+    (in flight) or whose outcome is unknown (a lost response may have been charged).
+    """
+    settled = {}
+    for e in entries:
+        if e.get("kind") == "settle":
+            settled[e["res_id"]] = e
+    total = 0.0
+    for e in entries:
+        kind = e.get("kind")
+        if kind == "call" and e.get("cost_usd") is not None:
+            total += e["cost_usd"]
+        elif kind == "reserve":
+            s = settled.get(e["res_id"])
+            if s is None or s.get("status") == "unknown":
+                total += e["amount_usd"]
+    return total
 
-
-# ---------------------------------------------------------------- budget and alerts
 
 def spend_summary():
-    """Money spent today and this month, and Fable calls today."""
+    """Money spent or reserved today and this month, and Fable calls today."""
     now = _now()
     today, month = now.date().isoformat(), now.strftime("%Y-%m")
-    calls = [e for e in read_all(days=32) if e["kind"] == "call"]
+    entries = _raw(days=32)
     return {
-        "today": round(sum(e["cost_usd"] for e in calls if e["time"].startswith(today)), 6),
-        "month": round(sum(e["cost_usd"] for e in calls if e["time"].startswith(month)), 6),
-        "fable_today": sum(1 for e in calls if e["time"].startswith(today) and e["line"] == "fable"),
+        "today": round(_committed([e for e in entries if e["time"].startswith(today)]), 6),
+        "month": round(_committed([e for e in entries if e["time"].startswith(month)]), 6),
+        "fable_today": sum(1 for e in entries if e.get("kind") == "call" and e["time"].startswith(today)
+                           and e.get("line") == "fable"),
+        "unknown_calls_month": sum(1 for e in entries if e.get("kind") == "call" and e["time"].startswith(month)
+                                   and e.get("cost_usd") is None),
     }
 
 
+def op_committed(op_id):
+    return _committed([e for e in _raw(days=32) if e.get("op_id") == op_id])
+
+
+def recorded_batch_items(batch_id):
+    return {e.get("custom_id") for e in _raw() if e.get("kind") == "call" and e.get("batch_id") == batch_id}
+
+
 def new_alerts(budget):
-    """Return alerts for budget levels crossed for the first time today or this month."""
+    """Alerts for budget levels crossed for the first time today or this month."""
     spend = spend_summary()
     now = _now()
     keys = {"day": now.date().isoformat(), "month": now.strftime("%Y-%m")}
-    limits = {"day": budget["daily_usd"], "month": budget["monthly_usd"]}
+    limits = {"day": budget.get("daily_usd"), "month": budget.get("monthly_usd")}
     used = {"day": spend["today"], "month": spend["month"]}
-    sent = {(e["period"], e["key"], e["percent"]) for e in read_all(days=32) if e["kind"] == "alert"}
     alerts = []
-    for period in ("day", "month"):
-        if not limits[period]:
-            continue
-        share = used[period] / limits[period] * 100
-        reached = [p for p in budget.get("alert_at_percent", []) if share >= p]
-        if reached:
-            top = max(reached)
-            if (period, keys[period], top) not in sent:
-                write({"kind": "alert", "period": period, "key": keys[period], "percent": top})
-                label = "Today's" if period == "day" else "This month's"
-                alerts.append(f"{label} budget is {top}% used (${used[period]:.2f} of ${limits[period]:.2f}).")
+    with locked():
+        sent = {(e["period"], e["key"], e["percent"]) for e in _raw(days=32) if e.get("kind") == "alert"}
+        for period in ("day", "month"):
+            if not limits[period]:
+                continue
+            share = used[period] / limits[period] * 100
+            reached = [p for p in budget.get("alert_at_percent", []) if share >= p]
+            if reached:
+                top = max(reached)
+                if (period, keys[period], top) not in sent:
+                    write({"kind": "alert", "period": period, "key": keys[period], "percent": top})
+                    label = "Today's" if period == "day" else "This month's"
+                    alerts.append(f"{label} budget is {top}% used (${used[period]:.2f} of ${limits[period]:.2f}).")
     return alerts
 
 
 def over_budget(budget):
-    """Return a message if the daily or monthly budget is used up, otherwise None."""
+    """A message if the daily or monthly budget is already used up, otherwise None."""
     spend = spend_summary()
     if budget.get("daily_usd") and spend["today"] >= budget["daily_usd"]:
-        return f"Today's budget (${budget['daily_usd']:.2f}) is used up: ${spend['today']:.2f} spent."
+        return f"Today's budget (${budget['daily_usd']:.2f}) is used up: ${spend['today']:.4f} spent or reserved."
     if budget.get("monthly_usd") and spend["month"] >= budget["monthly_usd"]:
-        return f"This month's budget (${budget['monthly_usd']:.2f}) is used up: ${spend['month']:.2f} spent."
+        return f"This month's budget (${budget['monthly_usd']:.2f}) is used up: ${spend['month']:.4f} spent or reserved."
     return None
 
 
@@ -119,13 +169,26 @@ def over_budget(budget):
 
 def learned_start_step(task_type, suggested_step, settings):
     """
-    Look at past requests of the same task type.
-    - If they usually had to move up, start higher next time.
-    - Every few requests, try the cheaper step again, so Thrift gets
-      cheaper over time when the cheaper model improves.
+    Learn a better starting step from evidence, not just from what Thrift did.
+
+    Only requests with independent evidence count: the required checks passed
+    ("verified") or the user marked the answer as accepted. Escalations that
+    ended unverified are not treated as proof that the higher step was needed.
+    Every few requests the cheaper step is tried again.
     Returns (step, note).
     """
-    history = [e for e in read_all() if e["kind"] == "request" and e["task_type"] == task_type]
+    entries = read_all()
+    feedback = {e["op_id"]: e["accepted"] for e in entries if e.get("kind") == "feedback"}
+    history = []
+    for e in entries:
+        if e.get("kind") != "request" or e.get("task_type") != task_type:
+            continue
+        accepted = feedback.get(e.get("op_id"))
+        verified = e.get("status") == "verified" or accepted is True
+        if "status" not in e and accepted is None:
+            verified = True  # v0.2/v0.3 entries: keep the old behaviour for them
+        if verified and accepted is not False:
+            history.append(e)
     history = history[-settings["look_back"]:]
     if len(history) < settings["min_history"]:
         return suggested_step, ""
@@ -136,58 +199,78 @@ def learned_start_step(task_type, suggested_step, settings):
         if learned > suggested_step:
             if len(history) % settings["try_lower_step_every"] == 0:
                 return suggested_step, "testing a cheaper step"
-            return learned, f"learned: {task_type} usually needs step {learned}"
+            return learned, f"learned from verified results: {task_type} usually needs step {learned}"
     return suggested_step, ""
 
 
 # ---------------------------------------------------------------- report
 
+ROLE_LABELS = {"receptionist": "Haiku sorting requests", "answer": "Accepted answers",
+               "retry": "Retries at same step", "failed": "Attempts that moved up",
+               "memory": "Summarising chat memory", "batch": "Batch answers (half price)",
+               "compare": "Comparison runs", "judge": "Judging comparisons", "benchmark": "Benchmark runs"}
+
+
 def report_data(prices, budget, days=7):
     """All report numbers as a dictionary (used by the web page and the text report)."""
     entries = read_all(days)
-    calls = [e for e in entries if e["kind"] == "call"]
-    requests = [e for e in entries if e["kind"] == "request"]
-    total = sum(e["cost_usd"] for e in calls)
+    calls = [e for e in entries if e.get("kind") == "call"]
+    requests = [e for e in entries if e.get("kind") == "request"]
+    known = [e for e in calls if e.get("cost_usd") is not None]
+    unknown = [e for e in calls if e.get("cost_usd") is None]
+    total = sum(e["cost_usd"] for e in known)
 
-    by_model = defaultdict(lambda: {"cost": 0.0, "calls": 0, "tokens": 0})
+    by_model = defaultdict(lambda: {"cost": 0.0, "calls": 0, "tokens": 0, "unknown": 0, "model_ids": set()})
     by_role = defaultdict(float)
     by_day = defaultdict(float)
     for e in calls:
-        m = by_model[e["model_name"]]
-        m["cost"] += e["cost_usd"]
+        m = by_model[e.get("model_name", "?")]
         m["calls"] += 1
-        m["tokens"] += e["input_tokens"] + e["output_tokens"]
-        by_role[e["role"]] += e["cost_usd"]
+        m["tokens"] += (e.get("input_tokens", 0) + e.get("output_tokens", 0)
+                        + e.get("cache_creation_input_tokens", 0) + e.get("cache_read_input_tokens", 0))
+        m["model_ids"].add(e.get("model_id", "?"))
+        if e.get("cost_usd") is None:
+            m["unknown"] += 1
+            continue
+        m["cost"] += e["cost_usd"]
+        by_role[e.get("role", "?")] += e["cost_usd"]
         by_day[e["time"][:10]] += e["cost_usd"]
+    for m in by_model.values():
+        m["model_ids"] = sorted(m["model_ids"])
 
     by_type = {}
-    for task in sorted({r["task_type"] for r in requests}):
-        reqs = [r for r in requests if r["task_type"] == task]
+    for task in sorted({r.get("task_type", "?") for r in requests}):
+        reqs = [r for r in requests if r.get("task_type", "?") == task]
+        costs = [r["cost_usd"] for r in reqs if r.get("cost_usd") is not None]
         by_type[task] = {"requests": len(reqs),
-                         "avg_cost": sum(r["cost_usd"] for r in reqs) / len(reqs),
-                         "moved_up": sum(1 for r in reqs if r["final_step"] > r["start_step"])}
+                         "avg_cost": (sum(costs) / len(costs)) if costs else None,
+                         "moved_up": sum(1 for r in reqs if r.get("final_step", 0) > r.get("start_step", 0)),
+                         "verified": sum(1 for r in reqs if r.get("status") == "verified")}
 
-    opus = prices["opus"]
-    opus_only = sum(e["input_tokens"] * opus["input"] / 1e6 + e["output_tokens"] * opus["output"] / 1e6
-                    for e in calls if e["role"] in ("answer", "batch"))
+    # Hypothetical: the same final-answer tokens repriced at the Opus rate. Not a measurement.
+    opus = prices.get("opus")
+    hypothetical = None
+    if opus:
+        hypothetical = sum(e.get("input_tokens", 0) * opus["input"] / 1e6 + e.get("output_tokens", 0) * opus["output"] / 1e6
+                           for e in known if e.get("role") in ("answer", "batch"))
     today = _now().date()
     daily = [{"day": (today - timedelta(days=i)).isoformat(),
               "cost": round(by_day.get((today - timedelta(days=i)).isoformat(), 0), 6)}
              for i in range(min(days, 31) - 1, -1, -1)]
+    reported = sum(e["cost_usd"] for e in known if str(e.get("cost_source", "")).startswith("provider-reported"))
     return {
         "days": days, "requests": len(requests), "calls": len(calls), "total_cost": round(total, 6),
-        "tokens": sum(e["input_tokens"] + e["output_tokens"] for e in calls),
+        "provider_reported_cost": round(reported, 6), "calculated_cost": round(total - reported, 6),
+        "unknown_cost_calls": len(unknown), "cost_source": "calculated from returned token usage and configured prices",
+        "pricing_version": prices.get("_version", "unversioned"),
+        "tokens": sum(e.get("input_tokens", 0) + e.get("output_tokens", 0) + e.get("cache_creation_input_tokens", 0)
+                      + e.get("cache_read_input_tokens", 0) for e in calls),
         "by_model": dict(sorted(by_model.items(), key=lambda kv: -kv[1]["cost"])),
         "by_role": dict(sorted(by_role.items(), key=lambda kv: -kv[1])),
         "by_type": by_type, "daily": daily,
-        "opus_only_estimate": round(opus_only, 6),
+        "opus_repriced_hypothetical": round(hypothetical, 6) if hypothetical is not None else None,
         "spend": spend_summary(), "budget": budget,
     }
-
-
-ROLE_LABELS = {"receptionist": "Haiku sorting requests", "answer": "Accepted answers",
-               "retry": "Retries at same step", "failed": "Attempts that moved up",
-               "memory": "Summarising chat memory", "batch": "Batch answers (half price)"}
 
 
 def _bar(share, width=20):
@@ -200,30 +283,42 @@ def build_report(prices, budget, days=7):
     if not d["calls"]:
         return f"No calls in the last {days} days yet."
     total = d["total_cost"]
+    unknown_note = (f" + {d['unknown_cost_calls']} call(s) with unknown cost" if d["unknown_cost_calls"] else "")
     lines = [f"📊 THRIFT REPORT - last {days} days", "=" * 52,
-             f"Requests: {d['requests']}   API calls: {d['calls']}",
-             f"Tokens:   {d['tokens']:,}   Cost: ${total:.4f}", "",
+             f"Requests: {d['requests']}   API calls: {d['calls']}   Tokens: {d['tokens']:,}",
+             f"API cost: ${total:.4f}{unknown_note}",
+             f"  ${d['calculated_cost']:.4f} calculated by Thrift from token usage (prices {d['pricing_version']})"
+             + (f"\n  ${d['provider_reported_cost']:.4f} reported by Claude Code (audit test calls)"
+                if d["provider_reported_cost"] else ""),
+             "  These are calculated amounts, not an invoice.", "",
              "💰 WHO USED THE MOST MONEY (by model)"]
     for name, m in d["by_model"].items():
         share = m["cost"] / total if total else 0
+        extra = f"  ({m['unknown']} unknown)" if m["unknown"] else ""
         lines.append(f"  {name:<18} {_bar(share)} {share:5.1%}  ${m['cost']:.4f}  "
-                     f"{m['calls']} call{'s' if m['calls'] != 1 else ''}  {m['tokens']:,} tokens")
+                     f"{m['calls']} call{'s' if m['calls'] != 1 else ''}  {m['tokens']:,} tokens{extra}")
+        lines.append(f"  {'':<18} model id(s): {', '.join(m['model_ids'])}")
     lines += ["", "🧾 WHERE THE MONEY WENT (by job)"]
     for role, cost in d["by_role"].items():
         share = cost / total if total else 0
         lines.append(f"  {ROLE_LABELS.get(role, role):<28} {_bar(share, 14)} {share:5.1%}  ${cost:.4f}")
     lines += ["", "📚 BY TASK TYPE"]
     for task, t in d["by_type"].items():
-        lines.append(f"  {task:<14} {t['requests']:>3} requests  avg ${t['avg_cost']:.4f}  "
-                     f"moved up {t['moved_up']}/{t['requests']}")
-    saved = d["opus_only_estimate"] - total
-    lines += ["", "💡 SAVINGS (estimate)",
-              f"  Same answers with Opus for everything: ${d['opus_only_estimate']:.4f}",
-              f"  Thrift actually spent:                ${total:.4f}",
-              f"  {'Saved' if saved >= 0 else 'Extra cost'}: ${abs(saved):.4f}"]
+        avg = f"${t['avg_cost']:.4f}" if t["avg_cost"] is not None else "unknown"
+        lines.append(f"  {task:<14} {t['requests']:>3} requests  avg {avg}  moved up {t['moved_up']}  "
+                     f"verified {t['verified']}")
+    if d["opus_repriced_hypothetical"] is not None:
+        lines += ["", "💡 HYPOTHETICAL COMPARISON (not a measurement)",
+                  f"  Final-answer tokens repriced at the Opus rate: ${d['opus_repriced_hypothetical']:.4f}",
+                  f"  Thrift's calculated cost (all calls):          ${total:.4f}",
+                  "  A direct Opus call would have used a different number of tokens and might have",
+                  "  answered differently. Use `thrift-router compare` for a real comparison."]
     s = d["spend"]
-    lines += ["", "🎯 BUDGET",
-              f"  Today:      ${s['today']:.4f} of ${budget['daily_usd']:.2f}  {_bar(s['today'] / budget['daily_usd'], 14)}",
-              f"  This month: ${s['month']:.4f} of ${budget['monthly_usd']:.2f}  {_bar(s['month'] / budget['monthly_usd'], 14)}",
-              f"  Fable today: {s['fable_today']} of {budget['fable_calls_per_day']} calls"]
+    daily, monthly = budget.get("daily_usd"), budget.get("monthly_usd")
+    lines += ["", "🎯 BUDGET (spent or reserved)"]
+    if daily:
+        lines.append(f"  Today:      ${s['today']:.4f} of ${daily:.2f}  {_bar(s['today'] / daily, 14)}")
+    if monthly:
+        lines.append(f"  This month: ${s['month']:.4f} of ${monthly:.2f}  {_bar(s['month'] / monthly, 14)}")
+    lines.append(f"  Fable today: {s['fable_today']} of {budget.get('fable_calls_per_day', '-')} calls")
     return "\n".join(lines)

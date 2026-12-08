@@ -57,7 +57,41 @@ def _sort(request):
     return {"step": 1, "task_type": "question", "reason": "simple question"}
 
 
+MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
+                                      "september", "october", "november", "december"], 1)}
+SYMBOLS = {"£": "GBP", "€": "EUR", "$": "USD"}
+
+
+def _invoice(model, prompt):
+    """Pretend invoice extraction. Haiku makes the classic mistakes; bigger models don't. SIMULATED."""
+    weak = "haiku" in model
+    number = re.search(r"Invoice (?:number|no\.?)\s*[:#]?\s*([A-Z0-9-]+)", prompt, re.I)
+    date_raw = re.search(r"^Date:\s*(.+)$", prompt, re.M)
+    date = date_raw.group(1).strip() if date_raw else None
+    if date and not weak:
+        m = re.match(r"(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})", date) or None
+        d = re.match(r"(\d{2})/(\d{2})/(\d{4})", date)
+        if m and m.group(2).lower() in MONTHS:
+            date = f"{m.group(3)}-{MONTHS[m.group(2).lower()]:02d}-{int(m.group(1)):02d}"
+        elif d:
+            date = f"{d.group(3)}-{d.group(2)}-{d.group(1)}"
+    pattern = r"total[^:\n]*:\s*([^\n]+)" if weak else r"Total due:\s*([^\n]+)"
+    total_raw = re.search(pattern, prompt, re.I)
+    total, currency = None, None
+    if total_raw:
+        raw = total_raw.group(1)
+        amount = re.search(r"[\d,]+\.?\d*", raw)
+        total = float(amount.group(0).replace(",", "")) if amount else None
+        code = re.search(r"\b(GBP|EUR|USD)\b", raw)
+        symbol = next((s for s in SYMBOLS if s in raw), None)
+        currency = code.group(1) if code else (symbol if weak else SYMBOLS.get(symbol))
+    return json.dumps({"invoice_number": number.group(1) if number else None, "date": date,
+                       "total": total, "currency": currency})
+
+
 def _answer(model, prompt):
+    if "INVOICE" in prompt:
+        return _invoice(model, prompt)
     p = prompt.lower()
     retry = "previous answer had these problems" in p
     if model.startswith("claude-sonnet"):
@@ -77,11 +111,18 @@ def _answer(model, prompt):
     return "Expert view: the plan is sound. The biggest risk is the database design.\nCONFIDENCE: 9/10"
 
 
-def _respond(model, system, messages):
-    prompt = _text_of(messages[-1]["content"])
+def _input_tokens(system, messages):
     system_text = system[0]["text"] if isinstance(system, list) else system
+    words = sum(len(_text_of(m["content"]).split()) for m in messages) + len(str(system_text).split())
+    return int(words * 1.3)
+
+
+def _respond(model, system, messages, max_tokens=4000):
+    prompt = _text_of(messages[-1]["content"])
     if "receptionist" in prompt:
         text, out = json.dumps(_sort(prompt)), 30
+    elif "You are grading one answer" in prompt:
+        text, out = json.dumps({"verdict": "PASS", "reason": "simulated judge"}), 20
     elif "You compare two answers" in prompt:
         hard = "hard" in prompt.lower()
         text, out = json.dumps({"verdict": "FAIL" if hard else "PASS",
@@ -91,10 +132,9 @@ def _respond(model, system, messages):
     else:
         text = _answer(model, prompt)
         out = len(text.split()) * 12
-    words = sum(len(_text_of(m["content"]).split()) for m in messages) + len(system_text.split())
-    usage = NS(input_tokens=int(words * 1.3), output_tokens=out,
+    usage = NS(input_tokens=_input_tokens(system, messages), output_tokens=min(out, max_tokens),
                cache_creation_input_tokens=0, cache_read_input_tokens=0)
-    return NS(content=[NS(type="text", text=text)], usage=usage)
+    return NS(content=[NS(type="text", text=text)], usage=usage, model=model)
 
 
 class _Batches:
@@ -122,7 +162,7 @@ class _Batches:
     def results(self, batch_id):
         for req in self._load(batch_id):
             p = req["params"]
-            message = _respond(p["model"], p["system"], p["messages"])
+            message = _respond(p["model"], p["system"], p["messages"], p["max_tokens"])
             yield NS(custom_id=req["custom_id"], result=NS(type="succeeded", message=message))
 
 
@@ -131,7 +171,11 @@ class _Messages:
         self.batches = _Batches()
 
     def create(self, model, max_tokens, system, messages, **_):
-        return _respond(model, system, messages)
+        return _respond(model, system, messages, max_tokens)
+
+    def count_tokens(self, model, system, messages, **_):
+        """Like the real free endpoint: the exact input size, without generating anything."""
+        return NS(input_tokens=_input_tokens(system, messages))
 
 
 class DemoClient:
