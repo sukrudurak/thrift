@@ -1,6 +1,6 @@
 # 🪙 Thrift
 
-**Spend tokens wisely.** Thrift sends every Claude request to the **cheapest model that can do it well**. It moves up to a stronger model only when a check fails.
+**Spend tokens wisely.** Thrift finds where your tokens are wasted, and sends every Claude request to the **cheapest model that can do it well**. It moves up to a stronger model only when a check fails.
 
 It finds the newest Claude models by itself, so you never need to update model names.
 
@@ -32,6 +32,38 @@ Each answer starts with a label that shows the decision:
 🔹 Sonnet 5.5 · high · coding task · step 1   (single script)
 ```
 
+## 🔎 Audit: find wasted tokens in any project
+
+```bash
+cd your-project
+thrift-router audit
+```
+
+The audit works on its own and asks no questions. It **only reads and measures**: nothing in your project or settings is changed.
+
+**A) Your Claude Code setup (the fixed cost every session pays)**
+- Ranks what loads before you type: CLAUDE.md files and their imports, memory, skills, agents, commands, plugins and MCP servers.
+- Flags CLAUDE.md sections that are long, repeated or stale, and skills or MCP servers that look unrelated to the project.
+- Measures the real fixed cost with 4 tiny `claude -p` calls: twice in your setup and twice in an empty folder with nothing loaded. Each test runs twice because the first call writes the cache and the second reads it. Every call has a spending cap (`--cap`, default $0.10). It checks `claude --help` first, so it only uses flags your version has. Skip it with `--no-measure`.
+- Decides by itself whether you use an API key or a subscription, and says why.
+
+**B) Model calls in the code**
+- Finds every call to Anthropic, OpenAI, Gemini, Bedrock/Vertex, the `claude` CLI, the Agent SDK, raw HTTP model APIs, and paid generation (fal, Replicate, ElevenLabs and others).
+- For each one: model, max_tokens, caching, loops, retries, images, logging.
+- Ranks steps by real spend if your project logs usage (JSON lines with token counts). Otherwise it labels savings as estimates.
+
+**The 11 checks** (found / not found / can't tell): hidden per-call overhead, model choice, prompt caching, images and files, one call per item, rework, output waste, paid generation settings, loops without a ceiling, missing logging and session habits (read as numbers only from Claude Code's session logs).
+
+**The report** is one table: issue, where, evidence, fix, expected saving and risk to quality. No-risk fixes come first, then the biggest savings. A section called *"Why the audit did it this way"* explains every decision it made on its own. Reports are saved in `~/.thrift-router/audits/`. The next audit of the same project shows **before → after** numbers.
+
+**Phase 2** only happens when you start it:
+- `phase2-prompt.md`: tick the fixes you approve and give the file to Claude Code. It includes the rules (one fix at a time, test before switching models, never remove skills or MCP servers itself).
+- `thrift-router compare`: before moving a step to a cheaper model, run both on 5-10 real inputs. The current model judges each cheaper answer. The command stops on its own before going over `--max-usd` (default $1).
+
+```bash
+thrift-router compare --inputs real_inputs.jsonl --models opus,sonnet --system prompt.txt
+```
+
 ## ✨ Features
 
 | Feature | How to use it |
@@ -47,6 +79,8 @@ Each answer starts with a label that shows the decision:
 | ✅ Your own checks without coding | `custom_checks` in settings |
 | 🎯 Daily and monthly budget with alerts | `budget` in settings |
 | 📊 Money report: which model used the most money and tokens | `--report` |
+| 🔎 Token waste audit for any project and Claude Code setup | `thrift-router audit` |
+| ⚖️ Test a cheaper model on real inputs | `thrift-router compare` |
 | 🧪 Demo mode with no API key | `--demo` |
 
 ## 🚀 Install
@@ -189,6 +223,7 @@ Run `thrift-router --init-config` once, then edit `~/.thrift-router/config.json`
 | `memory.py` | Conversation memory |
 | `ledger.py` | Learning log, budget, alerts and report |
 | `demo_client.py` | A pretend API for demos and tests |
+| `audit/` | The audit: setup, measurement, code scan, sessions, report, compare |
 | `config.json` | Default settings |
 
 ## 👤 Author

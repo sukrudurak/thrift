@@ -12,6 +12,8 @@ cli.py - the thrift-router command.
   thrift-router --mcp                         run as an MCP server
   thrift-router --report                      money and token report
   thrift-router --demo ...                    practise with no API key
+  thrift-router audit [FOLDER]                find wasted tokens in a project and its Claude Code setup
+  thrift-router compare --inputs F --models opus,sonnet   test a cheaper model on real inputs
 """
 
 import argparse
@@ -131,7 +133,55 @@ def chat(thrift, session_name):
         print()
 
 
+def audit_main(argv):
+    p = argparse.ArgumentParser(prog="thrift-router audit",
+                                description="Find where Claude tokens and money are wasted. Reads and measures only; "
+                                            "changes nothing in the project.")
+    p.add_argument("project", nargs="?", default=".", help="project folder (default: this folder)")
+    p.add_argument("--no-measure", action="store_true", help="skip the 4 tiny claude -p test calls")
+    p.add_argument("--measure-model", help="model for the test calls (default: your normal model)")
+    p.add_argument("--cap", type=float, default=0.10, help="spending cap per test call in USD (default 0.10)")
+    p.add_argument("--out", help="also copy the report to this folder")
+    p.add_argument("--json", action="store_true", help="print all results as JSON")
+    args = p.parse_args(argv)
+    from .audit.report import run_audit, summary_text, write_report
+    data = run_audit(args.project, not args.no_measure, args.measure_model, args.cap,
+                     on_event=(lambda m: None) if args.json else print)
+    run_dir, previous = write_report(data, args.out)
+    if args.json:
+        print(json.dumps(data, indent=2, default=str))
+    else:
+        print(summary_text(data, run_dir))
+        if previous:
+            print(f"   🔁 Before → after compared with the audit from {previous['time']}")
+
+
+def compare_main(argv):
+    p = argparse.ArgumentParser(prog="thrift-router compare",
+                                description="Phase 2: test a cheaper model against the current one on real inputs.")
+    p.add_argument("--inputs", required=True, help=".jsonl, .txt (one per line) or a folder of files")
+    p.add_argument("--models", required=True, help="current model first, e.g. opus,sonnet or opus,haiku")
+    p.add_argument("--system", help="file with the system prompt this step uses")
+    p.add_argument("--prompt", help="with a folder: the request for every file")
+    p.add_argument("--effort", help="effort for every model (default medium)")
+    p.add_argument("--max-usd", type=float, default=1.0, help="stop before spending more than this (default 1.00)")
+    p.add_argument("--no-judge", action="store_true", help="don't let the current model judge the answers")
+    p.add_argument("--out", help="folder for the results (default ./thrift-compare)")
+    p.add_argument("--demo", action="store_true", help="practise without an API key")
+    args = p.parse_args(argv)
+    from .audit.compare import run_compare
+    system = Path(args.system).read_text(encoding="utf-8") if args.system else ""
+    rows, folder, spent = run_compare(args.inputs, args.models, system, args.prompt, args.max_usd,
+                                      not args.no_judge, args.demo, args.out, args.effort)
+    print(f"✅ Compared {len(rows)} input(s) for ${spent:.4f}. Results: {folder / 'compare.html'}")
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "audit":
+        return audit_main(argv[1:])
+    if argv and argv[0] == "compare":
+        return compare_main(argv[1:])
     p = argparse.ArgumentParser(prog="thrift-router",
                                 description="Thrift - spend tokens wisely. A money-saving Claude model router.")
     p.add_argument("request", nargs="*", help="a request to answer once (start with /MODE to use a mode)")

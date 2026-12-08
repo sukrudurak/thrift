@@ -1,6 +1,6 @@
 """Thrift - spend tokens wisely. A money-saving Claude model router."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from .core import BudgetExceeded, Result, Thrift  # noqa: E402
 

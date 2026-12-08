@@ -82,6 +82,10 @@ def _respond(model, system, messages):
     system_text = system[0]["text"] if isinstance(system, list) else system
     if "receptionist" in prompt:
         text, out = json.dumps(_sort(prompt)), 30
+    elif "You compare two answers" in prompt:
+        hard = "hard" in prompt.lower()
+        text, out = json.dumps({"verdict": "FAIL" if hard else "PASS",
+                                "reason": "misses the cause of the bug" if hard else "same meaning"}), 25
     elif "summarise this conversation" in prompt.lower():
         text, out = "The user asked for help and got answers about their topic.", 40
     else:
