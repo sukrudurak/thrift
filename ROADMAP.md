@@ -85,14 +85,23 @@ Where each planned feature works:
   - **B. In Thrift's audit:** a "memory files" section that checks any project for a `CLAUDE.md` over 200 lines, large `@imports`, rules with no `paths` field, numbered procedures that should be skills, contradicting instructions, "never do X" sentences that should be hooks or deny rules, `CLAUDE.local.md` missing from `.gitignore`, an auto-memory `MEMORY.md` near its limits and on-demand files long enough to be cut. Each finding shows an estimated token cost per session, and fixes use the existing approval step. It extends the existing `CLAUDE.md` size check, so it adds to it without duplicating it.
   - Thrift's own conversation memory and learning log move to a small always-loaded index plus topic files, and existing log files keep working.
   - Tests for every new check and a short "Memory audit" section in the README. Work happens on a branch called `memory-layers`, with nothing pushed or published.
+- [ ] **13. Second brain (planned).** `thrift-router brain init` and `brain add` create a plain Markdown brain (`notes/`, `people/`, `projects/` and an `index.md` map under 200 lines). Before each request, Thrift loads only the index and the few matching notes, never the whole brain, and every answer lists the notes it used.
+  - Optional extras: `thrift-router[mem0]` as another memory backend, and `thrift-router[firecrawl]` for `brain ingest URL|FILE` (SDK or API only, with a simple fallback for plain pages). A missing extra shows how to install it.
+  - Document output with `--output pdf|docx|pptx|xlsx`: in the Claude Code backend it uses Anthropic's document skills if they are installed, otherwise it explains how to add them. They are not bundled.
+  - Builds on Thrift's existing memory and file features instead of replacing them.
+- [ ] **14. Long-context mode (planned).** A "read everything" route that sends a large set of files in one call, plus an optional fan-out mode (a cheap lead model splits the question, workers read parts in parallel and a final model merges the answers).
+  - Thrift chooses it only when it wins: before running, it estimates the cost and time of long-context (with prompt caching where supported) and of retrieval, picks the cheaper one unless you force `--mode long|retrieve`, and shows both estimates in the decision label.
+  - Context limits are detected automatically. No model names or limits are hard-coded.
+  - Third-party OpenAI-compatible providers (for example GLM) are optional and off by default. Turning one on shows a privacy warning that your data leaves Anthropic's API.
+- [ ] **15. Brain and long-context in reports.** Both appear in the cost report and the audit, for example: *"This brain would cost X tokens per question if loaded in full, Y with retrieval."* Tests use fake models only, and the README gets "Second brain" and "Long-context mode" sections. Work happens on a branch called `brain-and-long-context`, with nothing pushed or published.
 
 ## 🧪 Live test
 
-- [ ] **13. Live test** with a real API key and a Claude subscription, with a spending cap. This checks batch timeouts, exact tariffs per model id, token counting and one Model Day run.
+- [ ] **16. Live test** with a real API key and a Claude subscription, with a spending cap. This checks batch timeouts, exact tariffs per model id, token counting and one Model Day run.
 
 ## 📣 Launch (after the live test, with real numbers only)
 
-- [ ] **14. Launch video and posts**
+- [ ] **17. Launch video and posts**
   - One main YouTube video, plus short vertical cuts for Shorts, Reels and TikTok
   - **Captions:** word-timed, burned into the short videos, plus `.srt` files for YouTube
   - **Audio:** a narrated voiceover and background music, mixed so the voice is clear
