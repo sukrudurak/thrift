@@ -1,6 +1,16 @@
 # 🗺️ Thrift roadmap
 
-Planned work, in order. Nothing here is released yet.
+Planned work. Nothing here is released yet. Item numbers stay fixed. The actual build order is set in **First release** below.
+
+## 🚀 First release (build order and acceptance checks)
+
+1. **Fresh Start (item 1) first.** One real user journey: select the important messages in a real browser conversation, edit the handover, copy it and continue in a new chat with **zero model calls**. The size meter comes second.
+2. **Try once (6b).** API backend: a test proves one attempt makes at most one outbound model request, SDK retries included. Claude Code backend: until it is verified that Thrift can see and control the calls inside a `claude` run, it promises only **one Thrift-started attempt**. The API version can ship on its own.
+3. **Keep some allowance for me (6a).** Each reading records when it was observed and when it becomes stale. If a required reading is unavailable, optional jobs pause and the reason is shown. If you already have a custom Claude Code status line, it is kept: Thrift wraps it and never replaces it.
+4. **Safe resume.** Benchmark progress is saved after each model response. If Thrift stops after sending a request but before saving the result, that attempt is marked **outcome unknown** and Thrift asks before repeating it, so nothing is quietly paid for twice.
+5. **Local Python route (item 7) with a real ClassRoar file.** Acceptance fixture: the 30-question Incident Management Bingo CSV. A local round trip must keep the template comments, question order, answer keys and explanations, including the quoted multi-answer value `"1,3"` and blank correct cells for ordering questions. The result is then imported into Bingo. This shows a useful job finished with zero model calls.
+
+Then items 2 and 3, followed by the rest in number order.
 
 ## 💬 For Claude subscription users (Pro, Max)
 
