@@ -80,14 +80,19 @@ Where each planned feature works:
   - Re-running costs money, so it never spends without a cap: you set a Model Day budget, and it stops when the budget is used
   - Pinned workload rules are never changed automatically. The report suggests an update and you decide
   - Works with the subscription backend (item 5) for Pro and Max users
+- [ ] **12. Memory layers (planned).** Adopt Claude Code's layered memory system in two ways:
+  - **A. For developing Thrift:** a root `CLAUDE.md` under 200 lines built only from the repo, a short `docs/now.md` import, path-scoped `.claude/rules/` (Python, tests, docs), project skills (`release`, `add-check`, `run-audit`), a PreToolUse hook and deny rules that really block committing `.env` files or API keys, reading `.env` files and PyPI uploads outside the release skill, plus `CLAUDE.local.md` (git-ignored) and `docs/decisions.md`.
+  - **B. In Thrift's audit:** a "memory files" section that checks any project for a `CLAUDE.md` over 200 lines, large `@imports`, rules with no `paths` field, numbered procedures that should be skills, contradicting instructions, "never do X" sentences that should be hooks or deny rules, `CLAUDE.local.md` missing from `.gitignore`, an auto-memory `MEMORY.md` near its limits and on-demand files long enough to be cut. Each finding shows an estimated token cost per session, and fixes use the existing approval step. It extends the existing `CLAUDE.md` size check, so it adds to it without duplicating it.
+  - Thrift's own conversation memory and learning log move to a small always-loaded index plus topic files, and existing log files keep working.
+  - Tests for every new check and a short "Memory audit" section in the README. Work happens on a branch called `memory-layers`, with nothing pushed or published.
 
 ## 🧪 Live test
 
-- [ ] **12. Live test** with a real API key and a Claude subscription, with a spending cap. This checks batch timeouts, exact tariffs per model id, token counting and one Model Day run.
+- [ ] **13. Live test** with a real API key and a Claude subscription, with a spending cap. This checks batch timeouts, exact tariffs per model id, token counting and one Model Day run.
 
 ## 📣 Launch (after the live test, with real numbers only)
 
-- [ ] **13. Launch video and posts**
+- [ ] **14. Launch video and posts**
   - One main YouTube video, plus short vertical cuts for Shorts, Reels and TikTok
   - **Captions:** word-timed, burned into the short videos, plus `.srt` files for YouTube
   - **Audio:** a narrated voiceover and background music, mixed so the voice is clear
