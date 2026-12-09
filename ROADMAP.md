@@ -11,7 +11,7 @@ Where each planned feature works:
 | 1. Thrift for Chat | ✅ | Handover can be pasted in by hand | ❌ |
 | 2. Usage X-ray | ❌ | ❌ | ✅ |
 | 3. Setup Slimmer | ❌ | ❌ | ✅ |
-| 4–6. Agents, backend, later features | ❌ | ❌ | ✅ |
+| 4–6. Agents, backend, Subscription Saver | ❌ | Settings → Usage only | ✅ |
 
 - [ ] **1. Thrift for Chat: browser pilot (planned).** A small Chrome extension for claude.ai with two features:
   - **Fresh Start:** you select the key messages or decisions in the current conversation. The extension builds an editable handover with sections for the goal, decisions, constraints, relevant files and next action, and copies it to the clipboard when you choose. It is a handover assembled from what you selected, with **zero model calls**. It is not an AI-generated summary.
@@ -23,6 +23,9 @@ Where each planned feature works:
   - Reuses the session records the audit already reads. Today it reads only token counts, models and compactions, so findings about tool activity (for example which files were read) need the tool-call entries too. Each finding is offered only when that evidence is present in the records.
   - Example findings: an unchanged file read several times, repeated repair attempts with the same error, and optional benchmark activity overlapping with interactive work.
   - Each finding shows the observation, one practical action and any uncertainty. It says *"This file was read six times during this session"*, never *"This file used 42% of your allowance"*. Session length alone is not treated as usage.
+  - Also reads Thrift's own ledger, for example: *"A background benchmark made 12 model calls while you were coding. Defer optional benchmarks during active work?"*
+  - Keeps **account-level readings** (allowance used) separate from **task-level observations**. A file read, a long session or a drop in remaining allowance does not show what percentage one task used. For example: *"Your allowance fell while Thrift recorded only two calls. Activity outside Thrift may explain some of the change."*
+  - Distinguishes a file being read locally from its contents actually being sent to a model.
   - Local by default, with no model calls. It reads and stores as little conversation content as possible.
 - [ ] **3. Setup Slimmer (planned).** Builds on the existing setup audit.
   - Starts with an offline inventory of project instructions (CLAUDE.md), tools, MCP servers, skills and other configuration that may add context. It separates items that are **configured** from items **shown to have loaded or been used**.
@@ -30,12 +33,26 @@ Where each planned feature works:
   - Offline inspection stays separate from the optional live measurement. A live comparison may use subscription allowance or API credit, and this is shown before it starts. The report states the configuration and workload tested, so readers know what the measured difference applies to.
 - [ ] **4. Claude Code agents for subscription users (planned).** Use the audit to generate a ready set of Claude Code subagents (for example `quick-edit` on Haiku, `feature-work` on Sonnet, `deep-review` on Opus), so Pro and Max users can hand simple work to cheaper models without an API key. This is the "cheaper helpers" feature.
 - [ ] **5. Claude Code backend for subscription users (planned).** Run Thrift's calls through `claude -p --model ...` on a Pro or Max subscription: benchmarks, routing and saved rules with no API key. Reports show tokens and usage share, with any API-equivalent cost labelled "not charged". The spending cap becomes a token cap. For your own development work, not for serving a public app.
-- [ ] **6. Later subscription features (planned).**
-  - **Long-session warning and handover for Claude Code:** uses the context signals that are available. Warnings can be dismissed, and the existing session is left intact.
-  - **Allowance forecast:** where supported, uses timestamped five-hour and weekly usage readings and their reset times. Projections are labelled as estimates, allow for activity on other Claude surfaces and show "insufficient data" when readings are sparse or out of date.
-  - **Reserve allowance:** you choose a threshold such as "pause optional Thrift jobs when less than 25% remains". It applies only to jobs Thrift controls, and progress is saved so a benchmark can resume after the reset.
-  - **One-attempt mode:** run a known workload once, then choose whether a failed check is worth another model call. Where possible, offer to repair only the failed section.
+- [ ] **6. Subscription Saver (planned).** Helps answer one question: *"How can I finish today's work without running out of Claude halfway through?"* Build order: 6a and 6b first, then items 2 and 3, then the local Python route in item 7.
+  - **6a. Keep some allowance for me.** You choose separately how much of the five-hour and weekly allowance to keep for your own work, for example 25% and 10%.
+    - Reads Claude Code's documented status-line fields (`rate_limits.five_hour` and `rate_limits.seven_day`: percentage used and reset time). These appear only for subscribers and only after the first response in a session, so a small status-line script saves each reading locally with its time. Checking uses **zero model calls**.
+    - If either threshold is reached, optional Thrift work pauses before the next call. If a reading is missing or too old, it shows "unknown" and optional work stays paused.
+    - Example: *"Five-hour allowance: 22% remaining. Resets at 14:40. Weekly allowance: 61% remaining. You asked Thrift to keep 25% of your five-hour allowance. Your comparison is paused after 4 of 10 examples. Your results are saved."*
+    - Choices: **Resume when allowance is available** or **Continue this job now** (the override applies to this job only). Both windows are checked again before resuming, because a five-hour reset may still leave the weekly allowance below its threshold. Completed results are saved, so resuming never repeats model calls.
+    - This is a pause rule for work Thrift controls. Calls already in progress and activity in another terminal, Claude chat or the mobile app can still change the account balance.
+    - Depends on: the subscription backend (item 5) and usage readings being available.
+  - **6b. Try once and ask before using more.** One attempt means **one model request**, counting hidden calls such as automatic retries, escalation, judging and conversation summarisation.
+    - For a known workload, it uses the saved model, skips classification and runs the checks locally. With no saved model, you choose one, so no allowance is spent on a classifier.
+    - If a check fails, it shows the failure and you choose the next step. ClassRoar example: *"The CSV has two duplicate answers in question 7. Repair question 7 only · Show me the row · Finish here"*
+    - A repair sends only the affected row and the rules needed to fix it. The correction is merged locally, the whole CSV is validated again and the other 39 approved questions are kept. If the repair still fails, control returns to you.
+    - In a non-interactive workflow, it returns the result and the failure details without waiting or making another call.
+    - Works with the subscription backend (item 5) and with an API key.
+  - **6c. Long-session warning and handover for Claude Code.** Uses the context signals that are available. Warnings can be dismissed, and the existing session is left intact.
+  - **6d. Allowance forecast.** Uses the timestamped readings from 6a and their reset times. Projections are labelled as estimates, allow for activity on other Claude surfaces and show "insufficient data" when readings are sparse or out of date.
   - **Cheaper helpers:** see item 4.
+  - **One-week pilot** with a subscription user. Record whether optional jobs paused correctly, whether resumed jobs repeated any calls and whether targeted repairs kept the rest of the work. Main question: *"Did you finish more of the work you cared about before reaching your limit?"*
+
+> **Using Claude chat in the browser or desktop app?** Settings → Usage shows how much of the five-hour session limit you've used and when the weekly limit resets. Usage is shared across Claude chat, Claude Desktop and Claude Code. The pause and one-attempt controls (6a, 6b) apply only to work started through Thrift's Claude Code integration. Subscription usage is separate from API spending, which Thrift tracks in dollars.
 
 ## 🔧 Build
 
@@ -43,6 +60,7 @@ Where each planned feature works:
   - **A:** convert approved computing questions into ClassRoar CSV (wording, options and answer keys must be preserved)
   - **B:** generate multiple-choice questions from source passages (HTML, Python, software testing), including harder cases
   - Baseline vs direct Haiku vs direct Sonnet vs the full Thrift route on identical inputs, with deterministic CSV and answer-key checks, a blind human review sheet, and **cost per question accepted without editing** as the main metric. The CSV format is described as unverified until checked against ClassRoar's importer. Live results are compared with a provider usage export.
+  - **Local Python baseline for workload A:** when approved questions already have separate fields for the wording, options and answer key, plain Python writes the CSV directly and checks that the content is preserved (required columns, duplicate answers, valid JSON), reusing the project's tests where they fit. If it succeeds, it reports **zero model calls** and can be recommended like any other route. Generating new questions or plausible wrong answers stays a separate workload.
 - [ ] **8. Create a benchmark from an audit finding.** A "Create benchmark" button in the dashboard and a CLI command using a stable finding ID. It produces an editable benchmark draft offline, marking which fields were observed, inferred or still need your input.
 - [ ] **9. Did a saved rule deliver its saving?** Keep each rule's benchmark evidence, and compare the prediction with later real usage. Observed spending is shown separately from estimated savings, and the comparison says "insufficient evidence" when there are too few results.
 - [ ] **10. Critical checks that disqualify a route.** Mark checks as critical per workload (for example a wrong answer key or a wrong invoice total). A strategy whose final output fails a critical check can't be recommended. A fallback that fixes it is judged on its final output and the full cost of every attempt.
