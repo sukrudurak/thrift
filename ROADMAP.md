@@ -2,6 +2,8 @@
 
 Planned work. Nothing here is released yet. Item numbers stay fixed. The actual build order is set in **First release** below.
 
+**Principle:** Thrift never relies on other providers, services or third-party tools. Features are built our own way. Other projects may inspire ideas, but Thrift does not use them.
+
 ## 🚀 First release (build order and acceptance checks)
 
 1. **Fresh Start (item 1) first.** One real user journey: select the important messages in a real browser conversation, edit the handover, copy it and continue in a new chat with **zero model calls**. The size meter comes second.
@@ -86,13 +88,13 @@ Where each planned feature works:
   - Thrift's own conversation memory and learning log move to a small always-loaded index plus topic files, and existing log files keep working.
   - Tests for every new check and a short "Memory audit" section in the README. Work happens on a branch called `memory-layers`, with nothing pushed or published.
 - [ ] **13. Second brain (planned).** `thrift-router brain init` and `brain add` create a plain Markdown brain (`notes/`, `people/`, `projects/` and an `index.md` map under 200 lines). Before each request, Thrift loads only the index and the few matching notes, never the whole brain, and every answer lists the notes it used.
-  - Optional extras: `thrift-router[mem0]` as another memory backend, and `thrift-router[firecrawl]` for `brain ingest URL|FILE` (SDK or API only, with a simple fallback for plain pages). A missing extra shows how to install it.
-  - Document output with `--output pdf|docx|pptx|xlsx`: in the Claude Code backend it uses Anthropic's document skills if they are installed, otherwise it explains how to add them. They are not bundled.
+  - **Built our own way, with no outside services:** matching uses Thrift's own keyword search (no third-party embeddings service). `brain ingest URL|FILE` uses Thrift's own page-to-Markdown and bookmarks-file reader, fetching pages directly and sending them to no other service.
+  - Document output with `--output pdf|docx|pptx|xlsx` is written by Thrift's own exporters.
   - Builds on Thrift's existing memory and file features instead of replacing them.
 - [ ] **14. Long-context mode (planned).** A "read everything" route that sends a large set of files in one call, plus an optional fan-out mode (a cheap lead model splits the question, workers read parts in parallel and a final model merges the answers).
   - Thrift chooses it only when it wins: before running, it estimates the cost and time of long-context (with prompt caching where supported) and of retrieval, picks the cheaper one unless you force `--mode long|retrieve`, and shows both estimates in the decision label.
   - Context limits are detected automatically. No model names or limits are hard-coded.
-  - Third-party OpenAI-compatible providers (for example GLM) are optional and off by default. Turning one on shows a privacy warning that your data leaves Anthropic's API.
+  - Claude only: no third-party model providers.
 - [ ] **15. Brain and long-context in reports.** Both appear in the cost report and the audit, for example: *"This brain would cost X tokens per question if loaded in full, Y with retrieval."* Tests use fake models only, and the README gets "Second brain" and "Long-context mode" sections. Work happens on a branch called `brain-and-long-context`, with nothing pushed or published.
 
 ## 🧪 Live test
