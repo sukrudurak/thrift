@@ -211,6 +211,10 @@ pytest
 
 The tests use the demo client and fixtures, so they make no paid calls.
 
+## 🗺️ What's next
+
+See the [roadmap](ROADMAP.md): Claude Code agents and a Claude Code backend for Pro and Max users, a real-world ClassRoar quiz benchmark, and more.
+
 ## 👤 Author
 
 Made by **Sukru Durak**.
