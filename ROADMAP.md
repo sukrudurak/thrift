@@ -52,7 +52,7 @@ Where each planned feature works:
   - **Cheaper helpers:** see item 4.
   - **One-week pilot** with a subscription user. Record whether optional jobs paused correctly, whether resumed jobs repeated any calls and whether targeted repairs kept the rest of the work. Main question: *"Did you finish more of the work you cared about before reaching your limit?"*
 
-> **Using Claude chat in the browser or desktop app?** Settings → Usage shows how much of the five-hour session limit you've used and when the weekly limit resets. Usage is shared across Claude chat, Claude Desktop and Claude Code. The pause and one-attempt controls (6a, 6b) apply only to work started through Thrift's Claude Code integration. Subscription usage is separate from API spending, which Thrift tracks in dollars.
+> **Using Claude chat in the browser or desktop app?** Settings → Usage shows how much of the five-hour session limit you've used and when the weekly limit resets. Usage is shared across Claude chat, Claude Desktop and Claude Code. Allowance-based pausing (6a) requires subscription usage readings, so it applies only to work started through Thrift's Claude Code integration. Try once (6b) also works with an API key. Subscription usage is separate from API spending, which Thrift tracks in dollars.
 
 ## 🔧 Build
 
