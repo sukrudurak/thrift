@@ -99,11 +99,16 @@ Where each planned feature works:
 
 ## 🧪 Live test
 
-- [ ] **16. Live test** with a real API key and a Claude subscription, with a spending cap. This checks batch timeouts, exact tariffs per model id, token counting and one Model Day run.
+- [ ] **16. Thrift Agent: a cost coach (planned).** An optional agent mode on top of the tool. You give it a goal, for example `thrift-router agent "cut my costs"`, and it decides the steps: run the audit, choose the most promising finding, build a benchmark, test the cheaper option on your examples and report back, for example: *"Tested on 12 of your examples: 40% cheaper and just as good. Save this rule?"*
+  - **Tool and agent share the same code.** The agent can only use Thrift's existing, tested features. The commands keep working on their own for people who prefer to do each step themselves.
+  - **It mustn't waste what it saves.** Its own thinking uses cheap models, has its own small budget and step limit, and its cost appears in the report.
+  - **It always asks before changing anything,** such as saving a rule or editing a file, using Thrift's existing approval step.
+  - Follows all of Thrift's rules: Claude only, budget caps, "insufficient evidence" when results are too few, safe resume and Try once.
+- [ ] **17. Live test** with a real API key and a Claude subscription, with a spending cap. This checks batch timeouts, exact tariffs per model id, token counting and one Model Day run.
 
 ## 📣 Launch (after the live test, with real numbers only)
 
-- [ ] **17. Launch video and posts**
+- [ ] **18. Launch video and posts**
   - One main YouTube video, plus short vertical cuts for Shorts, Reels and TikTok
   - **Captions:** word-timed, burned into the short videos, plus `.srt` files for YouTube
   - **Audio:** a narrated voiceover and background music, mixed so the voice is clear
