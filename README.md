@@ -356,6 +356,21 @@ The playbook has `notes/`, `people/` and `projects/` folders and an `index.md` m
 
 The playbook is separate from Thrift memory, which keeps your chat history. Notes added to a request are sent to Claude with it.
 
+## 📚 Long-context mode: a question about many files
+
+```bash
+thrift-router read docs/ notes.md -q "Which ages are tested at the boundary?" --plan   # estimates only, free
+thrift-router read docs/ notes.md -q "Which ages are tested at the boundary?"          # paid, capped by --max-usd
+```
+
+Before spending anything, Thrift estimates three ways of reading and shows all three in the label:
+
+- **long**: send every file in one call. Complete, but you pay for every token.
+- **retrieve**: send only the parts that best match the question, found by Thrift's own keyword search.
+- **fanout**: cheap workers read the files in parts at the same time, then one model merges their notes.
+
+`auto` reads everything when the documents are small or when it costs little more than retrieval, because reading everything can't miss a part. Otherwise it retrieves. When the Models API reports a context limit and the documents are bigger, it fans out. If a long call is refused as too long, Thrift falls back to retrieval. Force a choice with `--mode long|retrieve|fanout`. Model names and limits come from the Models API, and only Claude models are used.
+
 ## 🖥️ The dashboard
 
 ```bash

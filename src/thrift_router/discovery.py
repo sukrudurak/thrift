@@ -48,6 +48,8 @@ def fetch_newest_models(client):
                 "id": m["id"],
                 "display_name": m.get("display_name") or m["id"],
                 "created_at": created,
+                # the context limit, when the Models API reports one (never hard-coded)
+                "max_input_tokens": m.get("max_input_tokens") or (m.get("capabilities") or {}).get("max_input_tokens"),
                 "effort_supported": bool(effort.get("supported", True)),
                 "effort_levels": [lvl for lvl in EFFORT_ORDER
                                   if (effort.get(lvl) or {}).get("supported", True)],

@@ -93,7 +93,7 @@ Where each planned feature works:
   - **Built our own way, with no outside services:** matching uses Thrift's own keyword search (no third-party embeddings service). `playbook ingest URL|FILE` uses Thrift's own page-to-Markdown and bookmarks-file reader, fetching pages directly and sending them to no other service.
   - Document output with `--output pdf|docx|pptx|xlsx` is written by Thrift's own exporters.
   - Separate from Thrift's existing chat **memory** (saved conversations), which keeps its name. The playbook holds notes and know-how; memory holds chat history.
-- [ ] **14. Long-context mode (planned).** A "read everything" route that sends a large set of files in one call, plus an optional fan-out mode (a cheap lead model splits the question, workers read parts in parallel and a final model merges the answers).
+- [x] **14. Long-context mode.** *(Built 12 December 2026, 0.18.0: `thrift-router read`.)* A "read everything" route that sends a large set of files in one call, plus an optional fan-out mode (a cheap lead model splits the question, workers read parts in parallel and a final model merges the answers).
   - Thrift chooses it only when it wins: before running, it estimates the cost and time of long-context (with prompt caching where supported) and of retrieval, picks the cheaper one unless you force `--mode long|retrieve`, and shows both estimates in the decision label.
   - Context limits are detected automatically. No model names or limits are hard-coded.
   - Claude only: no third-party model providers.
