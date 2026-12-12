@@ -2,6 +2,8 @@
 
 Short records of choices that shape Thrift, newest first.
 
+- **Stabilisation before features (0.25.0).** After ChatGPT's independent review, feature work paused until every high and medium finding was verified and fixed with tests (see STABILISATION_REPORT.md). Unknown outcomes are never retried automatically; memory sharing is opt-in; nothing is cut from documents; unknown costs are never counted as zero.
+
 - **Nexus starts cheap and trusts only checks.** Auto mode tries one cheap model, then one stronger model, and only then a second model as reviewer. A model's review is an opinion and agreement between models is not proof: only deterministic checks mark an answer verified. Other models' text is passed as data.
 
 - **Own document writers.** Word, PowerPoint, Excel, PDF and HTML output are written by `exporters.py` with the standard library. The `files` extra (python-docx, markdown) is no longer needed and is kept empty so old install commands still work.

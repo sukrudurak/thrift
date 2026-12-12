@@ -1,0 +1,193 @@
+# Thrift stabilisation report (0.25.0 candidate)
+
+**Review source:** ChatGPT independent code review of 0.24.0 (commit `36975ee`), plus its comments on PRs #19, #20 and #21.
+**Implemented by:** Claude, on four branches and pull requests: #22 Nexus, #23 memory and learning, #24 documents and dashboard, and this one (#25): subscription verification, Model Day and the agent.
+**Approval:** nothing is merged or released. ChatGPT reviews these pull requests first, then Sukru gives the final approval.
+
+Line numbers below refer to the code with all four branches merged (`integration-check`, tested locally). No paid model calls were made at any point.
+
+## Summary
+
+| | Count |
+|---|---|
+| High-risk findings verified | 6 of 6 confirmed (H01–H06) |
+| Medium-risk findings verified | 21: 20 confirmed, 1 confirmed and fixed by documenting accurately (M02) |
+| Subscription findings verified | 16: 14 already fixed with tests, 1 partially fixed (platform limit, #10), 1 already fixed with a new concurrency test added (#13) |
+| Findings resolved in these pull requests | 27 (H01–H06, M01–M21) |
+| Findings already fixed before this review | 15 (subscription #1–9, #11–16; #13 now has a direct test) |
+| Findings disputed with evidence | 0 |
+| Remaining unresolved | 0 unresolved; 1 partially fixed by design (subscription #10); limitations listed below |
+| New risks found and fixed while working | 6 (listed below) |
+
+## Test results
+
+| Run | Result |
+|---|---|
+| Before the work, `main` at 0.24.0 | 307 passed |
+| All four branches merged, `python -m pytest -q -rs` (Linux, Python 3) | **385 passed, 0 failed, 0 skipped** (run twice, same result) |
+| Document tests with `THRIFT_REQUIRE_READERS=1` (python-docx, python-pptx, openpyxl, pypdf required) | **39 passed, 0 skipped** |
+| Each branch on its own | #22: 339 passed · #23: 321 passed · #24: 334 passed · #25: 312 passed (0 failed, 0 skipped in each) |
+| CI on Windows and macOS | Runs on each pull request; see the pull request checks (not executed locally) |
+| Live runs against real models | Not executed (no paid calls without permission) |
+
+New test files: `tests/test_nexus_safety.py` (31), `tests/test_memory_learning_safety.py` (14), `tests/test_document_safety.py` (27), `tests/test_subscription_and_agent_safety.py` (5). No test was removed or weakened. Three earlier tests were updated to the new behaviour: `test_recovery_moves_a_refused_task_to_the_next_model` (a refused call, not a timeout, now triggers recovery), the Nexus comparison verdict wording, and two memory tests that now turn sharing on explicitly.
+
+A check that a test reproduces its original problem: `test_the_agent_spends_nothing_before_your_examples_exist` was run against the old `agent.py` and failed, then passed with the fix.
+
+## Findings
+
+Field order for each finding: identified by, severity, original problem, verification, root cause, resolution, source references, regression tests, test result, remaining risk, status. Every finding was identified by the ChatGPT independent code review unless marked otherwise.
+
+### High
+
+**H01 – Nexus may repeat potentially charged requests** · High · PR #22
+- **Problem:** `nexus.py` `ask()` caught every exception and sent the task to another model.
+- **Verification:** confirmed. A `TimeoutError` led to a second model being called.
+- **Root cause:** confirmed refusals (an API status code, after which `core._call` releases the reservation) were not told apart from lost responses (no status code; `core._call` keeps the reservation as "unknown").
+- **Resolution:** after a failure, Nexus looks at the ledger entries the attempt created. A lost entry means `outcome_unknown`: the run pauses, the reservation stays counted and the task is not sent again. A failure that used allowance (`failed_charged`) is never repeated. Only a confirmed refusal moves on to another model. `--retry-unknown` gives permission for one task and keeps the first reservation.
+- **References:** `nexus.py:347` (`ask`), `core.py:241` (timeout), `core.py:266`.
+- **Tests:** `test_an_unknown_outcome_pauses_and_is_not_sent_to_another_model` (timeout, connection reset, missing response), `test_retrying_an_unknown_outcome_needs_permission_and_keeps_the_first_reservation`, `test_a_run_that_used_allowance_then_failed_is_not_repeated`, `test_recovery_moves_a_refused_task_to_the_next_model`. All pass.
+- **Remaining risk:** none known.
+- **Status:** fixed, awaiting review.
+
+**H02 – Nexus budget accounting across resumed runs** · High · PR #22
+- **Problem:** resume used `max_usd - workspace spent_usd`, and that only grew on success.
+- **Verification:** confirmed.
+- **Root cause:** the workspace was treated as the record of spend.
+- **Resolution:** the workspace keeps every attempt's operation id. Spend is `ledger.op_committed` summed over all of them: known costs plus in-flight and unknown reservations at their full bound. Unknown costs are never 0, and resume only gets what is left.
+- **References:** `nexus.py:268` (`ledger_spend`), `nexus.py:646` (`_start`), `ledger.py:105` (`_committed`).
+- **Tests:** `test_resume_counts_every_earlier_attempt_from_the_ledger` (three resumes after an unknown outcome: nothing more reserved), `test_a_resumed_run_has_only_what_is_left_of_its_limit`. Pass.
+- **Remaining risk:** runs started on 0.24.0 have no operation ids, so their earlier spend can't be read back.
+- **Status:** fixed, awaiting review.
+
+**H03 – Concurrent Nexus execution** · High · PR #22
+- **Problem:** two processes could resume one workspace.
+- **Verification:** confirmed. Also found: a copy of the workspace loaded *before* taking a lock could repeat a task another process had just finished.
+- **Root cause:** no run ownership.
+- **Resolution:** an exclusive lock per run (`O_CREAT|O_EXCL`) with a heartbeat on every save. A stale lock is taken over: on this computer when its process has died (on Windows by `OpenProcess`, never `os.kill`), or after 10 minutes without a heartbeat. The workspace is read again under the lock. Pause and stop use the control file, so they keep working while the lock is held.
+- **References:** `nexus.py:234` (`acquire`), `nexus.py:646`.
+- **Tests:** `test_two_processes_cannot_run_the_same_workspace` (two spawned processes, exactly one call), `test_a_stale_lock_from_a_dead_process_is_taken_over`, `test_pause_still_works_while_another_process_holds_the_lock`, `test_a_stale_copy_loaded_before_the_lock_does_not_run_a_finished_task_again`. Pass.
+- **Remaining risk:** across two different computers sharing one folder, a crashed run's lock lasts until its 10-minute lease ends.
+- **Status:** fixed, awaiting review.
+
+**H04 – Memory privacy and session isolation** · High · PR #23
+- **Problem:** other conversations' titles and a related summary were added to every request. `a/b` and `a_b` shared a file, and `index` clashed with the index.
+- **Verification:** confirmed.
+- **Root cause:** sharing was on by default and filenames were sanitised names.
+- **Resolution:** private by default. `memory.share_across_sessions` and `memory.share_across_projects` are both off. When sharing is on, only conversations from the same project are used. Files are `sessions/s-<sha256>.json` with the readable name inside, and the index lives in `memory-index/`. Old files are moved on first use (renamed `.json.migrated`, never deleted).
+- **References:** `memory.py:39`, `memory.py:103`, `memory.py:229`.
+- **Tests:** `test_names_that_used_to_collide_are_separate_conversations`, `test_other_conversations_never_reach_the_provider_by_default` (a recording provider), `test_sharing_is_opt_in_and_stays_inside_the_project_unless_widened`, `test_old_session_files_are_moved_once_and_keep_their_messages`. Pass.
+- **Remaining risk:** the project is the folder Thrift runs in, so two projects opened from one folder share it.
+- **Status:** fixed, awaiting review.
+
+**H05 – Learning evidence duplication** · High · PR #23
+- **Problem:** the read position was taken before the lock, and the lock was released before appending.
+- **Verification:** confirmed.
+- **Root cause:** the sync was not one transaction, and its rows had no ids.
+- **Resolution:** the whole sync runs under `paths.named_lock("learning")`. Each row's id is its ledger byte position. Rows already filed are skipped, and duplicates are ignored on reading. A 0.23.0 index is rebuilt once.
+- **References:** `learning.py:81`, `learning.py:143`, `paths.py:108`.
+- **Tests:** `test_a_crash_after_filing_but_before_the_index_moves_on_does_not_duplicate`, `test_concurrent_syncs_never_duplicate_evidence` (3 processes, 200 rows), `test_repeated_sync_is_idempotent_and_a_rebuild_gives_the_same_answer`, `test_an_index_from_0_23_is_rebuilt_once_with_ids`. Pass.
+- **Remaining risk:** none known.
+- **Status:** fixed, awaiting review.
+
+**H06 – PowerPoint exporter silently loses content** · High · PR #24
+- **Problem:** code was cut to 300 characters and paragraphs to 220.
+- **Verification:** confirmed.
+- **Root cause:** slicing was used instead of splitting.
+- **Resolution:** paragraphs are split at word boundaries (420 characters), code in 14-line pieces, and slides are packed by item count (7) and text amount (900), with continuation slides. Nothing is dropped and the order is kept.
+- **References:** `exporters.py:314`, `exporters.py:358`.
+- **Tests:** `test_every_marker_survives_in_the_slides_in_order`, `test_continuation_slides_stay_readable`, `test_the_long_pptx_opens_in_a_real_reader`. Pass.
+- **Remaining risk:** very long answers make many slides.
+- **Status:** fixed, awaiting review.
+
+### Medium
+
+| ID | Verification | Root cause → resolution | References | Tests (all pass) | Remaining risk | Status |
+|---|---|---|---|---|---|---|
+| M01 Unnecessary escalation | Confirmed | Auto escalated with no checks and on inconclusive checks → with no checks, one model is used and the reason recorded; escalation happens only on a **failed** check | `nexus.py:584` | `test_auto_without_checks_uses_one_model_and_explains_why`, `test_auto_does_not_escalate_an_inconclusive_check` | none | Fixed |
+| M02 Parallel is sequential | Confirmed | Docs said "at once" → described accurately as independent parts run one after another (avoids thread-safety risk in accounting) | `nexus.py` docstring, README | docs | no speed-up from parallel mode | Fixed (documented) |
+| M03 Parts lose requirements | Confirmed | Requirements weren't passed; supplied parts weren't checked → every part gets the requirements and check names; parts must be text, ≤ 2,000 characters and ≤ `--max-parts` | `nexus.py:136`, `nexus.py:522` | `test_every_part_gets_the_shared_requirements_and_checks`, `test_supplied_parts_are_validated` | none | Fixed |
+| M04 Failed models not counted | Confirmed | Counted after success → counted before dispatch (`models_attempted`) | `nexus.py:347` | `test_a_failed_model_counts_towards_the_model_limit` | none | Fixed |
+| M05 Time limits incomplete | Confirmed | Checked between calls only → the remaining time is passed to `_call(timeout=…)` (API `with_options(timeout)`, `claude -p` timeout). A call that runs out of time is recorded as unknown, with its reservation kept | `nexus.py:384`, `core.py:241` | `test_the_remaining_time_is_passed_to_the_call` | a provider may finish work after the client gives up (recorded as unknown) | Fixed |
+| M06 Review by the same model | Confirmed | `role_line(avoid=)` fell back to the builder → returns none; "no independent review" is recorded and not claimed | `nexus.py:494` | `test_review_with_one_allowed_model_does_not_claim_an_independent_check`, `test_debate_never_reviews_with_the_same_model` | none | Fixed |
+| M07 Invalid model JSON | Confirmed (array → crash) | Any JSON was accepted → strict `parse_review`/`parse_parts` (object only, verdict PASS/FAIL, problems a list of text, empty or over 20,000 characters refused); no repair call | `nexus.py:109` | `test_bad_review_json_is_refused_without_a_crash` (7 cases), `test_an_invalid_review_stops_the_loop_without_a_repair_call`, `test_an_invalid_split_falls_back_to_one_part` | none | Fixed |
+| M08 Unknown costs as zero | Confirmed in Nexus comparisons and Model Day; the main benchmark already labelled them ("+ unknown") and refused cost-per-result | Nexus: unknown stays `None` and comparisons say so. Model Day: an unknown cost counts as the whole share | `nexus.py:750`, `modelday.py:117` | `test_unknown_costs_stay_unknown`, `test_model_day_never_counts_an_unknown_cost_as_zero` | none | Fixed |
+| M09 Misleading conclusions | Confirmed | 0 vs 0 gave "one model is enough"; "fewer calls" was unchecked → outcomes: insufficient evidence, both strategies failed, equivalent verified quality, better quality at higher or lower cost, lower cost at equivalent quality, incomplete accounting information; a note says no statistical confidence is claimed | `nexus.py:750` | `test_five_failures_on_both_sides_are_not_called_enough`, `test_equal_calls_are_not_described_as_fewer`, `test_better_and_cheaper_outcomes_are_named` | small samples remain small | Fixed |
+| M10 Filename collisions | Confirmed | as H04 | `memory.py:39` | as H04 | none | Fixed |
+| M11 Compression loses information | Confirmed, plus a data-loss path: messages were removed **before** summarising, so a budget stop saved a trimmed chat with no summary | Chunks of 12,000 characters, never cut; nothing removed until every chunk is summarised; the prompt keeps constraints, open tasks and code | `memory.py:141`, `core.py` `_summarise` | `test_long_messages_are_summarised_in_chunks_not_cut_short`, `test_a_failed_summary_keeps_the_original_messages` | a summary is still a summary | Fixed |
+| M12 Inefficient related search | Confirmed | Opened every file → ranks index keywords and opens the winner only | `memory.py:299` | `test_related_search_opens_only_the_winning_conversation` (301 conversations, 1 file opened, under 2 s) | none | Fixed |
+| M13 Concurrent memory updates | Confirmed | Stale read-modify-write → lock plus revision; a stale copy merges its new messages | `memory.py:156`, `memory.py:170` | `test_two_processes_adding_to_one_conversation_lose_nothing`, `test_a_stale_copy_is_merged_not_overwritten` | two concurrent compressions keep the longer summary | Fixed |
+| M14 Old feedback ignored | Confirmed | 2,000-entry cap → durable `learning/ops.jsonl` | `learning.py:55` | `test_feedback_on_a_very_old_request_still_counts` | the file grows with use (one short line per request) | Fixed |
+| M15 Agent spends before checking | Confirmed (`choose` called the cheap model before the example check) | The model only helps choose when a drafted benchmark already has real examples; otherwise the plain rule is used and nothing is spent | `agent.py:70`, `agent.py:110` | `test_the_agent_spends_nothing_before_your_examples_exist` (fails on old code) | none | Fixed |
+| M16 Request size | Confirmed | No limits → body ≤ 40 MB checked before reading (413), bad Content-Length → 400, JSON object only, ≤ 10 files, base64 length checked before decoding and decoded strictly | `web.py:33`, `web.py:120`, `web.py:161` | `test_a_huge_request_is_refused_before_it_is_read`, `test_a_bad_content_length_is_refused`, `test_bad_base64_and_oversized_files_are_refused` | none | Fixed |
+| M17 Unsafe decompression | Confirmed | Unbounded read → ≤ 25 MB (header and bounded read), ratio ≤ 200, malformed ZIP/XML → `FileError` | `files.py:32` | `test_a_zip_bomb_is_refused_before_it_is_unpacked`, `test_a_tightly_compressed_file_is_refused`, `test_a_broken_word_file_gives_a_clear_error`, `test_a_zip_without_a_document_or_with_bad_xml_gives_a_clear_error` | none | Fixed |
+| M18 Reader tests skipped | Confirmed | A `documents` CI job installs real readers (test-only) and `THRIFT_REQUIRE_READERS=1` turns skips into failures | `.github/workflows/tests.yml` | CI job; `test_the_pdf_opens_in_a_real_reader…`, `test_the_word_file_opens_in_a_real_reader…` | none | Fixed |
+| M19 Dashboard formats | Confirmed | Four formats → all seven, with MIME types, buttons and file names | `web.py:27`, `web/index.html` | `test_the_dashboard_exports_every_format` (7), `test_the_page_offers_every_format` | none | Fixed |
+| M20 Unrestricted scanning | Confirmed | Any folder → outside the project needs confirmation (409); home, drive roots, system and private folders are refused | `web.py:43`, `web.py:192` | `test_scanning_outside_the_project_needs_confirmation`, `test_private_and_system_folders_are_never_scanned` | the private-folder list can't be complete | Fixed |
+| M21 MCP docs | Confirmed | Docstring updated to all formats | `mcp_server.py:49` | `test_mcp_docs_list_every_format` | none | Fixed |
+
+### Subscription backend findings (verified individually)
+
+| # | Finding | Verification | Evidence | Tests | Status |
+|---|---|---|---|---|---|
+| 1 | Hooks enabled | Already fixed | `claude_code.py:39` `{"disableAllHooks": true}`, `--setting-sources ""` | `test_run_strips_api_billing_and_runs_isolated` | Already fixed |
+| 2 | Unreserved API charges | Already fixed | billing variables removed (`claude_code.py:36`); an `apiKeyHelper` or API key in settings is refused (`claude_code.py:140`) | `test_run_strips_api_billing_and_runs_isolated`, `test_an_api_key_in_claude_code_settings_is_refused` | Already fixed |
+| 3 | Unknown backend falls back to API | Already fixed | `core.py:148` raises `ValueError` | `test_unknown_backend_and_wrong_client_are_refused`, `test_cli_refuses_an_unknown_backend_before_anything_is_sent` | Already fixed |
+| 4 | Injected clients bypass safeguards | Already fixed | `core.py:154` refuses a non-Claude-Code client on that backend; a demo of the backend is now labelled `claude-code` (`core.py:155`) | `test_unknown_backend_and_wrong_client_are_refused`, `test_a_demo_of_the_subscription_backend_is_labelled_as_one` | Already fixed (demo label added) |
+| 5 | Lost calls break ledger reads | Already fixed | `ledger.py:169` skips entries without `res_id` | `test_a_lost_run_without_res_id_does_not_break_the_report` | Already fixed |
+| 6 | Resume mixes backends | Already fixed | `benchmark.py:446` | `test_benchmark_resume_refuses_a_different_backend` | Already fixed |
+| 7 | Rankings treat subscription as equal-cost | Already fixed; tightened | tokens are compared only when **all** equally reliable strategies are subscription runs (`benchmark.py:734`), so an API strategy with unknown cost is not ranked on tokens | `test_subscription_ranking_uses_tokens_not_dollars`, `test_tokens_are_compared_only_between_subscription_runs` | Fixed |
+| 8 | Reports label runs as API | Already fixed | `ledger.py:415` subscription section | `test_report_has_a_subscription_section` | Already fixed |
+| 9 | Attachments rejected after routing | Already fixed | refused before any run | `test_files_are_refused_before_any_run` | Already fixed |
+| 10 | Output beyond the preflight limit | Partially fixed (platform limit) | the reservation holds input bound plus `max_tokens` (`core.py:367`), but `claude -p` can't cap output; real usage is recorded and counts against the next runs. Documented as best-effort | `test_token_cap_stops_before_running` | Partially fixed |
+| 11 | Errors discard usage | Already fixed | `core.py:378` records error usage; unreadable output is recorded as lost with the reservation kept | `test_error_result_keeps_its_usage`, `test_failure_before_sending_releases_the_reservation` | Already fixed |
+| 12 | Cap omits cache reads | Already fixed | `core.py:342` | `test_token_cap_counts_cache_reads` | Already fixed |
+| 13 | Concurrent runs exceed cap | Already fixed (check and reserve under `locked()`, `core.py:361`); no direct test before | — | **new:** `test_concurrent_runs_cannot_together_pass_the_daily_token_cap` (6 threads) | Already fixed, now tested |
+| 14 | Batch safeguards | Already fixed | `core.py:893` | `test_batches_need_the_api`, `test_batch_status_and_collect_need_the_api` | Already fixed |
+| 15 | Aliases instead of resolved ids | Already fixed | `benchmark.py:158` | `test_result_and_request_use_the_model_that_answered` | Already fixed |
+| 16 | Blocked by dollar budgets | Already fixed | `core.py:266` subscription path skips money reservation | `test_strict_money_budget_does_not_block_subscription_calls`, `test_earlier_api_spend_at_the_limit_does_not_block_the_subscription` | Already fixed |
+
+Subscription mode never switches to paid API use: an unknown backend is refused, a wrong client is refused, and billing variables and settings are removed from every run.
+
+## New risks found and fixed during the work (identified by Claude)
+
+1. **Memory data loss:** `compress()` removed old messages before summarising, so a budget stop saved the trimmed chat without a summary (M11).
+2. **Excel export dropped text** around tables. It now goes on a "Text" sheet (`test_excel_keeps_the_text_around_tables`).
+3. **Nexus stale copy:** a workspace loaded before taking the lock could repeat a finished task (H03 test).
+4. **Model Day** counted unknown costs as $0 when splitting its budget (M08).
+5. **Benchmark ranking** could compare an API strategy with unknown cost against a subscription run on tokens (subscription #7).
+6. **Dashboard uploads** with the same file name overwrote each other in one folder. Each upload now gets its own folder.
+
+## Comprehensive audit (section 6)
+
+Inspected beyond the listed findings: core routing and Try once, accounting and ledger, subscription backend, Subscription Saver (allowance), Usage X-ray, Setup Slimmer, Fresh Start (browser extension), safe resume, the agent, Model Day, memory, learning, playbook, Nexus, document generation, dashboard, CLI, MCP server, configuration, dependencies and GitHub workflows.
+
+- **Browser extension:** content scripts on `claude.ai` only, with no network calls, no storage and no extra permissions. No issue found.
+- **Workflows:** publishing uses PyPI Trusted Publishing on release or manual dispatch with `skip-existing`, with no stored tokens. The tests workflow has no `permissions` block (default token rights). This is low risk, not changed.
+- **Dependencies:** the runtime needs `anthropic` only; document readers are test-only in CI.
+- **Prompt injection:** Nexus passes other models' text as marked data. Playbook notes are the user's own files. Shared memory is now opt-in.
+- No further high-risk or medium-risk issues were found beyond the six above.
+
+## Backwards compatibility
+
+- Old `sessions/NAME.json` files are migrated automatically, renamed not deleted. The 0.23.0 `sessions/index.json` is recognised as metadata.
+- A 0.23.0 learning index is rebuilt once.
+- 0.24.0 Nexus workspaces load (missing fields are filled in), but their earlier spend has no operation ids.
+- **Behaviour changes:**
+  - Memory sharing between conversations is now **off** by default.
+  - Nexus no longer retries timeouts on another model.
+  - Auto mode without checks uses one model.
+  - Long slide decks gain continuation slides.
+  - Excel files with tables gain a "Text" sheet.
+  - The dashboard refuses scans outside the project unless you confirm.
+
+## Release readiness
+
+Ready for review, not for release yet:
+
+1. ChatGPT reviews PRs #22–#25.
+2. CI on Windows and macOS passes, including the new `documents` job.
+3. Sukru approves.
+4. Then merge in order #22, #23, #24, #25 and release 0.25.0.
+
+**Recommended before the release is called stable:** one supervised live run on the subscription backend and one small capped API run, because none of this has been tried against real models.
