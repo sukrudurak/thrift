@@ -300,3 +300,66 @@ Worked as intended: the coach drafted a benchmark, waited for real examples, the
 | M02 | A Codex run that failed without usage was treated as free and moved on | Yes | Recorded as unknown and the run pauses (`--retry-unknown` to send again). Only a Codex that could not start at all counts as nothing sent |
 
 Tests: 8 new (dashboard resume under another process's lock, isolated per-run state, client clone, OpenAI without usage, Codex without usage, Codex that can't start, a Codex failure pausing a run, consensus with two models).
+
+## 0.27.2 stabilisation (review of 0.27.0 by ChatGPT, 12 December 2026)
+
+Sources: ChatGPT's review comments on [PR #29](https://github.com/sukrudurak/thrift/pull/29#issuecomment-7654129170) and [PR #35](https://github.com/sukrudurak/thrift/pull/35#issuecomment-7655533090), and Sukru's brief. 0.27.1 (already published) fixed part of these; this release completes them. **Not merged or published: awaiting independent review and Sukru's approval.**
+
+### H01 (high): dashboard financial accounting concurrency. **Fixed and tested.**
+- **Reported:** a demo benchmark switches the process-wide ledger while a Nexus run, started outside the shared lock, writes live entries; the two can mix. Simultaneous starts could both be admitted.
+- **Root cause:** the ledger file was chosen by one global (`ledger.LEDGER_NAME`) that the dashboard swapped during demo benchmarks, and `Thrift(demo=True)` also set it. Nexus workers didn't take the page's paid-action lock, and the "already running?" check and the start were two steps.
+- **Changes:** the ledger choice is now per thread (`ledger.using(name)`); the process default is never changed by the dashboard, and a demo `Thrift` built inside `using()` leaves it alone. Every paid page action (ask, audit, benchmark, Nexus) holds the same lock and pins its own ledger. Nexus takes the lock without waiting at admission and hands it to its worker, which releases it in `finally` however the run ends; a rejected start releases it at once. Other requests wait at most 2 seconds and then get a clear 409, so nothing hangs. Pause and stop never take the lock, so they can't deadlock. 0.27.1's per-run state copy (`Thrift.isolated()`) stays.
+- **Files:** `ledger.py`, `core.py`, `cli.py`, `web.py`.
+- **Tests (`tests/test_dashboard_concurrency.py`, 7):** per-thread ledger choice; a demo benchmark while a live Nexus call is in flight (refused, no switch, nothing misplaced); a demo benchmark after a live run (demo ledger only); four simultaneous starts (exactly one admitted); the lock released after a provider crash; the lock released after a rejected start; pause and stop during a run. Four of these fail on the 0.27.1 code and pass now.
+- **Limitations:** two *separate* dashboard processes are still separate pages; each process keeps its own lock, and the ledger file lock keeps their writes whole. The lock covers paid actions from one page.
+- **Commit:** 3940621.
+
+### H02 (high): dashboard workspace corruption. **Fixed and tested.**
+- **Reported:** resume saved a stale workspace before taking the run's OS lock.
+- **Root cause:** `web.py` called `run.save()` for resumes before `start()` acquired ownership.
+- **Changes (code in 0.27.1, commit 4021199):** resume no longer writes before ownership; `start()` acquires the lock, reloads the newest workspace and only then continues; retry consent is passed in memory and applied after the reload. The command line follows the same path. 0.27.2 adds the missing regression tests.
+- **Files:** `web.py`, `nexus.py`, `tests/test_nexus_ownership.py`.
+- **Tests (6):** a stale copy can't undo work another owner finished (no calls, tasks, operation ids and spend preserved); resume continues from the newest workspace without repeating the paid build; resume against a run owned elsewhere changes nothing; retry consent travels in memory and is needed to resend (with and without); a 0.26 workspace still resumes. The dashboard-level test from 0.27.1 (resume while another process holds the lock) still passes.
+- **Commit:** f03a393 (tests), 4021199 (fix).
+
+### H03 (high): OpenAI missing usage accounting. **Fixed and tested.**
+- **Reported:** an answer with no usage settled at $0; malformed usage could throw before recording.
+- **Root cause:** missing counts defaulted to 0; `int()` on malformed values; every HTTP error was treated as "not charged".
+- **Changes:** the response must be valid JSON and an object; usage counts must be whole numbers of zero or more (no bools, text, fractions or negatives) and cached tokens can't exceed input. Anything else is recorded as unknown cost, the reservation stays counted, and a run pauses (never retried without `--retry-unknown`). A usable answer whose usage is missing is kept, with its cost unknown. HTTP 400, 401, 403, 404, 409, 413, 415, 422 and 429 release the reservation; 408, 5xx and other codes after sending are unknown. Configured prices must be finite and not negative (checked when enabling and before every call). A real cost above the reservation is recorded in full.
+- **Files:** `guests.py`, `nexus.py` (an unexpected error from an outside model is never taken as a refusal).
+- **Tests (`tests/test_nexus_guests.py`):** content without usage, empty usage, a missing count, text, fractional, bool and negative counts, impossible cached counts, non-object usage, invalid JSON (two kinds), non-object JSON (three kinds), seven HTTP codes, connection loss, valid usage, cost above the estimate, six kinds of invalid prices, three invalid prices when enabling, and an unknown outcome pausing a Nexus run with one call recorded.
+- **Limitations:** tested with simulated OpenAI responses only; no live OpenAI call has been made.
+- **Commit:** c4b07c3.
+
+### M01 (medium): ChatGPT excluded from consensus. **Fixed and tested.**
+- **Reported:** with `max_models=2`, consensus checked the Claude count before adding ChatGPT and fell back to one model.
+- **Changes:** the full participant list (Claude plus requested outside models) is built before the check (0.27.1); 0.27.2 refuses a run whose limit can't fit them (`--max-models 2 or more`, with the reason, before anything is sent), so an outside model you asked for is never dropped silently.
+- **Files:** `nexus.py`.
+- **Tests:** limit 1 (refused clearly), limit 2 (one Claude plus ChatGPT), limit 3 (two Claude plus ChatGPT), never more models than the limit, ChatGPT off (refused, nothing sent), ChatGPT failing during consensus (paused, not paid again).
+- **Commit:** c4b07c3.
+
+### M02 (medium): Codex uncertain failure accounting. **Fixed but awaiting verification.**
+- **Reported:** a failed Codex run without usage was treated as using nothing.
+- **Changes:** only positive evidence counts as "nothing sent": Codex could not be started, or it exited normally with an error before starting a turn (for example not signed in). Anything after a turn started, a run killed by a signal, a timeout, or a success without a usage event is recorded as unknown use of your ChatGPT limits; partial usage is kept; the run pauses and needs `--retry-unknown`. The report counts these as "with unknown usage".
+- **Files:** `guests.py`, `ledger.py`.
+- **Tests:** Codex unavailable, sign-in failure before dispatch, partial event stream then non-zero exit, killed during generation, timeout after dispatch, missing final usage event, success with usage, malformed counts in the stream, resume after an uncertain outcome (consent needed). The old test that assumed "no usage means no charge" was corrected.
+- **Why awaiting verification:** the event names (`thread.started`, `turn.started`, `turn.completed`, `turn.failed`) follow Codex's documented `--json` output but have not been seen live. A live run with your ChatGPT sign-in will confirm them.
+- **Commit:** c4b07c3.
+
+### Cross-provider consistency review
+- **Claude API:** an answer with missing or malformed usage was priced from zeros. Now it's unknown (`outcome: no_usage`), and the reservation stays counted. Error responses with a status code still release, as before: Anthropic doesn't bill error responses. OpenAI 5xx is treated more cautiously because its billing on server errors isn't documented.
+- **Claude Code (subscription):** a run without usage recorded 0 tokens and freed its token hold. Now it's flagged `usage_unknown`, and the hold keeps counting against the daily token cap. An error without usage is recorded as a lost run rather than an error that used 0 tokens.
+- **Benchmarks, agent, Nexus and reports** all read the same ledger entries, so they inherit these rules. Workspace recovery uses each operation's reservations and settlements (unchanged since 0.25.2).
+- **Commit:** ba19743.
+
+### Testing (actual results)
+- **Executed:**
+  - Full suite: 517 passed (Python 3.13, Linux).
+  - Each new concurrency test was checked to fail on the old code.
+  - Package built (sdist and wheel 0.27.2).
+  - Clean install into a new virtual environment.
+  - CLI smoke from the clean install: version, demo question, Nexus review, guests list and enable (refusals for `--via api` without a model, and for `--max-models 1` with ChatGPT), consensus with ChatGPT at `--max-models 2`, and the report's outside-model section.
+  - Dashboard smoke from the clean install with `--web --demo`: list runs, start a run, run detail, benchmark, resume of a finished run, spending.
+- **CI:** Windows, macOS and Ubuntu on Python 3.10 and 3.13, plus the documents job. Results are on the pull request.
+- **Not performed:** live OpenAI or Codex calls (no permission and no sign-in); live dashboard use on Windows.
+- **Known, unrelated to these findings:** in `--demo`, a Nexus review says "review invalid" because the demo client's review reply isn't JSON. It happens on main too. It's a demo-only wording issue and was left alone, since this release adds no features.
