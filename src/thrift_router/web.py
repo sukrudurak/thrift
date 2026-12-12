@@ -82,6 +82,12 @@ def make_handler(thrift, port, project_dir=None):
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     page = resources.files("thrift_router").joinpath("web/index.html").read_bytes()
 
+    from .providers import available, comparison, single_example
+
+    def chat_session(name):
+        prefix = thrift.backend + "-" if thrift.backend in ("openai", "codex") else ""
+        return Session(prefix + name, project=project_dir)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -108,7 +114,7 @@ def make_handler(thrift, port, project_dir=None):
             if url.path == "/":
                 return self._send(200, page, "text/html; charset=utf-8")
             if url.path == "/api/info":
-                return self._send(200, {**thrift.info(), "sessions": list_sessions(project_dir), "project": project_dir,
+                return self._send(200, {**thrift.info(), "backend": thrift.backend, "providers": available(), "sessions": list_sessions(project_dir), "project": project_dir,
                                         "examples": ["invoices", "invoices-hard"]})
             if url.path == "/api/spending":
                 from . import ledger
@@ -139,7 +145,7 @@ def make_handler(thrift, port, project_dir=None):
                 days = int(query.get("days", ["7"])[0])
                 return self._send(200, thrift.report_data(days))
             if url.path == "/api/history":
-                s = Session(query.get("session", ["web"])[0], project=project_dir)
+                s = chat_session(query.get("session", ["web"])[0])
                 return self._send(200, {"messages": s.messages, "summary": s.summary})
             return self._send(404, {"error": "not found"})
 
@@ -167,7 +173,7 @@ def make_handler(thrift, port, project_dir=None):
             if path == "/api/ask":
                 return self._ask(body)
             if path == "/api/clear":
-                Session(body.get("session", "web"), project=project_dir).clear()
+                chat_session(body.get("session", "web")).clear()
                 return self._send(200, {"ok": True})
             if path == "/api/export":
                 return self._export(body)
@@ -208,7 +214,7 @@ def make_handler(thrift, port, project_dir=None):
                 try:
                     result = thrift.ask(body.get("prompt", ""), mode=body.get("mode") or None,
                                         files=paths_in,
-                                        session=Session(body["session"], project=project_dir) if body.get("session") else None,
+                                        session=chat_session(body["session"]) if body.get("session") else None,
                                         allow_over_budget=bool(body.get("allow_over_budget")))
                 except CannotEnforceBudget as err:
                     return self._send(402, {"error": str(err), "budget": False})
@@ -274,9 +280,14 @@ def make_handler(thrift, port, project_dir=None):
             with lock, tempfile.TemporaryDirectory() as out:
                 ledger_name = ledger.LEDGER_NAME  # a demo run must not switch a live dashboard to the demo ledger
                 try:
+                    selection = body.get("providers")
+                    if selection and not demo:
+                        runner, spec = comparison(thrift, spec, selection)
+                    elif not demo and body.get("example") and thrift.backend in ("openai", "codex"):
+                        spec = single_example(thrift, spec)
                     report, _ = run_benchmark(spec, demo=demo, thrift=runner, max_usd=float(body.get("max_usd", 2)),
                                               out=out, on_event=lambda m: None)
-                except (BudgetExceeded, CannotEnforceBudget, ValueError) as err:
+                except (BudgetExceeded, CannotEnforceBudget, ValueError, OSError, FileError) as err:
                     return self._send(402, {"error": str(err)})
                 finally:
                     ledger.LEDGER_NAME = ledger_name

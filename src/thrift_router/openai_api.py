@@ -1,0 +1,159 @@
+"""Opt-in OpenAI Chat Completions transport for text routes."""
+import json
+import math
+import os
+import re
+import uuid
+import urllib.error
+import urllib.request
+from types import SimpleNamespace
+
+
+def configure(config, subscription=False):
+    ids = config.get("codex_models", ["codex-default"]) if subscription else config.get("openai_models")
+    limit = config.get("openai_max_tokens", 4000)
+    if type(limit) is not int or limit <= 0:
+        raise ValueError("Use a positive integer for openai_max_tokens.")
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 3:
+        raise ValueError("Set openai_models to one to three model IDs in escalation order.")
+    prices = config["prices_usd_per_million_tokens"]
+    models = {}
+    for mid in ids:
+        if not isinstance(mid, str) or mid in models or not (
+                re.fullmatch(r"gpt-[a-zA-Z0-9._-]+", mid) or (subscription and mid == "codex-default")):
+            raise ValueError("Use distinct gpt- model IDs in openai_models.")
+        models[mid] = dict(id=mid, display_name=mid, effort_supported=False,
+                           effort_levels=[], max_input_tokens=None)
+        if subscription:
+            continue
+        rate = prices.get("models", {}).get(mid, {})
+        if not isinstance(rate, dict):
+            raise ValueError("Each tariff must be an object.")
+        for key in ("input", "output", "cache_read_multiplier"):
+            value = rate.get(key)
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (
+                    value > 1 if key == "cache_read_multiplier" else value == 0):
+                raise ValueError(f"Configure a valid {key} tariff for {mid}.")
+        if rate.get("long_context"):
+            raise ValueError("Only flat OpenAI text tariffs are supported.")
+    config["ladder"] = [dict(step=i, line=mid, effort=None, max_tokens=limit)
+                        for i, mid in enumerate(ids, 1)]
+    for role in ("receptionist", "summariser"):
+        config[role] = dict(config[role], line=ids[0], effort=None)
+    return models
+
+
+def _text(content):
+    if isinstance(content, str):
+        return content
+    if any(b["type"] != "text" for b in content):
+        raise ValueError("OpenAI routes support text only.")
+    return "\n".join(b["text"] for b in content)
+
+
+class Client:
+    def __init__(self, key):
+        self.key = key or os.environ.get("OPENAI_API_KEY")
+        if not self.key:
+            raise ValueError("Set OPENAI_API_KEY for the paid OpenAI backend.")
+        self.messages = self
+        self.batches = Batches(self)
+
+    @staticmethod
+    def payload(*, model, system, messages, max_tokens):
+        turns = [dict(role="developer", content=_text(system))]
+        turns.extend(dict(role=m["role"], content=_text(m["content"])) for m in messages)
+        return dict(model=model, messages=turns, max_completion_tokens=max_tokens, store=False)
+
+    def create(self, **params):
+        data = self.request("chat/completions", self.payload(**params))
+        return self.parse(data, params["model"])
+
+    def models(self):
+        return sorted(m["id"] for m in self.request("models")["data"] if m["id"].startswith("gpt-"))
+
+    def request(self, path, body=None, mime="application/json", lines=False):
+        if isinstance(body, dict):
+            body = json.dumps(body).encode()
+        request = urllib.request.Request("https://api.openai.com/v1/" + path, data=body,
+                                         headers={"Authorization": "Bearer " + self.key, "Content-Type": mime})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return [json.loads(line) for line in response if line.strip()] if lines else json.load(response)
+        except urllib.error.HTTPError as err:
+            if err.code in (400, 401, 403, 404, 422, 429):
+                err.status_code = err.code
+            raise
+
+    @staticmethod
+    def parse(data, model):
+        usage = data["usage"]
+        total, output = usage["prompt_tokens"], usage["completion_tokens"]
+        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+        if any(type(n) is not int or n < 0 for n in (total, output, cached)) or cached > total:
+            raise ValueError("Invalid OpenAI usage.")
+        choice = data["choices"][0]
+        text = choice["message"].get("content")
+        complete = choice["finish_reason"] == "stop" and isinstance(text, str) and bool(text.strip())
+        return SimpleNamespace(model=model, complete=complete,
+                               content=[SimpleNamespace(type="text", text=text if complete else "")],
+                               usage=SimpleNamespace(input_tokens=total - cached, output_tokens=output,
+                                                     cache_read_input_tokens=cached))
+
+
+def batch_prices(prices, mid):
+    rate = prices["models"][mid].get("batch")
+    if not isinstance(rate, dict):
+        raise ValueError("OpenAI batches need explicit batch tariffs for " + mid)
+    table = {"models": {mid: rate}, "_version": prices["_version"], "batch_multiplier": 1}
+    configure({"openai_models": [mid], "prices_usd_per_million_tokens": table,
+               "receptionist": {}, "summariser": {}})
+    return table
+
+
+def _identifier(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise ValueError("Invalid OpenAI identifier.")
+    return value
+
+
+class Batches:
+    """One submission only. The core ledger holds uncertain submissions."""
+    def __init__(self, client):
+        self.client = client
+
+    def create(self, requests):
+        endpoint = "/v1/chat/completions"
+        rows = [dict(custom_id=r["custom_id"], method="POST", url=endpoint,
+                     body=self.client.payload(**r["params"])) for r in requests]
+        boundary = uuid.uuid4().hex
+        payload = (f'--{boundary}\r\nContent-Disposition: form-data; name="purpose"\r\n\r\nbatch\r\n'
+                   f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="batch.jsonl"\r\n'
+                   'Content-Type: application/jsonl\r\n\r\n' +
+                   "".join(json.dumps(r) + "\n" for r in rows) + f"\r\n--{boundary}--\r\n")
+        upload = self.client.request("files", payload.encode(), "multipart/form-data; boundary=" + boundary)
+        result = self.client.request("batches", dict(input_file_id=upload["id"], endpoint=endpoint,
+                                                     completion_window="24h"))
+        return SimpleNamespace(id=_identifier(result["id"]))
+
+    def retrieve(self, batch_id):
+        data = self.client.request("batches/" + _identifier(batch_id))
+        ended = data["status"] in ("completed", "failed", "expired", "cancelled")
+        return SimpleNamespace(processing_status="ended" if ended else data["status"], data=data)
+
+    def results(self, batch_id):
+        data = self.retrieve(batch_id).data
+        for field in ("output_file_id", "error_file_id"):
+            if not data.get(field):
+                continue
+            path = "files/" + _identifier(data[field]) + "/content"
+            for row in self.client.request(path, lines=True):
+                response = row.get("response") or {}
+                body = response.get("body") or {}
+                if response.get("status_code") == 200:
+                    result = SimpleNamespace(type="succeeded", message=self.client.parse(body, body["model"]))
+                elif (row.get("error") or body.get("error")) and not body.get("usage"):
+                    result = SimpleNamespace(type="errored")
+                else:
+                    raise ValueError("Ambiguous OpenAI batch result. Reservation remains held.")
+                yield SimpleNamespace(custom_id=row["custom_id"], result=result)
