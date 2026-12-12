@@ -33,7 +33,7 @@ Where each planned feature works:
   - **Privacy and permissions:** permissions are limited to these features. Conversation content is processed in the browser, never sent anywhere and not kept by default. If a page change stops reliable reading, the feature shows that it is unavailable.
   - **Scope:** browser chat only. In the desktop app's ordinary chat, you can paste the handover in by hand.
   - **Pilot success:** you can leave a long conversation, review the handover and continue the task in a fresh chat without re-explaining the important decisions, and without spending allowance to make the handover.
-- [ ] **2. Claude Code Usage X-ray (planned).** Extends the existing audit to answer: *"What happened in this session and what could I change next time?"*
+- [ ] **2. Claude Code Usage X-ray (built 12 December 2026, `thrift-router xray`; not yet tried on your real sessions).** Extends the existing audit to answer: *"What happened in this session and what could I change next time?"*
   - Reuses the session records the audit already reads. Today it reads only token counts, models and compactions, so findings about tool activity (for example which files were read) need the tool-call entries too. Each finding is offered only when that evidence is present in the records.
   - Example findings: an unchanged file read several times, repeated repair attempts with the same error, and optional benchmark activity overlapping with interactive work.
   - Each finding shows the observation, one practical action and any uncertainty. It says *"This file was read six times during this session"*, never *"This file used 42% of your allowance"*. Session length alone is not treated as usage.

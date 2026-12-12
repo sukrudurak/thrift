@@ -23,6 +23,7 @@ cli.py - the thrift-router command.
   thrift-router benchmark ... --resume        continue a stopped run without repeating calls
   thrift-router allowance keep --five-hour 25 --weekly 10   pause optional work to keep allowance for you
   thrift-router classroar-csv bank.csv        check a ClassRoar question bank locally (zero model calls)
+  thrift-router xray [FOLDER]                 Usage X-ray: what your Claude Code sessions spent effort on (zero model calls)
 """
 
 import argparse
@@ -373,6 +374,24 @@ def allowance_main(argv):
         print("⏸️ Optional Thrift work would pause now." if d.pause else "▶️ Optional Thrift work can run.")
 
 
+def xray_main(argv):
+    from . import allowance, ledger
+    from .audit import xray as xr
+    p = argparse.ArgumentParser(prog="thrift-router xray",
+                                description="Usage X-ray: what happened in your Claude Code sessions and what to change "
+                                            "next time. Reads local logs only: zero model calls.")
+    p.add_argument("project", nargs="?", default=".", help="project folder (default: this folder)")
+    p.add_argument("--days", type=int, default=7, help="how many days of sessions to read (default 7)")
+    p.add_argument("--json", action="store_true", help="print the findings as JSON")
+    args = p.parse_args(argv)
+    sessions = xr.read_sessions(args.project, args.days)
+    findings = xr.xray(sessions, ledger.read_all(), allowance.load_readings())
+    if args.json:
+        print(json.dumps({"summary": xr.summary(sessions), "findings": findings}, indent=2, default=str))
+    else:
+        print(xr.to_text(Path(args.project).resolve().name, sessions, findings, args.days))
+
+
 def classroar_csv_main(argv):
     from .localtools import classroar_csv as cc
     p = argparse.ArgumentParser(prog="thrift-router classroar-csv",
@@ -423,6 +442,8 @@ def main(argv=None):
         return allowance_main(argv[1:])
     if argv and argv[0] == "classroar-csv":
         return classroar_csv_main(argv[1:])
+    if argv and argv[0] == "xray":
+        return xray_main(argv[1:])
     if argv and argv[0] == "batch-resolve":
         r = argparse.ArgumentParser(prog="thrift-router batch-resolve",
                                     description="Decide a batch whose submission outcome was unknown, after checking "

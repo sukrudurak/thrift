@@ -1,0 +1,219 @@
+"""
+xray.py - Usage X-ray: "What happened in this session and what could I change next time?"
+
+Reads the Claude Code session logs on this computer (~/.claude/projects/...) and Thrift's own
+ledger. Zero model calls. It keeps only what it needs to count: tool names, file paths, a short
+fingerprint of error messages and the size of tool output. Conversation text is not saved.
+
+Every finding has three parts:
+  observation  what the records show, in plain numbers ("this file was read 6 times")
+  action       one practical change for next time
+  uncertainty  what the records cannot show
+
+It never turns an observation into a share of your allowance: a file read or a long session
+does not say what percentage of your usage one task took.
+"""
+
+import hashlib
+import json
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .setup import project_transcript_dirs
+
+READ_TOOLS = {"Read"}
+CHANGE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+REPEATED_READS = 3          # an unchanged file read this many times in one session is reported
+REPEATED_ERRORS = 3         # the same error this many times in one session is reported
+LARGE_OUTPUT_CHARS = 20000  # a single tool output this big went into the model's context
+
+
+def _time(row):
+    try:
+        return datetime.fromisoformat(str(row.get("timestamp", "")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def _fingerprint(text):
+    """A short, stable id for an error message (the first line, without numbers that change)."""
+    first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:300]
+    norm = "".join("#" if ch.isdigit() else ch for ch in first)
+    return hashlib.sha1(norm.encode("utf-8", "ignore")).hexdigest()[:10], first[:90]
+
+
+def read_session(path):
+    """One session file -> counts only. Text of the conversation is not kept."""
+    s = {"file": Path(path).name, "start": None, "end": None, "tools": Counter(), "reads": defaultdict(int),
+         "unchanged_reads": defaultdict(int), "errors": Counter(), "error_example": {}, "large_outputs": [],
+         "tool_names": {}}
+    last_change = {}  # file -> index of the last change
+    seen_read = {}    # file -> index of the last read
+    step = 0
+    for raw in Path(path).read_text(encoding="utf-8", errors="ignore").splitlines():
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        when = _time(row)
+        if when:
+            s["start"] = min(s["start"], when) if s["start"] else when
+            s["end"] = max(s["end"], when) if s["end"] else when
+        message = row.get("message") if isinstance(row.get("message"), dict) else {}
+        content = message.get("content") if isinstance(message.get("content"), list) else []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                step += 1
+                name = block.get("name", "?")
+                s["tools"][name] += 1
+                s["tool_names"][block.get("id")] = name
+                args = block.get("input") or {}
+                target = args.get("file_path") or args.get("notebook_path")
+                if name in READ_TOOLS and target:
+                    s["reads"][target] += 1
+                    # a read counts as "unchanged" when the file was read before and not changed since
+                    if target in seen_read and last_change.get(target, -1) < seen_read[target]:
+                        s["unchanged_reads"][target] += 1
+                    seen_read[target] = step
+                elif name in CHANGE_TOOLS and target:
+                    last_change[target] = step
+            elif block.get("type") == "tool_result":
+                text = _text(block.get("content"))
+                tool = s["tool_names"].get(block.get("tool_use_id"), "?")
+                if block.get("is_error"):
+                    key, example = _fingerprint(text)
+                    s["errors"][key] += 1
+                    s["error_example"].setdefault(key, (tool, example))
+                if len(text) >= LARGE_OUTPUT_CHARS:
+                    s["large_outputs"].append((tool, len(text)))
+    return s
+
+
+def read_sessions(project, days=7):
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    out = []
+    for folder in project_transcript_dirs(project):
+        for f in sorted(folder.glob("*.jsonl")):
+            if datetime.fromtimestamp(f.stat().st_mtime, timezone.utc) < since:
+                continue
+            s = read_session(f)
+            if s["tools"] or s["errors"]:
+                out.append(s)
+    return out
+
+
+def thrift_calls_during(sessions, ledger_rows):
+    """Thrift's own optional calls (benchmarks, comparisons, batches) made while a session was open."""
+    optional = [r for r in ledger_rows if r.get("kind") == "call" and r.get("role") in ("benchmark", "judge", "batch")]
+    hits = []
+    for s in sessions:
+        if not (s["start"] and s["end"]):
+            continue
+        n = 0
+        for r in optional:
+            try:
+                t = datetime.fromisoformat(str(r.get("time", "")).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=timezone.utc)
+            if s["start"] <= t <= s["end"]:
+                n += 1
+        if n:
+            hits.append((s, n))
+    return hits
+
+
+def xray(sessions, ledger_rows=(), readings=None):
+    """Findings, each with an observation, one action and the uncertainty. Zero model calls."""
+    F = []
+
+    def add(kind, observation, action, uncertainty, session, weight):
+        F.append({"kind": kind, "observation": observation, "action": action, "uncertainty": uncertainty,
+                  "session": session, "weight": weight})
+
+    for s in sessions:
+        sid = s["file"][:8]
+        for path, extra in sorted(s["unchanged_reads"].items(), key=lambda kv: -kv[1]):
+            total = s["reads"][path]
+            if total >= REPEATED_READS and extra >= REPEATED_READS - 1:
+                add("repeated_read",
+                    f"{Path(path).name} was read {total} times in session {sid}, and {extra} of those reads came "
+                    "with no change to the file since the read before.",
+                    "Ask Claude to read only the section you need, or keep the key part in your message.",
+                    "Each read puts the file's text into the context. The log does not show whether a later read "
+                    "was needed for a different part of the file.", sid, total)
+        for key, count in s["errors"].most_common():
+            if count >= REPEATED_ERRORS:
+                tool, example = s["error_example"][key]
+                add("repeated_error",
+                    f"The same {tool} error appeared {count} times in session {sid}: \"{example}\"",
+                    "Stop and look at that error yourself before asking for another repair attempt.",
+                    "Similar error messages are grouped by their first line; two different causes can share one.",
+                    sid, count * 2)
+        for tool, size in sorted(s["large_outputs"], key=lambda x: -x[1])[:3]:
+            add("large_output",
+                f"One {tool} result in session {sid} was {size:,} characters (about {size // 4:,} tokens). "
+                "Tool results are sent to the model.",
+                "Limit the output next time, for example with head, a filter or a narrower search.",
+                "Characters to tokens is an estimate (about 4 characters per token).", sid, max(1, size // 5000))
+    for s, n in thrift_calls_during(sessions, ledger_rows):
+        add("overlap",
+            f"Thrift made {n} optional call(s) (benchmarks, comparisons or batches) while session "
+            f"{s['file'][:8]} was open.",
+            "Run optional benchmarks when you're not coding, or set an allowance limit: "
+            "thrift-router allowance keep --five-hour 25",
+            "On an API key these calls are billed to the key, not to your subscription allowance.",
+            s["file"][:8], n)
+    if readings:
+        account = []
+        for window, r in readings.items():
+            if isinstance(r, dict) and r.get("used_percentage") is not None:
+                account.append(f"{'five-hour' if window == 'five_hour' else 'weekly'} window "
+                               f"{r['used_percentage']:.0f}% used")
+        if account:
+            add("account",
+                "Latest account reading: " + ", ".join(account) + ".",
+                "Compare this with the findings above, but don't read them as shares of it.",
+                "Account readings cover every Claude surface (chat, desktop, phone, other terminals). A drop in "
+                "remaining allowance does not show which task used it.", "-", 0)
+    F.sort(key=lambda f: -f["weight"])
+    return F
+
+
+def summary(sessions):
+    tools = Counter()
+    for s in sessions:
+        tools.update(s["tools"])
+    reads = sum(sum(s["reads"].values()) for s in sessions)
+    errors = sum(sum(s["errors"].values()) for s in sessions)
+    return {"sessions": len(sessions), "tool_calls": sum(tools.values()), "file_reads": reads, "errors": errors,
+            "top_tools": tools.most_common(5)}
+
+
+def to_text(project, sessions, findings, days):
+    sm = summary(sessions)
+    lines = [f"🩻 Usage X-ray · {project} · last {days} day(s)",
+             f"   {sm['sessions']} session(s) · {sm['tool_calls']} tool calls · {sm['file_reads']} file reads · "
+             f"{sm['errors']} tool errors · model calls made by this report: 0", ""]
+    if not sessions:
+        lines.append("No Claude Code session logs found for this folder in that time. Nothing to report.")
+        return "\n".join(lines)
+    if not findings:
+        lines.append("✅ Nothing stood out: no repeated unchanged reads, repeated errors or very large outputs.")
+    for i, f in enumerate(findings, 1):
+        lines += [f"{i}. {f['observation']}", f"   👉 {f['action']}", f"   ❔ {f['uncertainty']}", ""]
+    lines.append("This report reads counts only (tool names, file paths, error fingerprints, output sizes). "
+                 "It does not save your conversation text.")
+    return "\n".join(lines)

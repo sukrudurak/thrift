@@ -193,6 +193,21 @@ Then choose `--resume --wait-for-allowance` (both windows are checked again firs
 
 Benchmarks and comparisons save progress after every response. Run the same command with `--resume` and finished attempts are reused, not repeated. If Thrift stopped **after sending** a request but **before saving** its result, that attempt is marked **outcome unknown** (it may have been charged) and is repeated only if you add `--retry-unknown`. A saved run is never overwritten by accident: use `--resume` or `--fresh`.
 
+### 🩻 Usage X-ray: where did my Claude Code effort go?
+
+```bash
+thrift-router xray            # this folder, last 7 days
+thrift-router xray ~/my-app --days 3
+```
+
+It reads your local Claude Code session logs and Thrift's own records, with **zero model calls**, and reports things like:
+
+> 1. `quiz_import.py` was read 6 times in one session, and 5 of those reads came with no change to the file.
+>    👉 Ask Claude to read only the section you need.
+>    ❔ The log does not show whether a later read was needed for a different part of the file.
+
+It also spots the same error repeated, very large tool outputs (which are sent to the model) and Thrift benchmarks that ran while you were coding. Each finding gives an observation, one action and what the records can't tell you. It never claims a percentage of your allowance for one task, and it keeps counts only: no conversation text is saved.
+
 ### 🧮 The local Python route: sometimes the cheapest model is no model
 
 A job with clear rules does not need AI. For ClassRoar question banks:
