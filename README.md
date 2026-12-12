@@ -239,6 +239,20 @@ It lists what Claude Code loads for the project (CLAUDE.md files, MCP servers, s
 
 It is offline, makes no model calls and changes nothing. "No use observed" is treated as limited evidence, not proof, and no percentage saving is claimed from file sizes. For a measured before-and-after, `thrift-router audit` makes 4 tiny capped `claude -p` calls (add `--no-measure` to skip them).
 
+### 🧵 Long sessions: a warning and a fresh-start handover
+
+Long Claude Code sessions resend a large context with every message. Thrift can add one line to your status line when a session gets long:
+
+> ⚠ Long session: 74% of context used. Fresh start: thrift-router handover · hide: thrift-router session dismiss
+
+```bash
+thrift-router session setup        # add it to your status line (your own status line is kept)
+thrift-router session warn --at 60 # warn earlier (default 70%), or --off
+thrift-router handover             # build a handover from this project's newest session
+```
+
+The handover is a Markdown draft built from the session log with **zero model calls**: your goal, your most recent requests, the files changed and read, Claude's last reply and any `/compact` summary. Edit it, start a fresh session and paste it in. The old session is left as it is. The handover contains conversation text, so it is saved only on your computer, in Thrift's data folder.
+
 ### 🧰 Cheaper helpers: hand simple work to cheaper models
 
 ```bash

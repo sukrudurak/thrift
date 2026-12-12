@@ -173,15 +173,23 @@ def check(config, now=None, readings=None):
 # ---------------------------------------------------------------- status-line wrapper
 
 WRAPPER = '''#!/usr/bin/env python3
-# Thrift allowance reader (made by `thrift-router allowance setup`).
-# Saves Claude Code's rate-limit reading with the time it was seen, then runs your own
-# status line exactly as before. Remove it with `thrift-router allowance remove`.
+# Thrift status-line reader (made by `thrift-router allowance setup`).
+# Saves Claude Code's rate-limit and context readings with the time they were seen, then runs
+# your own status line exactly as before. If a session gets long, it adds one dismissable line.
+# Remove it with `thrift-router allowance remove`.
 import json, os, subprocess, sys, tempfile, time
 READINGS = {readings!r}
 ORIGINAL = {original!r}
-raw = sys.stdin.read()
+SESSION_SETTINGS = {session_settings!r}
 try:
-    limits = (json.loads(raw) or {{}}).get("rate_limits") or {{}}
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles: the warning sign must not crash
+except Exception:
+    pass
+raw = sys.stdin.read()
+warning = ""
+try:
+    payload = json.loads(raw) or {{}}
+    limits = payload.get("rate_limits") or {{}}
     data = {{}}
     for attempt in range(80):  # Windows: the file may be being replaced for a moment
         try:
@@ -197,6 +205,27 @@ try:
         if isinstance(w, dict) and w.get("used_percentage") is not None:
             data[window] = {{"used_percentage": float(w["used_percentage"]), "resets_at": w.get("resets_at"),
                             "observed_at": now, "source": "claude-code-statusline"}}
+    cw = payload.get("context_window") or {{}}
+    sid = payload.get("session_id")
+    pct = cw.get("used_percentage")
+    if pct is None and cw.get("total_input_tokens") and cw.get("context_window_size"):
+        pct = cw["total_input_tokens"] * 100.0 / cw["context_window_size"]
+    if sid and pct is not None:
+        sessions = data.get("sessions") or {{}}
+        sessions[sid] = {{"context_percent": float(pct), "transcript_path": payload.get("transcript_path"),
+                         "cwd": payload.get("cwd") or (payload.get("workspace") or {{}}).get("current_dir"),
+                         "observed_at": now}}
+        data["sessions"] = dict(sorted(sessions.items(), key=lambda kv: -kv[1]["observed_at"])[:20])
+        settings = {{}}
+        try:
+            with open(SESSION_SETTINGS, encoding="utf-8") as f:
+                settings = json.load(f)
+        except Exception:
+            pass
+        at = settings.get("warn_context_percent", 70)
+        if at and float(pct) >= at and sid not in (settings.get("dismissed") or []):
+            warning = ("\\n⚠ Long session: " + str(int(pct)) + "% of context used. Fresh start: thrift-router handover"
+                       " · hide: thrift-router session dismiss")
     os.makedirs(os.path.dirname(READINGS), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix="readings.", suffix=".tmp", dir=os.path.dirname(READINGS))
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -214,13 +243,13 @@ except Exception:
     pass  # never break the status line
 if ORIGINAL:
     out = subprocess.run(ORIGINAL, shell=True, input=raw, capture_output=True, text=True)
-    sys.stdout.write(out.stdout)
+    sys.stdout.write(out.stdout.rstrip("\\n") + warning)
 else:
     try:
         model = (json.loads(raw).get("model") or {{}}).get("display_name", "Claude")
     except Exception:
         model = "Claude"
-    sys.stdout.write(model)
+    sys.stdout.write(model + warning)
 '''
 
 
@@ -230,6 +259,26 @@ def claude_settings_path():
 
 def wrapper_path():
     return paths.data_dir() / "allowance_statusline.py"
+
+
+def session_settings_path():
+    return paths.data_dir() / "session_warning.json"
+
+
+def _wrapper_text(original):
+    return WRAPPER.format(readings=str(readings_path()), original=original or "",
+                          session_settings=str(session_settings_path()))
+
+
+def refresh_wrapper():
+    """Rewrite an installed wrapper with this version's code (your original status line is kept)."""
+    saved = paths.data_dir() / "allowance_statusline_original.json"
+    if not wrapper_path().exists():
+        return False
+    original = ((json.loads(saved.read_text(encoding="utf-8")) if saved.exists() else {}).get("statusLine") or {})
+    command = original.get("command") if original.get("type", "command") == "command" else None
+    paths.atomic_write_text(wrapper_path(), _wrapper_text(command))
+    return True
 
 
 def setup_plan():
@@ -249,13 +298,14 @@ def setup():
     """Wrap the existing status line (never replace it). Returns the plan that was applied."""
     plan = setup_plan()
     if plan["already_installed"]:
+        refresh_wrapper()  # an older Thrift may have written it: bring it up to date
         return plan
     f = Path(plan["settings_file"])
     current = json.loads(f.read_text(encoding="utf-8") or "{}") if f.exists() else {}
     original = plan["current_status_line"]
     w = wrapper_path()
     w.parent.mkdir(parents=True, exist_ok=True)
-    w.write_text(WRAPPER.format(readings=str(readings_path()), original=original or ""), encoding="utf-8")
+    w.write_text(_wrapper_text(original), encoding="utf-8")
     (paths.data_dir() / "allowance_statusline_original.json").write_text(
         json.dumps({"statusLine": current.get("statusLine")}, indent=2), encoding="utf-8")
     new = dict(current.get("statusLine") or {})
