@@ -126,7 +126,7 @@ thrift-router model-day --workflow         # a GitHub Actions workflow that chec
 > 🗓️ Model Day
 >    On the new model: 2 workload(s) got better, 1 got worse, 0 stayed the same, cost per accepted result went down 18%.
 
-Each saved rule's own benchmark is re-run: its pinned route against the newer model, with the usual fair-comparison rules (shared inputs, minimum cases, critical checks, "insufficient evidence"). It never spends past the Model Day budget, and **saved rules are never changed**: the report suggests the command to switch and you decide. Rules saved from now on remember their benchmark file; older rules are listed as skipped. It works with the subscription backend too.
+Each saved rule's own benchmark is re-run: its pinned route against the newer model, with the usual fair-comparison rules (shared inputs, minimum cases, critical checks, "insufficient evidence"). It never spends past the Model Day budget, and **saved rules are never changed**: the report suggests the command to switch and you decide. Rules saved from now on remember their benchmark file; older rules are listed as skipped. It works with the subscription backend too, with two differences: Claude Code lists model families (haiku, sonnet, opus) rather than versions, so finding *new* models needs the free Models API (an API key), and you test a model against your rules with `--model sonnet --run`; and since subscription runs cost $0, the verdict compares allowance use (estimated from the API-equivalent cost) instead of dollars.
 
 ### 🧭 Thrift Agent: a cost coach
 
@@ -282,6 +282,7 @@ thrift-router --backend claude-code benchmark --example classroar-bingo
 With `--backend claude-code`, Thrift sends each request through `claude -p` on your Claude subscription. Routing, checks, benchmarks, Try once, saved rules and the allowance pause all work the same way.
 
 - **Not charged:** calls use your subscription allowance, not money. Reports show the tokens and the *API-equivalent* cost Claude Code reports, labelled "not charged".
+- **Benchmarks compare allowance use:** when every strategy runs on the subscription, the recommendation goes to the most reliable strategy that used the least allowance, estimated from the API-equivalent cost (which weighs bigger models more). Plain token counts are only a fallback, because a token on Opus uses more allowance than a token on Haiku.
 - **A token cap instead of a money budget:** `subscription.max_tokens_per_day` in your settings (default 1,000,000). Thrift stops before a run once the tokens used or held today reach it. It is best-effort: `claude -p` has no output limit, so one run can go a little past the cap. API-key and cloud billing variables are removed from each run, settings files are not loaded and hooks are off, so a run can only use your subscription sign-in. Files and images, and batches, still need the API.
 - **Newest models by family:** Thrift asks for "haiku", "sonnet" or "opus" and records the exact model id from each reply.
 - **One clean run per call:** no tools, no MCP servers, no slash commands, no saved session. Whether Claude Code makes extra calls inside a run can't be seen from outside, so Try once promises one Thrift-started attempt on this backend.

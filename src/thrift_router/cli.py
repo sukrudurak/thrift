@@ -540,7 +540,13 @@ def session_main(argv):
     at = handover.settings().get("warn_context_percent", 70)
     print(f"🧵 Long-session warning: {'off' if not at else f'at {at:g}% of context'}")
     if not sessions:
-        print("   No readings yet. Set up the status line with: thrift-router session setup")
+        try:
+            ready = allowance.setup_plan()["already_installed"]
+        except (OSError, ValueError):
+            ready = False
+        print("   No readings yet. The status line is set up: readings appear after Claude Code's next response in "
+              "an interactive session." if ready else
+              "   No readings yet. Set up the status line with: thrift-router session setup")
         return
     dismissed = set(handover.settings().get("dismissed") or [])
     for sid, r in sorted(sessions.items(), key=lambda kv: -kv[1]["observed_at"])[:10]:
@@ -683,14 +689,19 @@ def model_day_main(argv):
     t = Thrift(demo=args.demo, refresh_models=True)
     saved = rules.all_rules()
     seen = modelday.check(t)
-    if seen["first_check"]:
+    if not seen["models"]:
+        print("ℹ️ Claude Code lists model families (haiku, sonnet, opus), not model versions, so new models can't be "
+              "detected this way. Detection needs the Models API (an API key; listing models is free). You can still "
+              "test a model against your saved rules with --model, for example --model sonnet --run.")
+    elif seen["first_check"]:
         print(f"🗓️ First check: {len(seen['models'])} model famil(ies) recorded. Future checks report new models.")
     for m in seen["new"]:
         print(f"🆕 New model since the last check: {m['id']} ({m['line']})")
     targets = ([{"line": args.model, "id": t._chosen_rung(args.model)["model"]["id"]}] if args.model
                else modelday.upgrades(t, saved))
     if not targets:
-        print("Your saved rules already use the newest model in each family. Nothing to test.")
+        if seen["models"]:
+            print("Your saved rules already use the newest model in each family. Nothing to test.")
         return
     print("Newer models for your saved rules: " + ", ".join(m["id"] for m in targets))
     if not args.run:

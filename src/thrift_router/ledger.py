@@ -292,7 +292,7 @@ def report_data(prices, budget, days=7):
     by_role = defaultdict(float)
     by_day = defaultdict(float)
     for e in calls:
-        m = by_model[e.get("model_name", "?")]
+        m = by_model[_model_key(e)]
         m["calls"] += 1
         m["tokens"] += (e.get("input_tokens", 0) + e.get("output_tokens", 0)
                         + e.get("cache_creation_input_tokens", 0) + e.get("cache_read_input_tokens", 0))
@@ -363,6 +363,18 @@ def report_data(prices, budget, days=7):
 def _bar(share, width=20):
     filled = round(max(0.0, min(share, 1.0)) * width)
     return "█" * filled + "░" * (width - filled)
+
+
+def _model_key(e):
+    """One row per model in the report. Claude Code runs are grouped by family, so a model named by its id
+    ("claude-opus-5-5") and the same family chosen by name ("opus") share a row."""
+    if e.get("backend") == "claude-code":
+        mid = str(e.get("model_id") or "")
+        line = e.get("line") if e.get("line") in ("haiku", "sonnet", "opus", "fable") else \
+            next((ln for ln in ("haiku", "sonnet", "opus", "fable") if ln in mid), None)
+        if line:
+            return f"{line.title()} (via Claude Code)"
+    return e.get("model_name", "?")
 
 
 def build_report(prices, budget, days=7):

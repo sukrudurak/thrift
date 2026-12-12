@@ -277,3 +277,14 @@ Ready for Sukru's release decision:
 - `nexus run --mode auto` (is_palindrome task, checks code_syntax and has_code): Haiku built it alone and the checks verified it. 1 task, 2.8 s, nothing charged.
 - `nexus run --mode review --rounds 1` (median task): Sonnet built, Opus reviewed, verified. 2 tasks, 5.1 s, nothing charged.
 - Report after the whole trial: 25 subscription runs, 111,514 tokens, $0 charged (about $0.29 API-equivalent). No errors.
+
+## Live trial 2 (12 December 2026, 0.26.1, Windows, subscription)
+
+Ran: the cost coach end to end, cheaper helpers written and used once, a handover from that real session, a rule saved from a real benchmark, Model Day against it, and the status-line setup. 67 subscription runs in the day, nothing charged. Findings, all fixed in 0.26.2 with tests:
+
+- **The coach recommended keeping Opus.** All four strategies passed 6/6 tickets, and Opus used the fewest raw tokens, so token ranking picked it. Tokens on Opus use far more allowance than on Haiku. Subscription benchmarks now rank by API-equivalent cost (an estimate of allowance use) and fall back to tokens only when that is missing.
+- **Model Day reported "haiku" as a newer model.** Claude Code lists family names, not versions, so a family name was compared with a pinned id. Family names are no longer treated as models; Model Day says new-model detection needs the Models API, and `--model` still works. Its verdict now compares allowance use on the subscription.
+- **The report showed Opus twice** (by id and by family). Subscription runs are grouped by family.
+- **`session status` asked for setup right after setup.** It now says the status line is ready and readings follow the next interactive response.
+
+Worked as intended: the coach drafted a benchmark, waited for real examples, then tested them with no repeated calls on resume; helpers were written and the quick-edit helper made the edit; the handover was built from the real log with zero model calls; Model Day ran within its budget and changed no rule.

@@ -222,6 +222,7 @@ class Runner:
         graded = self._judge_local(result.answer, item, [{"cost_usd": result.cost_usd}], result.latency_ms,
                                    result.models_used)
         graded.update({"tokens": sum((result.tokens or {}).values()) if result.tokens else None,
+                       "equiv_usd": getattr(result, "api_equivalent_usd", None),
                        "backend": result.backend,
                        "cost_usd": result.cost_usd, "cost_complete": result.cost_complete,
                        "route_status": result.status,
@@ -240,7 +241,9 @@ class Runner:
         fields = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
         tokens = (sum(c.get(k, 0) or 0 for c in calls for k in fields)
                   if calls and all("input_tokens" in c or c.get("tokens") == 0 for c in calls) else None)
+        equiv = ([c.get("api_equivalent_usd") for c in calls] if calls else [None])
         return {"tokens": tokens, "backend": next((c.get("backend") for c in calls if c.get("backend")), None),
+                "equiv_usd": round(sum(equiv), 6) if all(e is not None for e in equiv) else None,
                 "critical_failures": checks.critical_failures(results),
                 "status": "verified" if v == "verified" else ("failed" if v == "failed" else "inconclusive"),
                 "answer": answer, "cost_usd": round(sum(known), 6) if known else None,
@@ -650,6 +653,8 @@ def summarise(rows, spec):
            "tokens": sum(r.get("tokens") or 0 for r in rows),
            "tokens_per_accepted": (sum(r.get("tokens") or 0 for r in rows) // len(accepted))
            if accepted and all(r.get("tokens") is not None for r in rows) else None,
+           "equiv_per_accepted_usd": round(sum(r["equiv_usd"] for r in rows) / len(accepted), 6)
+           if accepted and all(r.get("equiv_usd") is not None for r in rows) else None,
            "subscription": any(r.get("backend") == "claude-code" for r in rows),
            "critical_failures": [(r["input"], r["critical_failures"]) for r in rows if r.get("critical_failures")],
            "failures": [(r["input"], r["problems"]) for r in rows if r["status"] not in ("verified", "accepted_by_judge")]}
@@ -730,13 +735,27 @@ def _recommend(summary, candidates):
         return {"strategy": None, "why": "No strategy produced a verified result, so no recommendation can be made."}
     best_rate = max(v["accepted"] / v["attempted"] for v in candidates.values())
     good = {s: v for s, v in candidates.items() if v["accepted"] / v["attempted"] >= best_rate - 1e-9}
-    if all(v.get("tokens_per_accepted") is not None for v in good.values()) and \
-            all(v.get("subscription") for v in good.values()):  # tokens are compared only between subscription runs
-        choice = min(good, key=lambda s: good[s]["tokens_per_accepted"])
-        v = summary[choice]
-        return {"strategy": choice, "why": f"{choice} accepted {v['accepted']} of {v['attempted']} (the best rate) "
-                f"using {v['tokens_per_accepted']:,} tokens per accepted result on your subscription, the fewest among "
-                "equally reliable strategies. Subscription runs cost $0, so tokens are compared instead of dollars."}
+    if all(v.get("subscription") for v in good.values()):  # subscription runs cost $0: compare allowance use
+        if all(v.get("equiv_per_accepted_usd") is not None for v in good.values()):
+            choice = min(good, key=lambda s: good[s]["equiv_per_accepted_usd"])
+            base = good.get("baseline")
+            if base and choice != "baseline" and \
+                    base["equiv_per_accepted_usd"] <= good[choice]["equiv_per_accepted_usd"] * 1.05:
+                choice = "baseline"  # within 5%: keep what already works
+            v = summary[choice]
+            why = (f"{choice} accepted {v['accepted']} of {v['attempted']} (the best rate) and used the least of your "
+                   f"allowance among equally reliable strategies: about ${v['equiv_per_accepted_usd']:.4f} per accepted "
+                   "result in API-equivalent terms. Subscription runs cost $0, so allowance use is compared instead. "
+                   "It is an estimate: Claude Code reports what the same tokens would cost on the API, which weighs "
+                   "bigger models more, not the allowance itself.")
+            return {"strategy": choice, "why": why + (" Keep your current setup." if choice == "baseline" else "")}
+        if all(v.get("tokens_per_accepted") is not None for v in good.values()):
+            choice = min(good, key=lambda s: good[s]["tokens_per_accepted"])
+            v = summary[choice]
+            return {"strategy": choice, "why": f"{choice} accepted {v['accepted']} of {v['attempted']} (the best rate) "
+                    f"using {v['tokens_per_accepted']:,} tokens per accepted result on your subscription, the fewest among "
+                    "equally reliable strategies. Subscription runs cost $0, so tokens are compared instead of dollars. "
+                    "Tokens on bigger models usually use more allowance, so this is only a rough guide."}
     priced = {s: v for s, v in good.items() if v["cost_per_accepted_usd"] is not None}
     if not priced:
         return {"strategy": None, "why": "The most reliable strategies have unknown costs, so they can't be ranked."}
