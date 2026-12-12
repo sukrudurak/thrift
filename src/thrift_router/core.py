@@ -143,10 +143,15 @@ class Thrift:
             paths.set_data_dir(data_dir)
         self.backend = "api"
         backend = backend or (os.environ.get("THRIFT_BACKEND") or None)
+        if backend not in (None, "api", "claude-code"):
+            raise ValueError(f"Unknown backend '{backend}'. Use 'api' or 'claude-code'.")
         if backend == "claude-code" and client is None and not demo:
             from .claude_code import ClaudeCodeClient
             client = ClaudeCodeClient()
-        if backend == "claude-code" or getattr(client, "backend", None) == "claude-code":
+        if backend == "claude-code" and client is not None and getattr(client, "backend", None) != "claude-code" \
+                and not demo:
+            raise ValueError("The claude-code backend needs the Claude Code client; the client given would bill an API key.")
+        if getattr(client, "backend", None) == "claude-code":  # subscription accounting only for that client
             self.backend = "claude-code"
         self.config = paths.load_config(config)
         self.demo = demo
@@ -320,32 +325,56 @@ class Thrift:
         op.add(entry)
         return text, entry
 
+    TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
     def subscription_tokens_today(self):
-        today = ledger._now().date().isoformat() if hasattr(ledger, "_now") else ""
-        return sum(sum(e.get(k, 0) or 0 for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens"))
-                   for e in ledger.read_all() if e.get("kind") == "call" and e.get("backend") == "claude-code"
-                   and str(e.get("time", "")).startswith(today))
+        """Tokens used today on the subscription, plus runs reserved but not finished (or lost)."""
+        today = ledger._now().date().isoformat()
+        rows = [e for e in ledger._raw(2) if str(e.get("time", "")).startswith(today)]
+        done = {e.get("token_res_id") for e in rows if e.get("kind") == "token_release" or
+                (e.get("kind") == "call" and e.get("backend") == "claude-code" and e.get("outcome") != "lost")}
+        used = sum(sum(e.get(k, 0) or 0 for k in self.TOKEN_FIELDS) for e in rows
+                   if e.get("kind") == "call" and e.get("backend") == "claude-code")
+        held = sum(e.get("tokens", 0) for e in rows if e.get("kind") == "token_reserve" and e["token_res_id"] not in done)
+        return used + held
 
     def _call_subscription(self, op, rung, model, effort, kwargs, system_blocks, messages, role, step, task_type,
                            allow_over, extra):
         """One `claude -p` run on the subscription: a token cap instead of money, cost recorded as not charged."""
         cap = int((self.config.get("subscription") or {}).get("max_tokens_per_day", 1_000_000))
         bound = byte_bound(system_blocks, messages) or 0
-        used = self.subscription_tokens_today()
-        if not allow_over and used + bound + kwargs["max_tokens"] > cap:
-            raise BudgetExceeded(f"Today's subscription token cap is {cap:,} tokens. {used:,} are used, and this call "
-                                 f"could add up to {bound + kwargs['max_tokens']:,}. Stopped before calling Claude Code.")
+        token_res = new_id("tok")
+        with locked():  # two processes can't both take the last tokens
+            used = self.subscription_tokens_today()
+            if not allow_over and used + bound > cap:
+                raise BudgetExceeded(f"Today's subscription token cap is {cap:,} tokens and {used:,} are used or held, "
+                                     f"so this run (at least {bound:,} input tokens) was stopped before calling "
+                                     "Claude Code. The cap is best-effort: one run's output can't be capped.")
+            ledger.write({"kind": "token_reserve", "token_res_id": token_res, "tokens": bound + kwargs["max_tokens"],
+                          "op_id": op.op_id})
+        extra = {**(extra or {}), "token_res_id": token_res}
         started = time.monotonic()
         try:
             response = self.client.messages.create(**kwargs)
         except Exception as err:
-            if _status_code(err) is None:  # a lost run may still have used allowance: record it as unknown
+            usage = getattr(err, "usage", None)
+            if usage:  # the run reported an error but also used tokens: record them
                 entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "role": role,
                                       "model_id": model["id"], "model_name": short_name(model), "line": model["line"],
-                                      "effort": effort, "step": step, "task_type": task_type, "cost_usd": None,
-                                      "cost_source": "unknown: the Claude Code run was lost", "backend": "claude-code",
-                                      "outcome": "lost", **(extra or {})})
+                                      "effort": effort, "step": step, "task_type": task_type, "cost_usd": 0.0,
+                                      "cost_source": "subscription: not charged (the run ended with an error)",
+                                      "backend": "claude-code", "outcome": "error", **usage, **extra})
                 op.add(entry)
+            elif _status_code(err) is None:  # usage unknown: keep the token reservation and record a lost run
+                entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "res_id": None,
+                                      "role": role, "model_id": model["id"], "model_name": short_name(model),
+                                      "line": model["line"], "effort": effort, "step": step, "task_type": task_type,
+                                      "cost_usd": None, "cost_source": "unknown: the Claude Code run's usage is unknown",
+                                      "backend": "claude-code", "outcome": "lost", **extra})
+                op.add(entry)
+            else:  # failed before anything was sent: release the reservation
+                ledger.write({"kind": "token_release", "op_id": op.op_id, "token_res_id": extra["token_res_id"],
+                              "why": "the run failed before anything was sent"})
             raise
         text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
         usage = {k: getattr(response.usage, k, 0) or 0 for k in
@@ -474,9 +503,12 @@ class Thrift:
             raise ValueError(f"Unknown mode '{mode}'. Modes: {', '.join(self.modes)}")
         if workload and workload not in self.workloads:
             raise ValueError(f"Unknown workload '{workload}'. Saved workloads: {', '.join(self.workloads) or 'none'}")
-        problem = ledger.over_budget(cfg["budget"])
+        problem = ledger.over_budget(cfg["budget"]) if self.backend == "api" else None
         if problem and not allow_over_budget:
             raise BudgetExceeded(problem)
+        if self.backend == "claude-code" and files:
+            raise filetools.FileError("Files and images can't be sent through the Claude Code backend yet. "
+                                      "Paste the text instead, or run this request with an API key.")
 
         started = time.monotonic()
         op = self._start_op("ask", cap_usd=max_usd, mode=mode, workload=workload)
@@ -627,10 +659,11 @@ class Thrift:
 
         model = rung["model"]
         effort = entry.get("effort") if entry else None
+        actual_id = (entry or {}).get("model_id") or model["id"]  # the model that answered (Claude Code: from the reply)
         cost = op.cost_or_none
         ledger.write({"kind": "request", "op_id": op.op_id, "task_type": task_type, "mode": mode,
                       "workload": workload, "start_step": start_step, "final_step": rung["step"],
-                      "final_model": short_name(model), "final_model_id": model["id"], "status": status,
+                      "final_model": short_name(model), "final_model_id": actual_id, "status": status,
                       "cost_usd": cost, "cost_complete": op.complete})
 
         notes = [n for n in (reason, learned_note) if n]
@@ -643,7 +676,7 @@ class Thrift:
         for alert in alerts:
             emit(f"🔔 {alert}")
         saved = filetools.save_answer(answer, save_as) if save_as else None
-        return Result(answer=answer, label=label, model=short_name(model), model_id=model["id"], effort=effort,
+        return Result(answer=answer, label=label, model=short_name(model), model_id=actual_id, effort=effort,
                       step=rung["step"], start_step=start_step, task_type=task_type, reason=reason,
                       cost_usd=cost, events=events, checks=results, alerts=alerts, saved_to=saved,
                       status=status, op_id=op.op_id, cost_complete=op.complete, cost_breakdown=op.by_role(),
@@ -826,7 +859,12 @@ class Thrift:
         ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
         return record
 
+    def _need_api(self):
+        if self.backend == "claude-code":
+            raise ValueError("Batches need the API (an API key). Run this with the API backend instead.")
+
     def batch_status(self, batch_id):
+        self._need_api()
         b = self.client.messages.batches.retrieve(batch_id)
         counts = getattr(b, "request_counts", None)
         return {"id": batch_id, "status": b.processing_status,
@@ -834,6 +872,7 @@ class Thrift:
                            ("processing", "succeeded", "errored", "canceled", "expired")} if counts else {}}
 
     def batch_collect(self, batch_id, out_dir=None):
+        self._need_api()
         """
         Get the results of a finished batch, check them, record each item's cost
         once (collecting again never counts twice) and save each answer.

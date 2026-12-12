@@ -99,3 +99,144 @@ def test_allowance_pause_works_live_on_this_backend(tmp_path):
     spec["strategies"] = ["sonnet"]
     report, _ = run_benchmark(spec, thrift=t, out=tmp_path / "b", on_event=lambda m: None)
     assert report["paused"] and fake.runs == []                          # paused before any Claude Code run
+
+
+# ---------------------------------------------------------------- review fixes (PR #3)
+
+def test_run_strips_api_billing_and_runs_isolated(monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw, cmd=cmd)
+        class Done:
+            returncode, stderr = 0, ""
+            stdout = json.dumps({"type": "result", "is_error": False, "result": "hi",
+                                 "usage": {"input_tokens": 1, "output_tokens": 1}})
+        return Done()
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "x")
+    monkeypatch.setattr("thrift_router.claude_code.subprocess.run", fake_run)
+    monkeypatch.setattr("thrift_router.claude_code.api_key_setting", lambda: None)
+    c = ClaudeCodeClient(cli="claude")
+    c._run("haiku", None, "hi", None)
+    assert "ANTHROPIC_API_KEY" not in seen["env"] and "ANTHROPIC_AUTH_TOKEN" not in seen["env"]
+    assert seen["cwd"] and "--settings" in seen["cmd"] and '{"disableAllHooks": true}' in seen["cmd"]
+    assert "--setting-sources" in seen["cmd"]
+
+
+def test_an_api_key_in_claude_code_settings_is_refused(tmp_path, monkeypatch):
+    (tmp_path / "settings.json").write_text(json.dumps({"apiKeyHelper": "echo key"}))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    with pytest.raises(ClaudeCodeError, match="bill"):
+        ClaudeCodeClient(cli="claude")
+
+
+def test_unknown_backend_and_wrong_client_are_refused():
+    with pytest.raises(ValueError, match="Unknown backend"):
+        Thrift(backend="claude_code", demo=True)
+
+    class ApiLike:
+        pass
+    with pytest.raises(ValueError, match="Claude Code client"):
+        Thrift(backend="claude-code", client=ApiLike())
+
+
+def test_a_lost_run_without_res_id_does_not_break_the_report():
+    def lost(model, system, prompt, effort):
+        raise ClaudeCodeError("claude -p failed: connection dropped")  # not recognised: usage unknown
+    t = Thrift(client=ClaudeCodeClient(runner=lost))
+    with pytest.raises(ClaudeCodeError):
+        t.ask("hi", model="haiku", try_once=True)
+    call = [e for e in ledger.read_all() if e.get("kind") == "call"][-1]
+    assert call["outcome"] == "lost" and call["cost_usd"] is None
+    ledger.held_reservations(7)                                     # no KeyError
+    text = t.report() if hasattr(t, "report") else ledger.build_report(t.prices, t.config["budget"])
+    assert "Runs with unknown usage: 1" in text
+    assert t.subscription_tokens_today() > 0                        # the lost run's reservation still counts
+
+
+def test_error_result_keeps_its_usage():
+    def err(model, system, prompt, effort):
+        out = json.dumps({"type": "result", "is_error": True, "result": "max turns",
+                          "usage": {"input_tokens": 70, "output_tokens": 5, "cache_read_input_tokens": 25}})
+        return parse(out, asked_model=model)
+    t = Thrift(client=ClaudeCodeClient(runner=err))
+    with pytest.raises(ClaudeCodeError):
+        t.ask("hi", model="haiku", try_once=True)
+    call = [e for e in ledger.read_all() if e.get("kind") == "call"][-1]
+    assert call["outcome"] == "error" and call["input_tokens"] == 70 and call["cache_read_input_tokens"] == 25
+    assert t.subscription_tokens_today() == 100
+
+
+def test_failure_before_sending_releases_the_reservation():
+    def refused(model, system, prompt, effort):
+        return parse("", "error: unknown option '--foo'", 1, model)
+    t = Thrift(client=ClaudeCodeClient(runner=refused))
+    with pytest.raises(ClaudeCodeError):
+        t.ask("hi", model="haiku", try_once=True)
+    assert t.subscription_tokens_today() == 0
+    assert not [e for e in ledger.read_all() if e.get("kind") == "call"]
+
+
+def test_token_cap_counts_cache_reads():
+    def cached(model, system, prompt, effort):
+        out = json.dumps({"type": "result", "is_error": False, "result": "ok\nCONFIDENCE: 9/10",
+                          "usage": {"input_tokens": 10, "output_tokens": 10, "cache_read_input_tokens": 500}})
+        return parse(out, asked_model=model)
+    t = Thrift(client=ClaudeCodeClient(runner=cached))
+    t.ask("hi", model="haiku", try_once=True)
+    assert t.subscription_tokens_today() == 520
+
+
+def test_files_are_refused_before_any_run(tmp_path):
+    from thrift_router.files import FileError
+    f = tmp_path / "a.txt"
+    f.write_text("hello")
+    t, fake = make()
+    with pytest.raises(FileError, match="Claude Code backend"):
+        t.ask("read this", files=[str(f)])
+    assert fake.runs == []
+
+
+def test_batch_status_and_collect_need_the_api():
+    t, _ = make()
+    for fn in (t.batch_status, t.batch_collect):
+        with pytest.raises(ValueError, match="Batches need the API"):
+            fn("msgbatch_x")
+
+
+def test_result_and_request_use_the_model_that_answered():
+    t, _ = make()
+    r = t.ask("hello", model="sonnet", try_once=True)
+    assert r.model_id == "claude-sonnet-5-5"
+    req = [e for e in ledger.read_all() if e.get("kind") == "request"][-1]
+    assert req["final_model_id"] == "claude-sonnet-5-5"
+
+
+def test_report_has_a_subscription_section():
+    t, _ = make()
+    t.ask("hello", model="haiku", try_once=True)
+    d = ledger.report_data(t.prices, t.config["budget"])
+    assert d["subscription"]["runs"] == 1 and d["subscription"]["tokens"] == 160
+    text = ledger.build_report(t.prices, t.config["budget"])
+    assert "SUBSCRIPTION" in text and "API calls: 0   Subscription runs: 1" in text
+
+
+def test_subscription_ranking_uses_tokens_not_dollars():
+    from thrift_router.benchmark import recommend
+    summary = {
+        "haiku": {"attempted": 3, "accepted": 3, "cost_per_accepted_usd": 0.0, "total_cost_usd": 0.0,
+                  "tokens_per_accepted": 900, "subscription": True},
+        "sonnet": {"attempted": 3, "accepted": 3, "cost_per_accepted_usd": 0.0, "total_cost_usd": 0.0,
+                   "tokens_per_accepted": 400, "subscription": True},
+    }
+    rec = recommend(summary, list(summary))
+    assert rec["strategy"] == "sonnet" and "tokens" in rec["why"]
+
+
+def test_benchmark_resume_refuses_a_different_backend(tmp_path):
+    from thrift_router.benchmark import Progress
+    spec = {"inputs": [{"id": "a"}], "strategies": ["haiku"]}
+    p = Progress(tmp_path, spec, ["haiku", "backend=api", "demo=True"])
+    assert p.fingerprint != Progress(tmp_path, spec, ["haiku", "backend=claude-code", "demo=True"], fresh=True).fingerprint

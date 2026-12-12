@@ -8,7 +8,10 @@ and saved rules work the same way.
 What changes on a subscription
   - Calls use your subscription allowance, not money. Thrift records each call's tokens and the
     API-equivalent cost Claude Code reports, labelled "not charged".
-  - The money budget becomes a **token cap** (subscription.max_tokens_per_day in your settings).
+  - The money budget becomes a **token cap** (subscription.max_tokens_per_day in your settings). It is
+    checked before each run, but one run's output can't be capped from outside, so it is best-effort.
+  - API-key and cloud billing variables are removed from the run, settings are not loaded and hooks are
+    off, so the run can only use your subscription sign-in.
   - Models are chosen by family ("haiku", "sonnet", "opus"): Claude Code picks the newest model in
     that family, and Thrift records the exact model id from each reply. No model ids are hard-coded.
   - Every call is one `claude -p` run with no tools, no MCP servers, no slash commands and no saved
@@ -20,15 +23,27 @@ For your own development work, not for serving a public app.
 """
 
 import json
+import os
 import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 FAMILIES = ("haiku", "sonnet", "opus")  # Claude Code resolves each to the newest model in that family
 
+# These would make `claude -p` bill an API key or a cloud account instead of the subscription.
+BILLING_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+               "CLAUDE_CODE_USE_FOUNDRY")
+# Settings are not loaded (no hooks, no apiKeyHelper, no CLAUDE.md), and hooks are switched off as well.
+CLEAN_SETTINGS = '{"disableAllHooks": true}'
+PRE_SEND = ("unknown option", "error: option", "not logged in", "please run /login", "invalid api key",
+            "command not found", "usage:")
+
 
 class ClaudeCodeError(RuntimeError):
-    pass
+    status_code = None
+    usage = None
 
 
 def _text(content):
@@ -84,6 +99,11 @@ class ClaudeCodeClient:
 
     def __init__(self, cli=None, timeout=300, runner=None):
         self.cli = cli or shutil.which("claude")
+        if runner is None:
+            api_helper = api_key_setting()
+            if api_helper:
+                raise ClaudeCodeError(f"{api_helper} sets an API key for Claude Code, so `claude -p` could bill that "
+                                      "key instead of your subscription. Remove it, or use Thrift's API backend.")
         if not self.cli and runner is None:
             raise ClaudeCodeError("Claude Code (the `claude` command) was not found. Install it and sign in with "
                                   "your Pro or Max plan, then try again.")
@@ -98,7 +118,7 @@ class ClaudeCodeClient:
     def command(self, model, system, effort):
         cmd = [self.cli, "-p", "--output-format", "json", "--model", model, "--tools", "",
                "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands",
-               "--no-session-persistence"]
+               "--no-session-persistence", "--setting-sources", "", "--settings", CLEAN_SETTINGS]
         if system:
             cmd += ["--system-prompt", system]
         if effort:
@@ -107,12 +127,27 @@ class ClaudeCodeClient:
 
     def _run(self, model, system, prompt, effort):
         self.calls += 1
-        try:
-            done = subprocess.run(self.command(model, system, effort), input=prompt, capture_output=True,
-                                  text=True, timeout=self.timeout)
-        except subprocess.TimeoutExpired as err:
-            raise TimeoutError(f"claude -p did not answer within {self.timeout} seconds") from err
+        env = {k: v for k, v in os.environ.items() if k not in BILLING_ENV}  # subscription sign-in only
+        with tempfile.TemporaryDirectory() as empty:  # no project settings, hooks or CLAUDE.md
+            try:
+                done = subprocess.run(self.command(model, system, effort), input=prompt, capture_output=True,
+                                      text=True, timeout=self.timeout, cwd=empty, env=env)
+            except subprocess.TimeoutExpired as err:
+                raise TimeoutError(f"claude -p did not answer within {self.timeout} seconds") from err
         return parse(done.stdout, done.stderr, done.returncode, model)
+
+
+def api_key_setting():
+    """A Claude Code settings file that sets an API key (which would bill money, not the subscription)."""
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
+    for f in (home / "settings.json",):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if data.get("apiKeyHelper") or any(k in (data.get("env") or {}) for k in BILLING_ENV):
+            return str(f)
+    return None
 
 
 def parse(stdout, stderr="", returncode=0, asked_model=""):
@@ -128,13 +163,16 @@ def parse(stdout, stderr="", returncode=0, asked_model=""):
     if data is None:
         msg = ((stderr or stdout or "").strip().splitlines() or [f"exit code {returncode}"])[-1]
         err = ClaudeCodeError(f"claude -p failed: {msg[:300]}")
-        err.status_code = 400  # nothing came back, so nothing was used
-        raise err
-    if data.get("is_error"):
-        err = ClaudeCodeError(f"claude -p reported an error: {str(data.get('result'))[:300]}")
-        err.status_code = 400
+        # only a failure we recognise as happening before anything was sent counts as "nothing used";
+        # otherwise the run's usage is unknown and is recorded that way
+        err.status_code = 400 if any(x in msg.lower() for x in PRE_SEND) else None
         raise err
     u = data.get("usage") or {}
+    if data.get("is_error"):
+        err = ClaudeCodeError(f"claude -p reported an error: {str(data.get('result'))[:300]}")
+        err.usage = {k: u.get(k, 0) or 0 for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                                                   "cache_read_input_tokens")}
+        raise err
     usage = NS(input_tokens=u.get("input_tokens", 0) or 0, output_tokens=u.get("output_tokens", 0) or 0,
                cache_creation_input_tokens=u.get("cache_creation_input_tokens", 0) or 0,
                cache_read_input_tokens=u.get("cache_read_input_tokens", 0) or 0)

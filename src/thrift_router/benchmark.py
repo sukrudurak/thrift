@@ -151,7 +151,8 @@ class Runner:
                                    [{"role": "user", "content": content}], "benchmark", 0, label,
                                    extra={"strategy": label, "input_id": item["id"]})
         calls = op.calls[before:]
-        return self._judge_local(text, item, calls, int((time.monotonic() - started) * 1000), [model["id"]])
+        answered = [c.get("model_id") for c in calls if c.get("model_id")] or [model["id"]]  # the id that answered
+        return self._judge_local(text, item, calls, int((time.monotonic() - started) * 1000), answered)
 
     def local(self, item):
         """A local Python route: plain code, zero model calls, so its cost is exactly $0."""
@@ -164,7 +165,8 @@ class Runner:
         started = time.monotonic()
         out = func(dict(item))
         text = out.get("text") if isinstance(out, dict) else out
-        row = self._judge_local(str(text), item, [{"cost_usd": 0.0, "cost_source": "local Python: no model calls"}],
+        row = self._judge_local(str(text), item, [{"cost_usd": 0.0, "tokens": 0,
+                                                   "cost_source": "local Python: no model calls"}],
                                 int((time.monotonic() - started) * 1000), [])
         row["path"] = "local Python · 0 model calls"
         row["model_calls"] = 0
@@ -215,7 +217,9 @@ class Runner:
         steps = [f"{role}: {v['calls']} call(s)" for role, v in result.cost_breakdown.items()]
         graded = self._judge_local(result.answer, item, [{"cost_usd": result.cost_usd}], result.latency_ms,
                                    result.models_used)
-        graded.update({"cost_usd": result.cost_usd, "cost_complete": result.cost_complete,
+        graded.update({"tokens": sum((result.tokens or {}).values()) if result.tokens else None,
+                       "backend": result.backend,
+                       "cost_usd": result.cost_usd, "cost_complete": result.cost_complete,
                        "route_status": result.status,
                        "path": "; ".join(steps) + (" · " + " ".join(result.events) if result.events else "")})
         return graded
@@ -228,7 +232,11 @@ class Runner:
         results = checks.run_checks(answer, _specs(self.spec, item), ctx)
         v = checks.verdict(results)
         known = [c["cost_usd"] for c in calls if c.get("cost_usd") is not None]
-        return {"status": "verified" if v == "verified" else ("failed" if v == "failed" else "inconclusive"),
+        fields = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+        tokens = (sum(c.get(k, 0) or 0 for c in calls for k in fields)
+                  if calls and all("input_tokens" in c or c.get("tokens") == 0 for c in calls) else None)
+        return {"tokens": tokens, "backend": next((c.get("backend") for c in calls if c.get("backend")), None),
+                "status": "verified" if v == "verified" else ("failed" if v == "failed" else "inconclusive"),
                 "answer": answer, "cost_usd": round(sum(known), 6) if known else None,
                 "cost_complete": all(c.get("cost_usd") is not None for c in calls), "latency_ms": latency,
                 "problems": _problems(results), "model_ids": model_ids,
@@ -356,7 +364,9 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
         raise CannotEnforceBudget("Your baseline is your own function, and Thrift can't cap what it spends. "
                                   "Run with --allow-function-spend if you accept that.")
     folder = Path(out or "thrift-benchmark")
-    progress = Progress(folder, spec, strategies, resume=resume, fresh=fresh)
+    # the backend and demo mode are part of the run: a saved run is not resumed on a different one
+    progress = Progress(folder, {**spec, "_run_on": None}, strategies + [f"backend={t.backend}", f"demo={bool(t.demo)}"],
+                        resume=resume, fresh=fresh)
     earlier = progress.previous_spend()
     runner = Runner(t, spec, max(0.0, max_usd - earlier), allow_function_spend)
     if progress.done:
@@ -489,6 +499,10 @@ def summarise(rows, spec):
            "latency_ms_mean": int(statistics.mean(latencies)) if latencies else None,
            "latency_ms_max": max(latencies) if latencies else None,
            "model_ids": sorted({m for r in rows for m in r.get("model_ids", []) if m}),
+           "tokens": sum(r.get("tokens") or 0 for r in rows),
+           "tokens_per_accepted": (sum(r.get("tokens") or 0 for r in rows) // len(accepted))
+           if accepted and all(r.get("tokens") is not None for r in rows) else None,
+           "subscription": any(r.get("backend") == "claude-code" for r in rows),
            "failures": [(r["input"], r["problems"]) for r in rows if r["status"] not in ("verified", "accepted_by_judge")]}
     volume = spec.get("volume_per_month")
     if volume and attempted and total is not None and not unknown:
@@ -550,6 +564,13 @@ def recommend(summary, strategies):
         return {"strategy": None, "why": "No strategy produced a verified result, so no recommendation can be made."}
     best_rate = max(v["accepted"] / v["attempted"] for v in candidates.values())
     good = {s: v for s, v in candidates.items() if v["accepted"] / v["attempted"] >= best_rate - 1e-9}
+    if all(v.get("tokens_per_accepted") is not None for v in good.values()) and \
+            all(not v.get("total_cost_usd") for v in good.values()) and any(v.get("subscription") for v in good.values()):
+        choice = min(good, key=lambda s: good[s]["tokens_per_accepted"])
+        v = summary[choice]
+        return {"strategy": choice, "why": f"{choice} accepted {v['accepted']} of {v['attempted']} (the best rate) "
+                f"using {v['tokens_per_accepted']:,} tokens per accepted result on your subscription, the fewest among "
+                "equally reliable strategies. Subscription runs cost $0, so tokens are compared instead of dollars."}
     priced = {s: v for s, v in good.items() if v["cost_per_accepted_usd"] is not None}
     if not priced:
         return {"strategy": None, "why": "The most reliable strategies have unknown costs, so they can't be ranked."}
