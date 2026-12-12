@@ -101,3 +101,15 @@ def test_retry_consent_travels_in_memory_and_is_needed_to_resend(consent):
     w2 = nexus.resume(again, w["run_id"], retry_unknown=consent, say=lambda m: None)
     assert again.client.creates == (1 if consent else 0)
     assert w2["status"] == ("done" if consent else "paused")
+
+
+def test_a_workspace_from_before_stage_b_still_resumes():
+    """Backwards compatibility: 0.26 workspaces have no "guests" key and old ledgers have no ledger choice."""
+    t = Thrift(client=CountingClient())
+    r = nexus.Run(t, GOAL, "solo", check_names=["has_code"], say=lambda m: None)
+    r.w["status"] = "paused"
+    old = {k: v for k, v in r.w.items() if k != "guests"}
+    (nexus.folder() / r.w["run_id"]).mkdir(parents=True, exist_ok=True)
+    (nexus.folder() / r.w["run_id"] / "workspace.json").write_text(__import__("json").dumps(old), encoding="utf-8")
+    w = nexus.resume(t, r.w["run_id"], say=lambda m: None)
+    assert w["status"] == "done" and w["guests"] == []

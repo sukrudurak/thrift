@@ -356,6 +356,25 @@ class Budget:
         self.ledger.write({"kind": "settle", "res_id": res_id, "status": status, "actual_usd": actual_usd})
 
 
+USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+
+def trusted_usage(raw):
+    """Token counts we can bill from, or None. Input and output must be whole numbers of zero or more; the cache
+    counts may be absent (0) but, when present, must be valid too. Missing or malformed usage is never zero."""
+    if raw is None:
+        return None
+    out = {}
+    for k in USAGE_FIELDS:
+        v = raw.get(k) if isinstance(raw, dict) else getattr(raw, k, None)
+        if v is None and k.startswith("cache_"):
+            v = 0
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return None
+        out[k] = v
+    return out
+
+
 def describe_cost(amount, complete=True):
     """Show money honestly: an unknown amount is never shown as $0."""
     if amount is None:

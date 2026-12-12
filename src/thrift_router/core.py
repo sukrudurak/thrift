@@ -32,7 +32,7 @@ from pathlib import Path
 
 from . import checks, discovery, ledger, paths
 from . import files as filetools
-from .accounting import (BatchSubmissionUnknown, Budget, BudgetExceeded, CannotEnforceBudget, Operation,
+from .accounting import (BatchSubmissionUnknown, Budget, trusted_usage, BudgetExceeded, CannotEnforceBudget, Operation,
                          UnknownPrice, byte_bound, cost_upper_bound,
                          describe_cost, locked, new_id, price_usage)
 from .memory import Session
@@ -339,9 +339,21 @@ class Thrift:
                 raise
 
         latency = int((time.monotonic() - started) * 1000)
-        text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
-        usage = {k: getattr(response.usage, k, 0) or 0 for k in
-                 ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+        text = "".join(b.text for b in (getattr(response, "content", None) or []) if getattr(b, "type", "") == "text")
+        usage = trusted_usage(getattr(response, "usage", None))
+        if usage is None:  # answered, but how much it used is unknown: never settled as free
+            with locked():
+                self.budget.settle(res_id, "unknown")
+                entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "res_id": res_id,
+                                      "role": role, "model_id": getattr(response, "model", None) or model["id"],
+                                      "model_name": short_name(model), "line": model["line"], "effort": effort,
+                                      "step": step, "task_type": task_type, "cost_usd": None,
+                                      "cost_source": "unknown: the answer had no usable usage figures "
+                                                     "(the reservation stays counted)",
+                                      "reserved_usd": amount, "outcome": "no_usage", "usage_unknown": True,
+                                      "latency_ms": latency, **(extra or {})})
+            op.add(entry)
+            return text, entry
         priced = price_usage(usage, model, self.prices)
         cost = priced["cost"]
         with locked():
@@ -373,7 +385,8 @@ class Thrift:
         today = ledger._now().date().isoformat()
         rows = [e for e in ledger._raw(2) if str(e.get("time", "")).startswith(today)]
         done = {e.get("token_res_id") for e in rows if e.get("kind") == "token_release" or
-                (e.get("kind") == "call" and e.get("backend") == "claude-code" and e.get("outcome") != "lost")}
+                (e.get("kind") == "call" and e.get("backend") == "claude-code"
+                 and e.get("outcome") not in ("lost", "no_usage"))}
         used = sum(sum(e.get(k, 0) or 0 for k in self.TOKEN_FIELDS) for e in rows
                    if e.get("kind") == "call" and e.get("backend") == "claude-code")
         held = sum(e.get("tokens", 0) for e in rows if e.get("kind") == "token_reserve" and e["token_res_id"] not in done)
@@ -423,10 +436,13 @@ class Thrift:
         finally:
             if timeout and isinstance(old_timeout, (int, float)):
                 self.client.timeout = old_timeout
-        text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
-        usage = {k: getattr(response.usage, k, 0) or 0 for k in
-                 ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+        text = "".join(b.text for b in (getattr(response, "content", None) or []) if getattr(b, "type", "") == "text")
+        usage = trusted_usage(getattr(response, "usage", None))
+        unknown = usage is None  # it ran, but how much allowance it used is unknown: the token hold stays counted
+        if unknown:
+            usage, extra = {}, {**(extra or {}), "outcome": "no_usage", "usage_unknown": True}
         equiv = getattr(response, "api_equivalent_usd", None)
+        equiv = equiv if isinstance(equiv, (int, float)) and not isinstance(equiv, bool) and equiv >= 0 else None
         entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "role": role,
                               "model_id": getattr(response, "model", None) or model["id"],
                               "model_name": short_name(model), "line": model["line"], "effort": effort, "step": step,
