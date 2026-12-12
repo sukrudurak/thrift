@@ -111,6 +111,7 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
   main{padding:16px 12px 50px}.grid2,.grid3{grid-template-columns:1fr}.findings{grid-template-columns:1fr}
   .finding dl{grid-template-columns:84px 1fr}#chatbox{height:calc(100vh - 210px)}
 }
+#tab-nexus table{border-collapse:collapse;width:100%;margin:8px 0}#tab-nexus th,#tab-nexus td{text-align:left;padding:6px 12px;border-bottom:1px solid #e5e7eb}
 </style>
 </head>
 <body>
@@ -121,6 +122,7 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
   <nav id="nav">
     <button data-tab="audit" class="on">🔎 Audit</button>
     <button data-tab="bench">⚖️ Benchmark</button>
+    <button data-tab="nexus">🤝 Nexus</button>
     <button data-tab="spend">💷 Spending</button>
     <button data-tab="chat">💬 Chat</button>
   </nav>
@@ -155,6 +157,21 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
     <button class="primary" id="benchRun">Run benchmark</button>
   </div>
   <div id="benchOut"><div class="empty">Run an example to see how a benchmark works.</div></div>
+</section>
+
+<section class="tab" id="tab-nexus">
+  <h2>Claude models working together</h2>
+  <p class="lead">Nexus tries one cheap model first and only brings in more when your checks fail. Every call is reserved against your limit before it is sent, and a call whose outcome is unknown is never repeated without your say-so.</p>
+  <div class="toolbar">
+    <input type="text" id="nxGoal" size="50" placeholder="the task, for example: Write a Python function that adds two numbers">
+    <select id="nxMode" class="ghost"></select>
+    <label>check <select id="nxCheck" class="ghost"><option value="">none</option><option>has_code</option><option>code_syntax</option><option>json</option><option>british_spelling</option></select></label>
+    <label>limit $<input type="number" id="nxMax" value="0.5" min="0.01" step="0.25" style="width:80px"></label>
+    <label id="nxPaidBox"><input type="checkbox" id="nxPaid"> I accept paid calls</label>
+    <button class="primary" id="nxStart">Start</button>
+  </div>
+  <div id="nxRuns"><div class="empty">No runs yet.</div></div>
+  <div id="nxDetail"></div>
 </section>
 
 <section class="tab" id="tab-spend">
@@ -201,6 +218,59 @@ $("nav").onclick = e => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
   document.querySelectorAll("section.tab").forEach(s => s.classList.toggle("on", s.id === "tab-" + b.dataset.tab));
   if (b.dataset.tab === "spend") loadSpending();
+  if (b.dataset.tab === "nexus") loadNexus();
+};
+
+let NX_OPEN = null, NX_TIMER = null;
+const nxPill = st => `<span class="pill ${st === "done" ? "p-none" : st === "running" ? "p-low-risk" : "p-test"}">${esc(st)}</span>`;
+async function loadNexus() {
+  const {data} = await api("/api/nexus");
+  $("nxMode").innerHTML = data.modes.map(m => `<option>${esc(m)}</option>`).join("");
+  $("nxPaidBox").hidden = data.demo;
+  $("nxRuns").innerHTML = data.runs.length ? `<table><tr><th>Run</th><th>Task</th><th>Mode</th><th>Status</th><th>Spent or held</th><th>Tasks</th><th>Result</th></tr>` +
+    data.runs.map(r => `<tr class="nxrow" data-id="${esc(r.id)}" style="cursor:pointer"><td class="mono">${esc(r.id)}</td><td>${esc(r.goal)}</td><td>${esc(r.mode)}${r.mode_used ? " → " + esc(r.mode_used) : ""}</td><td>${nxPill(r.running ? "running" : r.status)}</td><td>${money(r.spent_usd)} of ${money(r.max_usd)}</td><td>${r.tasks}</td><td>${esc((r.verdict || "").replace("_", " "))}</td></tr>`).join("") + `</table>`
+    : '<div class="empty">No runs yet. Start one above.</div>';
+  document.querySelectorAll(".nxrow").forEach(tr => tr.onclick = () => openNexus(tr.dataset.id));
+  if (NX_OPEN) openNexus(NX_OPEN, true);
+}
+async function openNexus(id, quiet) {
+  NX_OPEN = id;
+  const {status, data} = await api("/api/nexus/run?id=" + encodeURIComponent(id));
+  if (status !== 200) { $("nxDetail").innerHTML = `<div class="banner b-bad">${esc(data.error)}</div>`; return; }
+  const live = data.running;
+  const tasks = data.tasks.map(t => `<tr><td>${esc(t.title)}</td><td>${esc(t.model || "")}</td><td>${nxPill(t.status.replace("_", " "))}</td><td>${t.cost_usd == null ? "unknown" : money(t.cost_usd)}</td></tr>`).join("");
+  const why = (data.decisions || []).map(d => `<li><b>${esc(d.choice)}</b>: ${esc(d.why)}</li>`).join("");
+  const unknown = data.tasks.some(t => t.status === "outcome_unknown");
+  $("nxDetail").innerHTML = `<div class="card" style="margin-top:16px;padding:16px">
+    <h3 class="mono">${esc(data.run_id)} ${nxPill(live ? "running" : data.status)}</h3>
+    <p>${esc(data.goal)}</p>
+    <p class="sub">Spent or held ${money(data.spent_usd)} of ${money(data.limits.max_usd)} · models tried: ${esc((data.models_attempted || []).join(", ") || "none")}${data.stop_reason ? " · stopped because " + esc(data.stop_reason) : ""}</p>
+    <table><tr><th>Task</th><th>Model</th><th>Status</th><th>Cost</th></tr>${tasks}</table>
+    ${why ? `<h4>Why each choice was made</h4><ul>${why}</ul>` : ""}
+    ${data.result ? `<h4>Result: ${esc(data.result.verdict.replace("_", " "))}</h4><div class="body">${md(data.result.answer)}</div>` : ""}
+    ${live && data.lines.length ? `<pre class="sub">${esc(data.lines.slice(-8).join("\n"))}</pre>` : ""}
+    <div class="toolbar">
+      ${live ? '<button data-nx="pause">⏸ Pause</button><button data-nx="stop">⏹ Stop</button>' : ""}
+      ${!live && data.status !== "done" ? '<button class="primary" data-nx="resume">▶ Resume</button>' : ""}
+      ${!live && unknown ? '<label><input type="checkbox" id="nxRetry"> send the unknown task again (it may have been charged already)</label>' : ""}
+    </div></div>`;
+  $("nxDetail").querySelectorAll("[data-nx]").forEach(b => b.onclick = () => nexusAction(b.dataset.nx, id));
+  clearTimeout(NX_TIMER);
+  if (live) NX_TIMER = setTimeout(() => { loadNexus(); }, 2000);
+}
+async function nexusAction(action, id) {
+  const body = {id, accept_paid: $("nxPaid").checked, retry_unknown: $("nxRetry") ? $("nxRetry").checked : false};
+  const {status, data} = await api("/api/nexus/" + action, body);
+  if (status !== 200) return alertNexus(data.error);
+  setTimeout(loadNexus, 400);
+}
+const alertNexus = msg => { $("nxDetail").innerHTML = `<div class="banner b-bad">❌ ${esc(msg)}</div>`; };
+$("nxStart").onclick = async () => {
+  const check = $("nxCheck").value;
+  const {status, data} = await api("/api/nexus/start", {goal: $("nxGoal").value, mode: $("nxMode").value,
+    checks: check ? [check] : [], max_usd: Number($("nxMax").value), accept_paid: $("nxPaid").checked});
+  if (status !== 200) return alertNexus(data.error);
+  NX_OPEN = data.id; setTimeout(loadNexus, 400);
 };
 
 async function init() {

@@ -156,6 +156,7 @@ thrift-router nexus benchmark --spec bench.json --mode review     # one model ag
 - **Your limits:** money (`--max-usd`, reserved before every call), rounds, number of models, allowed models (`--models haiku,sonnet`) and time (`--minutes`). On the subscription backend the token cap applies.
 - **Each model sees only its own task**, the goal and a short handover. Text from another model is passed as data, never as instructions. A model's review is recorded as an opinion. Only your checks can verify an answer.
 - **Nothing is paid for twice:** the workspace is saved after every step and only one process can run it. A call that is refused moves to the next allowed model; a call that times out or loses its connection may have been charged, so the run pauses and the call is only sent again with `--retry-unknown`. On resume, the money left is read from the ledger, never a fresh allowance.
+- **On the dashboard:** the 🤝 Nexus tab (`thrift-router --web`) starts runs and lists them, shows each task's model, status and cost, explains why each choice was made, and has pause, resume and stop buttons. Paid runs need a tick in "I accept paid calls" (or open the dashboard with `--demo`).
 - **Claude only.** Other providers are a later, optional stage.
 
 ## 🧭 How the automatic route works (and what it doesn't do)
