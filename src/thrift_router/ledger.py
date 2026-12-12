@@ -382,9 +382,11 @@ def build_report(prices, budget, days=7):
              + (f"\n  ${d['provider_reported_cost']:.4f} reported by Claude Code (audit test calls)"
                 if d["provider_reported_cost"] else ""),
              "  These are calculated amounts, not an invoice.", "",
-             "💰 WHO USED THE MOST MONEY (by model)"]
+             "💰 WHO USED THE MOST MONEY (by model)" if total else "💰 WHO USED THE MOST (by model, in tokens: nothing was charged)"]
+    all_tokens = sum(m["tokens"] for m in d["by_model"].values())
     for name, m in d["by_model"].items():
-        share = m["cost"] / total if total else 0
+        # with no money spent (subscription runs), shares follow tokens instead of showing 0% for everyone
+        share = m["cost"] / total if total else (m["tokens"] / all_tokens if all_tokens else 0)
         extra = f"  ({m['unknown']} unknown)" if m["unknown"] else ""
         lines.append(f"  {name:<18} {_bar(share)} {share:5.1%}  ${m['cost']:.4f}  "
                      f"{m['calls']} call{'s' if m['calls'] != 1 else ''}  {m['tokens']:,} tokens{extra}")

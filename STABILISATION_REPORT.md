@@ -54,6 +54,18 @@ ChatGPT reviewed the four pull requests again and found six residual problems: t
 - A conversation now belongs to the project folder Thrift runs in. `--sessions` lists this project's conversations. Older ones are listed by `thrift-router memory legacy` (see T-M1).
 - Nexus locks are freed by the operating system. On a shared network drive, locking depends on that drive supporting file locks.
 
+## Second live trial: the subscription backend (Windows, 12 December 2026)
+
+After Claude Code was installed and signed in to the Ultra plan, the subscription part ran for the first time:
+- Try once on Haiku made exactly 1 run: "not charged", 728 tokens, API-equivalent $0.0002, with the real model id recorded.
+- The ClassRoar Bingo benchmark ran 7 subscription runs (34,523 tokens, about $0.11 API-equivalent, nothing charged). Local Python passed 3/3. Haiku and Sonnet passed 0/3, which is worse than the API run (2/3 each).
+- The report showed the subscription section correctly.
+
+| Finding | Severity | Fix | Test |
+|---|---|---|---|
+| On Windows the prompt went to `claude -p` in the local code page (cp1252), not UTF-8. The ClassRoar template line `# ClassRoar · Quiz Bingo…` and answers with `’` reached the model garbled, so its copy of the comment line was "changed". This is the likely cause of 0/3 | High for Windows subscription users (wrong results) | `subprocess.run(..., encoding="utf-8", errors="replace")` | `test_prompts_and_replies_are_utf8_on_every_system` |
+| On subscription runs the report ranked models by money, so every model showed 0% | Low | Shares follow tokens when nothing was charged | `test_subscription_report_ranks_models_by_tokens_not_zero_dollars` |
+
 ## First live trial (Windows, 12 December 2026, after release)
 
 Thrift 0.25.0 was run on Sukru's own computer against 51 real Claude Code sessions. Part 1 (offline: Usage X-ray, Setup Slimmer, helpers, session and allowance readings, a Nexus demo) worked. Part 2 (the subscription backend) was skipped because the `claude` command isn't on that computer's PATH. Four problems were found and fixed:
