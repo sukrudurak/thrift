@@ -106,6 +106,15 @@ thrift.ask(invoice_text, workload="extract_invoice_fields")
 - **Pinned models stay pinned:** when a newer model appears, Thrift tells you and suggests re-running the benchmark. It never replaces a validated model silently.
 - **Open-ended requests** still use automatic sorting.
 
+
+**Did it deliver?** `thrift-router rules` compares each saved rule's benchmark prediction with what it has actually done since you saved it, from Thrift's own ledger:
+
+> ✅ invoices: on track
+>    Observed since 2026-12-10 09:00: 42 request(s), 41 passed their checks, 1 failed, $0.0870 spent
+>    Predicted: 100% pass, $0.0020 per passed result · Observed: 98%, $0.0021
+>    Estimated saving so far: $0.7339 against the baseline's benchmark cost (a calculation, not a measurement)
+
+Money actually spent is shown apart from the estimated saving. With fewer than 10 requests (`--min` to change it), or with unknown costs, the answer is **insufficient evidence** rather than a verdict.
 ## 🧭 How the automatic route works (and what it doesn't do)
 
 - An open-ended request is first **sorted by Haiku** (a small paid call). Haiku chooses the starting step but **doesn't answer** the request.
