@@ -23,6 +23,8 @@ cli.py - the thrift-router command.
   thrift-router benchmark ... --resume        continue a stopped run without repeating calls
   thrift-router allowance keep --five-hour 25 --weekly 10   pause optional work to keep allowance for you
   thrift-router classroar-csv bank.csv        check a ClassRoar question bank locally (zero model calls)
+  thrift-router xray [FOLDER]                 Usage X-ray: what your Claude Code sessions spent effort on (zero model calls)
+  thrift-router slim [FOLDER]                 Setup Slimmer: what loads every time vs what you used, one change to try
 """
 
 import argparse
@@ -373,6 +375,37 @@ def allowance_main(argv):
         print("⏸️ Optional Thrift work would pause now." if d.pause else "▶️ Optional Thrift work can run.")
 
 
+def xray_main(argv):
+    from . import allowance, ledger
+    from .audit import xray as xr
+    p = argparse.ArgumentParser(prog="thrift-router xray",
+                                description="Usage X-ray: what happened in your Claude Code sessions and what to change "
+                                            "next time. Reads local logs only: zero model calls.")
+    p.add_argument("project", nargs="?", default=".", help="project folder (default: this folder)")
+    p.add_argument("--days", type=int, default=7, help="how many days of sessions to read (default 7)")
+    p.add_argument("--json", action="store_true", help="print the findings as JSON")
+    args = p.parse_args(argv)
+    sessions = xr.read_sessions(args.project, args.days)
+    findings = xr.xray(sessions, ledger.read_all(), allowance.load_readings())
+    if args.json:
+        print(json.dumps({"summary": xr.summary(sessions), "findings": findings}, indent=2, default=str))
+    else:
+        print(xr.to_text(Path(args.project).resolve().name, sessions, findings, args.days))
+
+
+def slim_main(argv):
+    from .audit import slimmer
+    p = argparse.ArgumentParser(prog="thrift-router slim",
+                                description="Setup Slimmer: what Claude Code loads for this project, what your sessions "
+                                            "actually used, and one reversible change to try. Offline, changes nothing.")
+    p.add_argument("project", nargs="?", default=".", help="project folder (default: this folder)")
+    p.add_argument("--days", type=int, default=14, help="how many days of sessions to sample (default 14)")
+    p.add_argument("--json", action="store_true", help="print the result as JSON")
+    args = p.parse_args(argv)
+    r = slimmer.slim(args.project, args.days)
+    print(json.dumps(r, indent=2, default=str) if args.json else slimmer.to_text(r))
+
+
 def classroar_csv_main(argv):
     from .localtools import classroar_csv as cc
     p = argparse.ArgumentParser(prog="thrift-router classroar-csv",
@@ -423,6 +456,10 @@ def main(argv=None):
         return allowance_main(argv[1:])
     if argv and argv[0] == "classroar-csv":
         return classroar_csv_main(argv[1:])
+    if argv and argv[0] == "xray":
+        return xray_main(argv[1:])
+    if argv and argv[0] == "slim":
+        return slim_main(argv[1:])
     if argv and argv[0] == "batch-resolve":
         r = argparse.ArgumentParser(prog="thrift-router batch-resolve",
                                     description="Decide a batch whose submission outcome was unknown, after checking "
