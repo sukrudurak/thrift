@@ -251,6 +251,17 @@ class Thrift:
 
     # ------------------------------------------------------------ the only place that spends money
 
+    def isolated(self):
+        """A copy for work in another thread (the dashboard's Nexus runs). It shares settings, prices, models and
+        the budget (whose ledger is locked across threads and processes), but not the per-run state another job
+        changes while it runs: benchmark labels, the allowance check and the Claude Code client's time limit."""
+        import copy
+        c = copy.copy(self)
+        c.call_context, c.before_paid_call = {}, None
+        if hasattr(self.client, "clone"):
+            c.client = self.client.clone()
+        return c
+
     def _call(self, op, rung, max_tokens, system, messages, role, step, task_type,
               allow_over=False, extra=None, once=False, timeout=None):
         """

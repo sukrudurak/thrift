@@ -617,10 +617,10 @@ class Run:
     def consensus(self):
         room = self.w["limits"]["max_models"] - len(self.w["guests"])  # outside models count towards the limit
         lines = list(reversed(self.w["allowed"]))[: max(1, min(3, room))]
+        lines = lines + [g for g in self.w["guests"] if g not in lines]
         if len(lines) < 2:
             self.decide("no consensus", "only one model is allowed, so answers could not be compared")
             return self.solo(lines[0])
-        lines = lines + [g for g in self.w["guests"] if g not in lines]
         answers = {ln: self.ask(f"answer-{ln}", "build", ln, self.build_prompt(), title=f"answer by {ln}")
                    for ln in lines}
         groups = {}
