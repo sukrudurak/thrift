@@ -113,6 +113,9 @@ def run(t, rules, new_models, budget_usd, out_dir=None, on_event=print, demo=Fal
         report, _ = run_benchmark(spec, demo=demo, thrift=t, max_usd=share, out=out_root / job["rule"],
                                   on_event=lambda m: None, fresh=True)
         cost = sum(v.get("total_cost_usd") or 0 for v in report["strategies"].values()) + (report.get("judge_cost_usd") or 0)
+        unknown = any(v.get("unknown_cost_items") for v in report["strategies"].values())
+        if unknown:  # an unknown cost is never counted as $0: the whole share counts as spent
+            cost = max(cost, share)
         spent += cost
         rec = report["recommendation"]
         if rec.get("status") == "insufficient_evidence" or report.get("stopped"):
@@ -122,7 +125,7 @@ def run(t, rules, new_models, budget_usd, out_dir=None, on_event=print, demo=Fal
             verdict, why = _verdict(cmp_[current], cmp_[job["new"]])
             if job["new"] in (rec.get("disqualified") or []):
                 verdict, why = "worse", "failed a critical check"
-        results.append({**job, "verdict": verdict, "why": why, "cost_usd": round(cost, 6),
+        results.append({**job, "verdict": verdict, "why": why, "cost_usd": round(cost, 6), "cost_complete": not unknown,
                         "current_cpa": report["comparison"][current].get("cost_per_accepted_usd"),
                         "new_cpa": report["comparison"][job["new"]].get("cost_per_accepted_usd"),
                         "report": str(out_root / job["rule"] / "benchmark.md"), "demo": report["demo"]})

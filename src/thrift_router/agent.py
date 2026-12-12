@@ -40,13 +40,17 @@ def _think(t, op, prompt, say):
         return None
 
 
-def choose(t, op, findings, say):
-    """The finding to test first: the cheap model picks from the top three model-choice findings."""
+def choose(t, op, findings, say, allow_model=True):
+    """The finding to test first: the cheap model picks from the top three model-choice findings.
+    allow_model=False uses Thrift's plain rule only (no paid call)."""
     options = [f for f in findings if f.get("check") == 2][:3]
     if not options:
         return None, "no model-choice finding to test"
     if len(options) == 1:
         return options[0], "the only model-choice finding"
+    if not allow_model:
+        return options[0], "the highest-scoring model-choice finding (chosen without a model call, because no " \
+                           "benchmark has your examples yet)"
     listing = "\n".join(f"- {f['id']}: {f['issue']} at {f['where']} ({f['evidence'][:160]})" for f in options)
     text = _think(t, op, "Which finding should be tested first to cut costs without lowering quality? Prefer work "
                          "that repeats often and has checkable output.\n" + listing +
@@ -61,6 +65,20 @@ def choose(t, op, findings, say):
         if pick:
             return pick, data.get("why") or "chosen by the cheap model"
     return options[0], "the highest-scoring model-choice finding"
+
+
+def _ready(project, finding):
+    """A drafted benchmark for this finding that already has your real examples."""
+    from .audit import draft
+    from .benchmark import load_spec
+    bench = Path(project) / f"thrift-bench-{finding['id'].lower()}" / "bench.json"
+    if not bench.exists():
+        return False
+    try:
+        left, base = draft.still_placeholder(load_spec(str(bench)))
+    except (OSError, ValueError):
+        return False
+    return not left and not base
 
 
 def run(t, goal, project=".", budget_usd=1.0, think_usd=THINK_BUDGET, max_steps=MAX_STEPS, ask=None,
@@ -87,7 +105,9 @@ def run(t, goal, project=".", budget_usd=1.0, think_usd=THINK_BUDGET, max_steps=
     if not step("audit", f"{len(data['findings'])} finding(s), {len(model_findings)} about model choice "
                          f"(report: {run_dir / 'report.md'})"):
         return _finish(out, op, "step limit reached")
-    pick, why = choose(t, op, data["findings"], say)
+    # check locally first: the cheap model may only help choose when a benchmark could actually run
+    ready = demo or any(_ready(project, f) for f in model_findings[:3])
+    pick, why = choose(t, op, data["findings"], say, allow_model=ready)
     if not pick:
         quick = [f for f in data["findings"] if f.get("risk") == "none"][:3]
         tips = "; ".join(f"{f['issue']} ({f['fix']})" for f in quick) or "no waste found"

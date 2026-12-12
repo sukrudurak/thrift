@@ -731,7 +731,7 @@ def _recommend(summary, candidates):
     best_rate = max(v["accepted"] / v["attempted"] for v in candidates.values())
     good = {s: v for s, v in candidates.items() if v["accepted"] / v["attempted"] >= best_rate - 1e-9}
     if all(v.get("tokens_per_accepted") is not None for v in good.values()) and \
-            all(not v.get("total_cost_usd") for v in good.values()) and any(v.get("subscription") for v in good.values()):
+            all(v.get("subscription") for v in good.values()):  # tokens are compared only between subscription runs
         choice = min(good, key=lambda s: good[s]["tokens_per_accepted"])
         v = summary[choice]
         return {"strategy": choice, "why": f"{choice} accepted {v['accepted']} of {v['attempted']} (the best rate) "
