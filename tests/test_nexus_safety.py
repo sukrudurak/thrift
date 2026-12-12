@@ -84,12 +84,14 @@ def test_resume_counts_every_earlier_attempt_from_the_ledger():
 
 
 def test_a_resumed_run_has_only_what_is_left_of_its_limit():
+    from test_nexus import one_call_limit
     t, c = make(lambda line, p: "1. plan" if "numbered plan" in p else GOOD)
-    w = go(t, "relay", limits={"max_usd": 0.05})
+    cap = one_call_limit(t)
+    w = go(t, "relay", limits={"max_usd": cap, "models": ["sonnet", "haiku"]})
     assert w["status"] == "paused"
     spent = nexus.ledger_spend(w["op_ids"])
     w2 = nexus.resume(t, w["run_id"], say=quiet)
-    assert w2["status"] == "paused" and nexus.ledger_spend(w2["op_ids"]) <= 0.05 + 1e-9
+    assert w2["status"] == "paused" and nexus.ledger_spend(w2["op_ids"]) <= cap + 1e-9
     assert nexus.ledger_spend(w2["op_ids"]) == spent  # no fresh $0.05
 
 
@@ -410,3 +412,17 @@ def test_old_entries_outside_the_32_day_window_still_count(monkeypatch):
     ledger.write({"kind": "settle", "res_id": "res_o", "status": "unknown"})
     monkeypatch.setattr(ledger, "_now", real_now)
     assert nexus.ledger_spend([op.op_id]) == pytest.approx(0.4)
+
+
+def test_nexus_reports_the_real_cost_not_the_reservations():
+    t, c = make(lambda line, p: GOOD)
+    w = go(t, "solo")
+    real = sum(x["cost_usd"] for x in w["tasks"] if x.get("cost_usd") is not None)
+    assert w["spent_usd"] == pytest.approx(real)
+
+
+def test_progress_lines_name_the_model_once():
+    t, c = make(lambda line, p: GOOD)
+    said = []
+    nexus.run(t, "task", "solo", check_names=["has_code"], say=said.append)
+    assert any(s.strip() == "✔ build by sonnet" for s in said)
