@@ -213,7 +213,7 @@ class Runner:
         result = self.t.ask(_prompt(self.spec, item), files=item.get("files"), system=self.spec.get("system"),
                             required_checks=runtime_required, checks_list=self.spec.get("checks", []),
                             schema=self.spec.get("schema"), max_usd=remaining, workload=workload,
-                            use_learning=False)
+                            use_learning=False, use_playbook=False)  # same instructions for every strategy
         if result.cost_usd is not None:
             self.thrift_spend += result.cost_usd
         steps = [f"{role}: {v['calls']} call(s)" for role, v in result.cost_breakdown.items()]

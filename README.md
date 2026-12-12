@@ -342,6 +342,20 @@ thrift-router benchmark review-score run    # after you mark each question accep
 ```
 
 Every strategy's whole cost counts, including outputs that failed the checks.
+## 📒 Thrift playbook: your own notes, only when they help
+
+```bash
+thrift-router playbook init                                   # a plain Markdown folder you can edit anywhere
+thrift-router playbook add "ClassRoar CSV rules" --text "Multi-answer cells are quoted, like \"1,3\"."
+thrift-router playbook ingest https://example.org/guide       # or an HTML, Markdown or text file, or a bookmarks export
+thrift-router playbook find "how do I quote a multi-answer cell"
+thrift-router playbook status                                 # tokens per question: full vs only matching notes
+```
+
+The playbook has `notes/`, `people/` and `projects/` folders and an `index.md` map (keep it under 200 lines). Before a request, Thrift scores your notes against it with its own keyword search and adds **only the index and the few best matches**, never the whole playbook. Every answer lists the notes it used (`📒 Playbook notes added: …`). Pages are fetched straight from their site and converted by Thrift's own reader; no search or embeddings service is involved. Benchmarks never add playbook notes, so every strategy gets the same instructions.
+
+The playbook is separate from Thrift memory, which keeps your chat history. Notes added to a request are sent to Claude with it.
+
 ## 🖥️ The dashboard
 
 ```bash

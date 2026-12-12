@@ -15,6 +15,7 @@ cli.py - the thrift-router command.
   thrift-router helpers --write            add Claude Code helpers on cheaper models (quick-edit, feature-work, deep-review)
   thrift-router handover                   a fresh-start handover from your latest Claude Code session (no model calls)
   thrift-router rules                      did each saved rule deliver the saving its benchmark predicted?
+  thrift-router playbook init|add|ingest   your own notes, added to a request only when they match it
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -541,6 +542,64 @@ def session_main(argv):
         print(f"   {sid[:8]}  {r['context_percent']:5.1f}% of context  seen {age} min ago  {r.get('cwd') or ''}{note}")
 
 
+def playbook_main(argv):
+    from . import playbook
+    p = argparse.ArgumentParser(prog="thrift-router playbook",
+                                description="Thrift playbook: your notes and know-how, added to a request only when "
+                                            "they match it. Plain Markdown files you can edit anywhere.")
+    sub = p.add_subparsers(dest="action", required=True)
+    i = sub.add_parser("init", help="create the playbook folder")
+    i.add_argument("--path", help="where to keep it (default: Thrift's data folder)")
+    a = sub.add_parser("add", help="add a note")
+    a.add_argument("title")
+    a.add_argument("--text", help="the note (or use --file)")
+    a.add_argument("--file", help="read the note from this file")
+    a.add_argument("--to", default="notes", choices=playbook.KINDS)
+    a.add_argument("--tags", default="", help="comma-separated tags")
+    g = sub.add_parser("ingest", help="add a web page, an HTML/Markdown/text file or a bookmarks file")
+    g.add_argument("source", help="a URL or a file")
+    g.add_argument("--to", default="notes", choices=playbook.KINDS)
+    g.add_argument("--tags", default="")
+    f = sub.add_parser("find", help="show which notes a request would use (no model calls)")
+    f.add_argument("query", nargs="+")
+    sub.add_parser("status", help="where it is, how many notes, and what it costs per question")
+    args = p.parse_args(argv)
+    tags = tuple(t.strip() for t in getattr(args, "tags", "").split(",") if t.strip())
+    try:
+        if args.action == "init":
+            root = playbook.init(args.path)
+            print(f"📒 Playbook ready: {root}\n   Add a note: thrift-router playbook add \"Title\" --text \"...\"")
+        elif args.action == "add":
+            text = Path(args.file).read_text(encoding="utf-8") if args.file else (args.text or "")
+            if not text.strip():
+                print("Give the note with --text or --file.")
+                return 1
+            print(f"✅ Added {playbook.add(args.title, text, args.to, tags)}")
+        elif args.action == "ingest":
+            for path in playbook.ingest(args.source, args.to, tags):
+                print(f"✅ Added {path}")
+        elif args.action == "find":
+            found = playbook.search(" ".join(args.query))
+            if not found:
+                print("No note matches. The request would be sent without playbook notes.")
+            for n in found:
+                print(f"   {n['score']:>5}  {n['rel']}  {n['title']}")
+        else:
+            root = playbook.folder()
+            if not (root / "index.md").exists():
+                print("No playbook yet. Create one with: thrift-router playbook init")
+                return
+            c = playbook.cost_estimate(root)
+            lines = playbook.index_lines(root)
+            print(f"📒 {root}: {c['notes']} note(s), index {lines} lines"
+                  + (" (over 200: shorten it)" if lines > playbook.INDEX_LIMIT else ""))
+            print(f"   Per question: ~{c['full_tokens']:,} tokens if loaded in full, ~{c['retrieved_tokens']:,} with "
+                  "the index plus a few matching notes (estimates).")
+    except (ValueError, OSError) as err:
+        print(f"❌ {err}")
+        return 1
+
+
 def rules_main(argv):
     from . import rules
     p = argparse.ArgumentParser(prog="thrift-router rules",
@@ -673,6 +732,8 @@ def _dispatch(argv):
         return helpers_main(argv[1:])
     if argv and argv[0] == "rules":
         return rules_main(argv[1:])
+    if argv and argv[0] == "playbook":
+        return playbook_main(argv[1:])
     if argv and argv[0] == "handover":
         return handover_main(argv[1:])
     if argv and argv[0] == "session":
