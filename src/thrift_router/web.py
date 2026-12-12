@@ -43,6 +43,9 @@ def _json_safe(obj):
 def _sensitive(folder):
     """Folders a project audit should never walk: the whole home folder, drive roots, system and key folders."""
     home = Path.home().resolve()
+    temp = Path(tempfile.gettempdir()).resolve()
+    if folder == temp or temp in folder.parents:  # temporary folders (on macOS under /private, on Windows under AppData)
+        return False
     if folder == home or folder.parent == folder or len(folder.parts) <= 2 and folder.anchor == str(folder):
         return True
     private = {".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config", "AppData", "Library", ".claude"}
@@ -189,10 +192,11 @@ def make_handler(thrift, port, project_dir=None):
             if not folder.is_dir():
                 return self._send(400, {"error": f"Folder not found: {folder}"})
             root = Path(project_dir)
-            if folder != root and root not in folder.parents and not body.get("confirm_outside"):
+            inside = folder == root or root in folder.parents  # the project you opened the page for is always allowed
+            if not inside and not body.get("confirm_outside"):
                 return self._send(409, {"error": f"{folder} is outside the project this page was opened for "
                                                  f"({root}). Confirm to scan it anyway.", "confirm": True})
-            if _sensitive(folder):
+            if not inside and _sensitive(folder):
                 return self._send(400, {"error": f"{folder} looks like a system or private folder, so it isn't scanned. "
                                                  "Open the dashboard from your project folder instead."})
             with lock:
