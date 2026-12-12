@@ -151,11 +151,11 @@ thrift-router nexus pause | resume | stop
 thrift-router nexus benchmark --spec bench.json --mode review     # one model against Nexus, on your examples
 ```
 
-- **Auto (the default) tries the cheap way first:** one cheap model, then one stronger model. Only when your checks don't verify either does a second model review the work. If the cheap model passes, Nexus stops there.
-- **Modes:** solo, relay (plan, build, check), review (an independent second model), parallel (separate parts, joined locally), consensus (independent answers compared, and agreement is not treated as proof), debate (limited rounds) and recovery (when a model fails, the unfinished task moves to the next allowed model).
+- **Auto (the default) tries the cheap way first:** one cheap model, then one stronger model, and a second model reviews the work only when your checks **fail**. If the cheap answer passes (or your checks can't decide), Nexus stops there. With no checks at all, it uses one model and says why: more models would cost more without evidence.
+- **Modes:** solo, relay (plan, build, check), review (an independent second model), parallel (independent parts, run one after another and joined locally; every part gets the shared requirements), consensus (independent answers compared, and agreement is not treated as proof), debate (limited rounds) and recovery (when a model fails, the unfinished task moves to the next allowed model).
 - **Your limits:** money (`--max-usd`, reserved before every call), rounds, number of models, allowed models (`--models haiku,sonnet`) and time (`--minutes`). On the subscription backend the token cap applies.
 - **Each model sees only its own task**, the goal and a short handover. Text from another model is passed as data, never as instructions. A model's review is recorded as an opinion. Only your checks can verify an answer.
-- **Nothing is paid for twice:** the workspace is saved after every step. A resumed run never repeats a finished task, and a task whose answer wasn't saved is only sent again with `--retry-unknown`.
+- **Nothing is paid for twice:** the workspace is saved after every step and only one process can run it. A call that is refused moves to the next allowed model; a call that times out or loses its connection may have been charged, so the run pauses and the call is only sent again with `--retry-unknown`. On resume, the money left is read from the ledger, never a fresh allowance.
 - **Claude only.** Other providers are a later, optional stage.
 
 ## 🧭 How the automatic route works (and what it doesn't do)
