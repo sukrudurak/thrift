@@ -183,7 +183,8 @@
     $(".size").innerHTML = "";
     const strong = document.createElement("strong");
     strong.textContent = `${size.label}. `;
-    $(".size").append(strong, `Covers ${size.covers}. Not covered: ${size.notCovered}. This is not your remaining allowance.`);
+    $(".size").append(strong, `Covers ${size.covers}. Not covered: ${size.notCovered}. This is not your remaining allowance. `,
+      "If older messages are missing, scroll up in the chat to load them, then reopen this panel.");
     messages.forEach((m, i) => {
       const row = document.createElement("label");
       row.className = `msg ${m.role}`;
