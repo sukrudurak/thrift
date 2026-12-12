@@ -82,6 +82,14 @@ The bundled `invoices` example (in `src/thrift_router/examples/invoices/`, a goo
 
 `thrift-router compare --inputs inputs.jsonl --models opus,sonnet` is a shortcut that treats the first model as your current setup.
 
+**From an audit finding to a benchmark.** Every audit finding has a stable id (for example `F-3a91c2d0`). For a model-choice finding, one command writes an editable draft, offline:
+
+```bash
+thrift-router benchmark draft F-3a91c2d0
+```
+
+The draft's `bench.json` marks each field as **observed** (read from your code, such as the model), **inferred** (a sensible default you can change) or **needs your input** (your real inputs with their known answers, your prompt, how often the step runs). Its `inputs.jsonl` holds three placeholders. A draft with placeholders runs only with `--demo`; a paid run refuses until you replace them. In the dashboard, the same thing is the **📝 Create benchmark** button on a finding.
+
 ## 📌 3. Adopt: saved routing rules
 
 ```bash

@@ -240,7 +240,32 @@ def compare_main(argv):
     _print_benchmark(report, folder)
 
 
+def draft_main(argv):
+    from .audit import draft
+    p = argparse.ArgumentParser(prog="thrift-router benchmark draft",
+                                description="Turn a model-choice audit finding into an editable benchmark draft. "
+                                            "Offline: nothing is sent and nothing is spent.")
+    p.add_argument("finding", help="the finding id from the audit report, e.g. F-3a91c2d0 (its start is enough)")
+    p.add_argument("--project", default=".", help="the audited project (default: this folder)")
+    p.add_argument("--audit", help="an audit's data.json (default: the newest audit of --project)")
+    p.add_argument("--out", help="folder for the draft (default: a new folder named after the finding)")
+    args = p.parse_args(argv)
+    source = Path(args.audit) if args.audit else draft.latest_audit(args.project)
+    if not source or not source.exists():
+        print("No saved audit found for this project. Run `thrift-router audit` first.")
+        return 1
+    try:
+        f = draft.find(args.finding, json.loads(source.read_text(encoding="utf-8")))
+        folder, spec = draft.write(f, args.out)
+    except ValueError as err:
+        print(f"❌ {err}")
+        return 1
+    print(draft.to_text(folder, spec))
+
+
 def benchmark_main(argv):
+    if argv and argv[0] == "draft":
+        return draft_main(argv[1:])
     p = argparse.ArgumentParser(prog="thrift-router benchmark",
                                 description="Paid unless --demo: run the same inputs through your current setup and "
                                             "alternatives (direct models, rules and the full Thrift route).")

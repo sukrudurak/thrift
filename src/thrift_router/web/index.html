@@ -56,6 +56,7 @@ h2{font-size:22px;margin:0 0 4px;letter-spacing:-.01em}
 .finding .where{font:12.5px ui-monospace,Consolas,monospace;color:var(--muted);word-break:break-all;margin-bottom:8px}
 .finding dl{margin:0;display:grid;grid-template-columns:96px 1fr;gap:4px 10px;font-size:13.5px}
 .finding dt{color:var(--muted)}.finding dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.draftOut{white-space:pre-wrap;font-size:12px;margin:8px 0 0}
 .finding .next{margin-top:10px;background:var(--soft);border-radius:9px;padding:8px 10px;font-size:13px}
 .empty{color:var(--muted);text-align:center;padding:40px 10px}
 .checks{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:10px}
@@ -243,6 +244,8 @@ $("auditRun").onclick = async () => {
           <dt>Impact</dt><dd>${esc(x.saving)}</dd>
           ${x.missing && x.missing !== "-" ? `<dt>Unknown</dt><dd>${esc(x.missing)}</dd>` : ""}</dl>
       ${x.next_test && x.next_test !== "-" ? `<div class="next">▶️ <b>Next test:</b> ${esc(x.next_test)}</div>` : ""}
+      ${x.check === 2 ? `<div class="next"><button class="draftBtn" data-id="${esc(x.id)}">📝 Create benchmark</button>
+        <span class="sub"> ${esc(x.id)} · an editable draft, offline</span><pre class="draftOut mono" hidden></pre></div>` : ""}
     </div>`).join("")}</div>` : `<div class="empty">No waste found in the recognised calls. 🎉</div>`;
   const answers = Object.entries(data.answers);
   html += `<details><summary>The 11 checks</summary><table class="checks"><tr><th>#</th><th>Answer</th><th>Evidence</th></tr>
@@ -250,6 +253,14 @@ $("auditRun").onclick = async () => {
     <details><summary>Why the audit did it this way</summary><ul>${data.why.map(w => `<li>${md(w).replace(/^<p>|<\/p>\s*$/g, "")}</li>`).join("")}</ul></details>
     <p class="sub">Full report: <a href="/api/audit-report?path=${encodeURIComponent(data.report)}" target="_blank">open report</a> · saved at <span class="mono">${esc(data.report)}</span></p>`;
   $("auditOut").innerHTML = html;
+  document.querySelectorAll(".draftBtn").forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    const out = b.parentElement.querySelector(".draftOut");
+    const {status, data: d} = await api("/api/benchmark-draft", {finding: b.dataset.id});
+    out.hidden = false;
+    out.textContent = status === 200 ? d.text : "❌ " + d.error;
+    if (status !== 200) b.disabled = false;
+  });
 };
 
 // ============================== BENCHMARK
