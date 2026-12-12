@@ -67,9 +67,17 @@ def _sensitive(folder):
                for x in system)
 
 
+def _nexus_brief(w, state):
+    live = state["nexus"].get(w["run_id"]) or {}
+    return {"id": w["run_id"], "goal": w["goal"][:120], "mode": w["mode"], "mode_used": w.get("mode_used"),
+            "status": w["status"], "spent_usd": w.get("spent_usd"), "max_usd": w["limits"]["max_usd"],
+            "tasks": len(w.get("tasks", [])), "verdict": (w.get("result") or {}).get("verdict"),
+            "started_at": w.get("started_at"), "running": bool(live.get("thread") and live["thread"].is_alive())}
+
+
 def make_handler(thrift, port, project_dir=None):
     lock = threading.Lock()  # one paid action at a time from this page
-    state = {"benchmark": None, "spec": None}
+    state = {"benchmark": None, "spec": None, "nexus": {}}  # nexus: run_id -> {"thread", "lines"}
     project_dir = str(Path(project_dir or Path.cwd()).resolve())
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     page = resources.files("thrift_router").joinpath("web/index.html").read_bytes()
@@ -107,6 +115,18 @@ def make_handler(thrift, port, project_dir=None):
                 data = thrift.report_data(int(query.get("days", ["7"])[0]))
                 return self._send(200, _json_safe({**data, "workloads": thrift.workloads, "notices": thrift.notices,
                                                    "held": ledger.held_reservations()}))
+            if url.path == "/api/nexus":
+                from . import nexus
+                return self._send(200, _json_safe({"runs": [_nexus_brief(w, state) for w in nexus.runs()[:30]],
+                                                   "demo": thrift.demo, "modes": list(nexus.MODES)}))
+            if url.path == "/api/nexus/run":
+                from . import nexus
+                w = nexus.load(query.get("id", [""])[0])
+                if not w:
+                    return self._send(404, {"error": "No Nexus run with that id."})
+                live = state["nexus"].get(w["run_id"]) or {}
+                return self._send(200, _json_safe({**w, "summary": nexus.summary(w), "lines": live.get("lines", [])[-60:],
+                                                   "running": bool(live.get("thread") and live["thread"].is_alive())}))
             if url.path == "/api/audit-report":
                 # serve a saved audit report (only files inside the Thrift audits folder)
                 from . import paths
@@ -159,6 +179,8 @@ def make_handler(thrift, port, project_dir=None):
                 return self._save_rule(body)
             if path == "/api/benchmark-draft":
                 return self._benchmark_draft(body)
+            if path.startswith("/api/nexus/"):
+                return self._nexus(path.rsplit("/", 1)[-1], body)
             return self._send(404, {"error": "not found"})
 
         def _ask(self, body):
@@ -277,6 +299,57 @@ def make_handler(thrift, port, project_dir=None):
                 return self._send(400, {"error": str(err)})
             thrift.config.setdefault("workloads", {})[name] = rule
             return self._send(200, {"saved": str(file), "name": name, "route": [r["model"] for r in rule["route"]]})
+
+        def _nexus(self, action, body):
+            """Start, resume, pause or stop a Nexus run. Runs go on in the background; the page polls."""
+            from . import nexus
+            if action in ("pause", "stop"):
+                w = nexus.load(str(body.get("id", "")))
+                if not w:
+                    return self._send(404, {"error": "No Nexus run with that id."})
+                nexus.control(w["run_id"], action)
+                return self._send(200, {"ok": True, "message": f"{w['run_id']} will {action} before its next call."})
+            if action not in ("start", "resume"):
+                return self._send(404, {"error": "not found"})
+            if not thrift.demo and not body.get("accept_paid"):
+                return self._send(402, {"error": "Nexus makes paid calls (within your limit). Tick \"I accept paid "
+                                                 "calls\" or open the dashboard with --demo to practise for free.",
+                                        "paid": True})
+            if any(v.get("thread") and v["thread"].is_alive() for v in state["nexus"].values()):
+                return self._send(409, {"error": "A Nexus run is already going from this page. Wait for it, or pause it."})
+            lines = []
+            try:
+                if action == "start":
+                    goal = str(body.get("goal") or "").strip()
+                    if not goal:
+                        return self._send(400, {"error": "Write the task first."})
+                    checks_ = [c for c in (body.get("checks") or []) if isinstance(c, str)][:10]
+                    limits = {"max_usd": float(body.get("max_usd") or nexus.LIMITS["max_usd"]),
+                              "max_rounds": int(body.get("rounds") or nexus.LIMITS["max_rounds"])}
+                    run = nexus.Run(thrift, goal, str(body.get("mode") or "auto"), limits=limits, check_names=checks_,
+                                    required=checks_, requirements=str(body.get("requirements") or ""),
+                                    say=lines.append)
+                else:
+                    w = nexus.load(str(body.get("id", "")))
+                    if not w:
+                        return self._send(404, {"error": "No Nexus run with that id."})
+                    w["retry_unknown"] = bool(body.get("retry_unknown"))
+                    run = nexus.Run(thrift, w["goal"], workspace=w, say=lines.append)
+            except (ValueError, TypeError) as err:
+                return self._send(400, {"error": str(err)})
+            run.save()
+
+            def work():
+                try:
+                    run.start()
+                except nexus.Busy as err:
+                    lines.append(f"🔒 {err}")
+                except Exception as err:  # shown on the page, never a silent failure
+                    lines.append(f"❌ {type(err).__name__}: {err}")
+            thread = threading.Thread(target=work, daemon=True)
+            state["nexus"][run.w["run_id"]] = {"thread": thread, "lines": lines}
+            thread.start()
+            return self._send(200, {"id": run.w["run_id"]})
 
         def _export(self, body):
             fmt = str(body.get("format", "md"))

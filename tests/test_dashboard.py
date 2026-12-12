@@ -52,3 +52,42 @@ def test_dashboard_refuses_requests_from_other_sites(server):
     base, _ = server
     status, _ = call(base, "/api/benchmark", {"example": "invoices"}, header=False)
     assert status == 403
+
+
+def test_nexus_tab_starts_lists_shows_and_controls_runs(server):
+    import time
+    base, t = server
+    status, data = call(base, "/api/nexus")
+    assert status == 200 and data["demo"] and "auto" in data["modes"]
+    status, started = call(base, "/api/nexus/start", {"goal": "Write a Python function that adds two numbers",
+                                                      "mode": "auto", "checks": ["has_code"], "max_usd": 0.5})
+    assert status == 200
+    rid = started["id"]
+    for _ in range(100):
+        status, run = call(base, f"/api/nexus/run?id={rid}")
+        if not run["running"] and run["status"] == "done":
+            break
+        time.sleep(0.1)
+    assert run["status"] == "done" and run["result"]["verdict"] == "verified" and run["decisions"]
+    status, data = call(base, "/api/nexus")
+    assert any(r["id"] == rid and r["status"] == "done" for r in data["runs"])
+    status, _ = call(base, "/api/nexus/pause", {"id": rid})
+    assert status == 200
+    status, err = call(base, "/api/nexus/start", {"goal": ""})
+    assert status == 400
+
+
+def test_nexus_from_the_page_needs_consent_for_paid_calls(tmp_path):
+    import threading
+    from http.server import ThreadingHTTPServer
+    from thrift_router.demo_client import DemoClient
+    t = Thrift(client=DemoClient())      # not a demo: calls would be paid
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), None)
+    port = httpd.server_address[1]
+    httpd.RequestHandlerClass = make_handler(t, port, tmp_path)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        status, data = call(f"http://127.0.0.1:{port}", "/api/nexus/start", {"goal": "x"})
+        assert status == 402 and data["paid"]
+    finally:
+        httpd.shutdown()
