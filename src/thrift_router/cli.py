@@ -12,6 +12,7 @@ cli.py - the thrift-router command.
   thrift-router --session work "..."          remember the conversation
   thrift-router --try-once --model sonnet "..."   exactly one model request, you choose what happens next
   thrift-router --backend claude-code "..."   use your Pro or Max subscription through Claude Code (no API key)
+  thrift-router helpers --write            add Claude Code helpers on cheaper models (quick-edit, feature-work, deep-review)
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -412,6 +413,35 @@ def slim_main(argv):
     print(json.dumps(r, indent=2, default=str) if args.json else slimmer.to_text(r))
 
 
+def helpers_main(argv):
+    from .audit import helpers
+    p = argparse.ArgumentParser(prog="thrift-router helpers",
+                                description="Cheaper helpers: Claude Code subagents that run simple work on Haiku, "
+                                            "ordinary work on Sonnet and careful reviews on Opus. Offline; previews "
+                                            "unless you add --write.")
+    p.add_argument("project", nargs="?", default=".", help="project folder (default: this folder)")
+    p.add_argument("--user", action="store_true", help="for all your projects (~/.claude/agents) instead of this one")
+    p.add_argument("--write", action="store_true", help="create the files (existing files are never changed)")
+    p.add_argument("--remove", action="store_true", help="delete the helpers Thrift wrote, if you haven't edited them")
+    p.add_argument("--days", type=int, default=14, help="how many days of sessions to look at (default 14)")
+    p.add_argument("--json", action="store_true", help="print the plan as JSON")
+    args = p.parse_args(argv)
+    scope = "user" if args.user else "project"
+    if args.remove:
+        removed, kept = helpers.remove(args.project, scope)
+        for f in removed:
+            print(f"🗑️ removed {f}")
+        for f in kept:
+            print(f"✋ kept {f} (you edited it)")
+        if not removed and not kept:
+            print("Nothing to remove: Thrift hasn't written any helpers here.")
+        return
+    plan = helpers.plan(args.project, scope, days=args.days)
+    written = helpers.write(plan) if args.write else None
+    print(json.dumps({**plan, "written": written}, indent=2, default=str) if args.json
+          else helpers.to_text(plan, written))
+
+
 def classroar_csv_main(argv):
     from .localtools import classroar_csv as cc
     p = argparse.ArgumentParser(prog="thrift-router classroar-csv",
@@ -488,6 +518,8 @@ def _dispatch(argv):
         return xray_main(argv[1:])
     if argv and argv[0] == "slim":
         return slim_main(argv[1:])
+    if argv and argv[0] == "helpers":
+        return helpers_main(argv[1:])
     if argv and argv[0] == "batch-resolve":
         r = argparse.ArgumentParser(prog="thrift-router batch-resolve",
                                     description="Decide a batch whose submission outcome was unknown, after checking "
