@@ -29,6 +29,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import checks, discovery, ledger, paths
 from . import files as filetools
@@ -977,6 +978,8 @@ class Thrift:
                 f"{local_ref}. Check your batches in the provider console, then run "
                 f"'thrift-router batch-resolve {local_ref} --batch-id <id>' or '... --not-accepted'.") from err
         record.update(id=batch.id, status="submitted")
+        if getattr(batch, "input_file_id", None):
+            record["input_file_id"] = batch.input_file_id  # deleted from the provider after collection
         ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id, "res_id": res_id,
                       "outcome": "accepted", "batch_id": batch.id})
         ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -1040,9 +1043,23 @@ class Thrift:
             return None
         entries = list(self.client.messages.batches.results(batch_id))  # network first, then lock briefly
         if self.backend == "openai":
+            final = self.client.messages.batches.retrieve(batch_id).final_status
             ids = [entry.custom_id for entry in entries]
-            if len(set(ids)) != len(ids) or set(ids) != set(record["items"]):
-                raise ValueError("Incomplete batch results. Reservation remains held.")
+            unknown = set(ids) - set(record["items"])
+            if len(set(ids)) != len(ids) or unknown:
+                raise ValueError("The batch results don't match what was sent. The reservation stays held.")
+            missing = set(record["items"]) - set(ids)
+            if missing and final == "completed":
+                raise ValueError("OpenAI says the batch completed, but some results are missing. The reservation "
+                                 "stays held; check the batch in the OpenAI dashboard.")
+            # an expired, cancelled or failed batch returns only the work it finished, and OpenAI charges only
+            # for that work: the rest were not run, so they are recorded as not charged and the hold is released
+            entries += [SimpleNamespace(custom_id=m, result=SimpleNamespace(type=f"not run, batch {final}"))
+                        for m in sorted(missing)]
+            if any(e.result.type == "succeeded" and getattr(e.result.message, "usage", None) is None
+                   for e in entries):
+                raise ValueError("A batch answer came back without usable usage figures, so its cost can't be "
+                                 "recorded. The reservation stays held.")
         out = Path(out_dir or f"thrift-batch-{batch_id[-8:]}")
         out.mkdir(parents=True, exist_ok=True)
         ctx = {"threshold": self.config["confidence_threshold"], "run_code": self.config["run_code"]}
@@ -1103,12 +1120,34 @@ class Thrift:
             if record.get("res_id") and not already_released and set(record["items"]) <= recorded_now:
                 self.budget.settle(record["res_id"], "released",  # the items now carry their own costs
                                    evidence="every batch item is recorded with its own cost")
+        if self.backend == "openai" and set(record["items"]) <= ledger.recorded_batch_items(batch_id):
+            self._delete_batch_files(record, batch_id)
         summary = ["# Batch results", "", f"Batch: {batch_id}", "",
                    "| Item | Name | Result | Problems | Cost |", "|---|---|---|---|---|"]
         summary += [f"| {r['id']} | {r['name']} | {r['status']} | {r['problems'] or '-'} | "
                     f"{describe_cost(r['cost_usd'])} |" for r in rows]
         (out / "_summary.md").write_text("\n".join(summary) + "\n", encoding="utf-8")
         return rows
+
+    def _delete_batch_files(self, record, batch_id):
+        """Prompts and answers sit in OpenAI's file storage until deleted (store=false doesn't cover batch files).
+        Once every item is recorded, Thrift deletes the input, output and error files, unless
+        openai_keep_batch_files is true. A failed deletion is reported, never hidden."""
+        if self.config.get("openai_keep_batch_files"):
+            return
+        data = self.client.messages.batches.retrieve(batch_id).data
+        files = [f for f in (record.get("input_file_id"), data.get("output_file_id"), data.get("error_file_id")) if f]
+        done, failed = [], []
+        for f in files:
+            try:
+                self.client.delete_file(f)
+                done.append(f)
+            except Exception as err:  # noqa: BLE001 - reported below and in the ledger
+                failed.append(f"{f} ({type(err).__name__})")
+        ledger.write({"kind": "provider_files_deleted", "batch_id": batch_id, "deleted": done, "failed": failed})
+        if failed:
+            self.notices.append("Some OpenAI batch files could not be deleted: " + ", ".join(failed)
+                                + ". Delete them in the OpenAI dashboard.")
 
     def batch_run(self, items, mode=None, step=None, prompt=None, out_dir=None, poll_seconds=30, on_event=None,
                   allow_over_budget=False):

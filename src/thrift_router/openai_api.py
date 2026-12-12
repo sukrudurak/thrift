@@ -51,6 +51,11 @@ def _text(content):
     return "\n".join(b["text"] for b in content)
 
 
+REFUSED = {400, 401, 403, 404, 409, 413, 415, 422, 429}  # answers that mean the request was not processed
+DEFAULT_TIMEOUT = 600  # seconds: reasoning models can think for minutes; a shorter limit turns paid work into "lost"
+BATCH_MAX_REQUESTS, BATCH_MAX_BYTES = 50_000, 200 * 1024 * 1024  # OpenAI's limits for one batch input file
+
+
 class Client:
     def __init__(self, key):
         self.key = key or os.environ.get("OPENAI_API_KEY")
@@ -58,6 +63,20 @@ class Client:
             raise ValueError("Set OPENAI_API_KEY for the paid OpenAI backend.")
         self.messages = self
         self.batches = Batches(self)
+        self.timeout = DEFAULT_TIMEOUT
+
+    def with_options(self, timeout=None, max_retries=None, **_):
+        """A copy with its own time limit (the core passes the caller's limit this way). No retries are made."""
+        import copy
+        c = copy.copy(self)
+        if timeout:
+            c.timeout = float(timeout)
+        c.messages = c
+        c.batches = Batches(c)
+        return c
+
+    def delete_file(self, file_id):
+        return self.request("files/" + _identifier(file_id), method="DELETE")
 
     @staticmethod
     def payload(*, model, system, messages, max_tokens):
@@ -72,18 +91,22 @@ class Client:
     def models(self):
         return sorted(m["id"] for m in self.request("models")["data"] if m["id"].startswith("gpt-"))
 
-    def request(self, path, body=None, mime="application/json", lines=False):
+    def request(self, path, body=None, mime="application/json", lines=False, timeout=None, method=None):
         if isinstance(body, dict):
             body = json.dumps(body).encode()
-        request = urllib.request.Request("https://api.openai.com/v1/" + path, data=body,
-                                         headers={"Authorization": "Bearer " + self.key, "Content-Type": mime})
+        headers = {"Authorization": "Bearer " + self.key, "Content-Type": mime}
+        for env, header in (("OPENAI_ORG_ID", "OpenAI-Organization"), ("OPENAI_PROJECT_ID", "OpenAI-Project")):
+            if os.environ.get(env):
+                headers[header] = os.environ[env]  # which organisation or project is billed (optional)
+        request = urllib.request.Request("https://api.openai.com/v1/" + path, data=body, headers=headers,
+                                         method=method)
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with urllib.request.urlopen(request, timeout=timeout or getattr(self, "timeout", DEFAULT_TIMEOUT)) as response:
                 return [json.loads(line) for line in response if line.strip()] if lines else json.load(response)
         except urllib.error.HTTPError as err:
-            if err.code in (400, 401, 403, 404, 422, 429):
+            if err.code in REFUSED:  # OpenAI refused it: not processed, nothing charged
                 err.status_code = err.code
-            raise
+            raise  # 408, 5xx and anything else after sending: the core keeps the outcome unknown
 
     @staticmethod
     def parse(data, model):
@@ -141,20 +164,28 @@ class Batches:
         endpoint = "/v1/chat/completions"
         rows = [dict(custom_id=r["custom_id"], method="POST", url=endpoint,
                      body=self.client.payload(**r["params"])) for r in requests]
+        if len(rows) > BATCH_MAX_REQUESTS:
+            raise ValueError(f"OpenAI accepts at most {BATCH_MAX_REQUESTS:,} requests in one batch. Nothing was sent.")
         boundary = uuid.uuid4().hex
         payload = (f'--{boundary}\r\nContent-Disposition: form-data; name="purpose"\r\n\r\nbatch\r\n'
                    f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="batch.jsonl"\r\n'
                    'Content-Type: application/jsonl\r\n\r\n' +
                    "".join(json.dumps(r) + "\n" for r in rows) + f"\r\n--{boundary}--\r\n")
-        upload = self.client.request("files", payload.encode(), "multipart/form-data; boundary=" + boundary)
+        data = payload.encode()
+        if len(data) > BATCH_MAX_BYTES:
+            raise ValueError("OpenAI accepts batch files of at most 200 MB. Split the batch. Nothing was sent.")
+        upload = self.client.request("files", data, "multipart/form-data; boundary=" + boundary)
         result = self.client.request("batches", dict(input_file_id=upload["id"], endpoint=endpoint,
                                                      completion_window="24h"))
-        return SimpleNamespace(id=_identifier(result["id"]))
+        return SimpleNamespace(id=_identifier(result["id"]), input_file_id=upload.get("id"))
+
+    FINAL = ("completed", "failed", "expired", "cancelled")
 
     def retrieve(self, batch_id):
         data = self.client.request("batches/" + _identifier(batch_id))
-        ended = data["status"] in ("completed", "failed", "expired", "cancelled")
-        return SimpleNamespace(processing_status="ended" if ended else data["status"], data=data)
+        ended = data["status"] in self.FINAL
+        return SimpleNamespace(processing_status="ended" if ended else data["status"], data=data,
+                               final_status=data["status"] if ended else None)
 
     def results(self, batch_id):
         data = self.retrieve(batch_id).data

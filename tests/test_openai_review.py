@@ -215,7 +215,6 @@ def _batch_http(monkeypatch, status, rows):
     monkeypatch.setattr("urllib.request.urlopen", send)
 
 
-@pytest.mark.xfail(strict=True, reason="H4: expired, cancelled or failed OpenAI batches can never be collected")
 @pytest.mark.parametrize("status", ["expired", "cancelled", "failed"])
 def test_h4_a_batch_that_ended_early_is_collected_and_the_rest_released(env, monkeypatch, tmp_path, status):
     env.setenv("OPENAI_API_KEY", "fake")
@@ -256,7 +255,6 @@ def test_h7_long_context_input_cannot_be_reserved_at_the_flat_rate(env, openai_h
         t.ask("x " * 600_000, try_once=True, model="gpt-small", max_usd=50)
 
 
-@pytest.mark.xfail(strict=True, reason="M1: the caller's time limit is ignored for OpenAI (fixed 120 s)")
 def test_m1_openai_honours_the_time_limit(env, openai_http):
     seen, _ = openai_http
     env.setenv("OPENAI_API_KEY", "fake")
