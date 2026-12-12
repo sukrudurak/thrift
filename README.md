@@ -128,6 +128,19 @@ thrift-router model-day --workflow         # a GitHub Actions workflow that chec
 
 Each saved rule's own benchmark is re-run: its pinned route against the newer model, with the usual fair-comparison rules (shared inputs, minimum cases, critical checks, "insufficient evidence"). It never spends past the Model Day budget, and **saved rules are never changed**: the report suggests the command to switch and you decide. Rules saved from now on remember their benchmark file; older rules are listed as skipped. It works with the subscription backend too.
 
+### 🧭 Thrift Agent: a cost coach
+
+```bash
+thrift-router agent "cut my costs"            # in your project folder
+```
+
+The agent works through Thrift's own steps for you: the free audit, then the most promising model-choice finding (a cheap model helps pick it), then an editable benchmark draft. When your real examples are in the draft it tests the cheaper option within `--budget` and reports, for example: *"Tested on 12 of your examples: haiku passed 12, 40% cheaper per accepted result than your current setup. Save this rule?"*
+
+- **It asks before changing anything.** Without someone at the keyboard it only prints the command to save the rule.
+- **It doesn't waste what it saves.** Its own thinking uses the cheapest model, with its own small budget (`--think-budget`, default $0.05) and a step limit, and its cost is shown apart from the benchmark's.
+- **No examples, no spending:** with placeholder inputs it stops and tells you what to fill in.
+- Every step is an ordinary command you can still run yourself.
+
 ## 🧭 How the automatic route works (and what it doesn't do)
 
 - An open-ended request is first **sorted by Haiku** (a small paid call). Haiku chooses the starting step but **doesn't answer** the request.
