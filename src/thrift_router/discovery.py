@@ -60,7 +60,7 @@ def get_models(client, cache_hours=24, force_refresh=False, cache_name="models_c
     cache_file = paths.data_dir() / cache_name
     if cache_file.exists() and not force_refresh:
         try:
-            saved = json.loads(cache_file.read_text(encoding="utf-8"))
+            saved = json.loads(paths.read_text_shared(cache_file))
             if time.time() - saved["saved_at"] < cache_hours * 3600:
                 return saved["models"]
         except (OSError, ValueError, KeyError, TypeError):

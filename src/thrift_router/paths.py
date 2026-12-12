@@ -74,10 +74,28 @@ def atomic_write_text(path, text):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
-        os.replace(tmp, path)
+        windows_retry(lambda: os.replace(tmp, path))
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
+
+
+def windows_retry(action, tries=80, wait=0.025):
+    """On Windows a file that another process has open can't be replaced or read for a moment
+    (PermissionError). Try again briefly; elsewhere this never happens."""
+    import time
+    for attempt in range(tries):
+        try:
+            return action()
+        except PermissionError:
+            if os.name != "nt" or attempt == tries - 1:
+                raise
+            time.sleep(wait)
+
+
+def read_text_shared(path):
+    """Read a file that other processes replace atomically (see atomic_write_text)."""
+    return windows_retry(lambda: Path(path).read_text(encoding="utf-8"))

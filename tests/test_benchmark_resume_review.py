@@ -168,7 +168,7 @@ def test_shared_files_are_written_atomically_and_a_bad_cache_is_ignored(tmp_path
         for _ in range(200):
             try:
                 if target.exists():
-                    json.loads(target.read_text())
+                    json.loads(paths.read_text_shared(target))
             except ValueError as e:
                 errors.append(e)
 

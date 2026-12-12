@@ -71,7 +71,7 @@ def load_readings():
     if not f.exists():
         return {}
     try:
-        return json.loads(f.read_text(encoding="utf-8"))
+        return json.loads(paths.read_text_shared(f))
     except (json.JSONDecodeError, OSError):
         return {}
 
@@ -183,9 +183,14 @@ raw = sys.stdin.read()
 try:
     limits = (json.loads(raw) or {{}}).get("rate_limits") or {{}}
     data = {{}}
-    if os.path.exists(READINGS):
-        with open(READINGS, encoding="utf-8") as f:
-            data = json.load(f)
+    for attempt in range(80):  # Windows: the file may be being replaced for a moment
+        try:
+            if os.path.exists(READINGS):
+                with open(READINGS, encoding="utf-8") as f:
+                    data = json.load(f)
+            break
+        except PermissionError:
+            time.sleep(0.025)
     now = time.time()
     for window in ("five_hour", "seven_day"):
         w = limits.get(window)
@@ -196,7 +201,15 @@ try:
     fd, tmp = tempfile.mkstemp(prefix="readings.", suffix=".tmp", dir=os.path.dirname(READINGS))
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f)
-    os.replace(tmp, READINGS)
+    for attempt in range(80):  # Windows: the file may be open in another process for a moment
+        try:
+            os.replace(tmp, READINGS)
+            break
+        except PermissionError:
+            if attempt == 79:
+                os.unlink(tmp)
+                raise
+            time.sleep(0.025)
 except Exception:
     pass  # never break the status line
 if ORIGINAL:
