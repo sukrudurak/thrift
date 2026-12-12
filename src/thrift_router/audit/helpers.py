@@ -26,6 +26,7 @@ from .scan import list_files
 from .xray import read_sessions
 
 MANIFEST = ".thrift-helpers.json"
+HELPER_FILES = {"quick-edit.md", "feature-work.md", "deep-review.md"}
 
 HELPERS = [
     {
@@ -60,7 +61,7 @@ HELPERS = [
     {
         "name": "deep-review",
         "model": "opus",
-        "tools": "Read, Grep, Glob, Bash",
+        "tools": "Read, Grep, Glob",  # no Bash: a shell could change files, so the reviewer can't
         "description": ("Use for careful read-only review of risky changes: security, money or data handling, "
                         "concurrency, migrations, public APIs, or a bug that cheaper attempts haven't fixed."),
         "body": """You review code carefully. You do not edit files.
@@ -69,7 +70,8 @@ HELPERS = [
   and tests that don't test what they claim.
 - For each finding give the file and line, a concrete failing case, and the smallest fix.
 - Rank findings by severity. Say plainly when you found nothing serious.
-- Use Bash only to read (git diff, git log, running tests); never to change files.""",
+- You can read and search files but not run commands. If a test run or a diff would settle a question,
+  say which command the main session should run.""",
     },
 ]
 
@@ -106,7 +108,10 @@ def plan(project=".", scope="project", sessions=None, days=14):
     """What --write would do. Offline: reads files and session logs, changes nothing."""
     project = Path(project).resolve()
     folder = agents_dir(project, scope)
-    configured = {it["name"] for it in setup.inventory(project, list_files(project))["items"] if it["kind"] == "agent"}
+    # plugin agents are namespaced (plugin:name), so they never clash; a user install only looks at user agents
+    sources = ("user",) if scope == "user" else ("user", "project")
+    configured = {it["name"] for it in setup.inventory(project, list_files(project))["items"]
+                  if it["kind"] == "agent" and it["source"] in sources}
     sessions = read_sessions(project, days) if sessions is None else sessions
     items = []
     for h in HELPERS:
@@ -134,12 +139,14 @@ def write(p):
         if it["action"] != "create" or path.exists():
             continue
         folder.mkdir(parents=True, exist_ok=True)
-        with path.open("x", encoding="utf-8") as f:  # "x": fails rather than overwrite a file made meanwhile
-            f.write(it["content"])
+        try:
+            with path.open("x", encoding="utf-8") as f:  # "x": never overwrite a file made meanwhile
+                f.write(it["content"])
+        except FileExistsError:
+            continue
         manifest[path.name] = _hash(it["content"])
+        manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8")  # saved after every file
         written.append(str(path))
-    if written:
-        manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return written
 
 
@@ -150,6 +157,9 @@ def remove(project=".", scope="project"):
     manifest = _read_manifest(manifest_file)
     removed, kept = [], []
     for name, digest in list(manifest.items()):
+        if name not in HELPER_FILES:  # only Thrift's own helper files, never a path from elsewhere
+            manifest.pop(name)
+            continue
         path = folder / name
         if not path.exists():
             manifest.pop(name)
@@ -175,6 +185,14 @@ def _read_manifest(f):
         return {}
 
 
+def undo_command(p):
+    import shlex
+    cmd = "thrift-router helpers --remove"
+    if p["scope"] == "user":
+        return cmd + " --user"
+    return f"{cmd} {shlex.quote(p['project'])}"
+
+
 def to_text(p, written=None):
     where = "all your projects" if p["scope"] == "user" else Path(p["project"]).name
     lines = [f"🧰 Cheaper helpers · {where}", "   Claude Code subagents that run simple work on cheaper models. "
@@ -191,12 +209,12 @@ def to_text(p, written=None):
             lines.append("   Every edit ran on the main session's model. Small edits could go to quick-edit instead.")
     if written is None:
         lines += ["", "   This is a preview. Run with --write to create the files (existing files are never changed).",
-                  "   Undo later with --remove (it deletes only files Thrift wrote and you haven't edited)."]
+                  f"   Undo later: {undo_command(p)} (it deletes only files Thrift wrote and you haven't edited)."]
     elif written:
         lines += ["", "   Next: in Claude Code, ask for example \"use quick-edit to fix the typo in README\".",
                   "   Claude Code may also pick a helper by itself when the task matches its description.",
                   "   On a subscription, helper runs share your allowance; smaller models usually use less of it "
-                  "for the same work than Opus does.", "   Undo: thrift-router helpers --remove"]
+                  "for the same work than Opus does.", f"   Undo: {undo_command(p)}"]
     else:
         lines += ["", "   Nothing was written: every helper already exists."]
     return "\n".join(lines)

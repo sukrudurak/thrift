@@ -30,7 +30,7 @@ def test_write_creates_valid_subagents_with_their_models(world):
     quick = (world / ".claude" / "agents" / "quick-edit.md").read_text()
     assert quick.startswith("---\nname: quick-edit\n") and "\nmodel: haiku\n" in quick
     review = (world / ".claude" / "agents" / "deep-review.md").read_text()
-    assert "\nmodel: opus\n" in review and "\ntools: Read, Grep, Glob, Bash\n" in review   # read-only
+    assert "\nmodel: opus\n" in review and "\ntools: Read, Grep, Glob\n" in review   # read-only: no Bash
     feature = (world / ".claude" / "agents" / "feature-work.md").read_text()
     assert "\nmodel: sonnet\n" in feature and "\ntools:" not in feature                  # all tools
 
@@ -87,3 +87,40 @@ def test_frontmatter_is_valid_yaml(world):
         meta = yaml.safe_load(f.read_text().split("---")[1])
         assert set(meta) >= {"name", "description", "model"} and ":" not in meta["name"]
         assert meta["description"].startswith("Use for")
+
+
+
+def test_a_manifest_entry_can_never_point_outside_the_helpers(world):
+    folder = world / ".claude" / "agents"; folder.mkdir(parents=True)
+    victim = world / "notes.txt"; victim.write_text("keep me")
+    (folder / helpers.MANIFEST).write_text(json.dumps({"../../notes.txt": helpers._hash("keep me")}))
+    helpers.remove(world)
+    assert victim.exists()
+
+
+def test_user_install_ignores_project_agents(world):
+    helpers.write(helpers.plan(world, sessions=[]))                     # project helpers first
+    p = helpers.plan(world, scope="user", sessions=[])
+    assert all(i["action"] == "create" for i in p["items"])
+
+
+def test_a_file_made_meanwhile_is_skipped_and_the_rest_can_still_be_undone(world, monkeypatch):
+    p = helpers.plan(world, sessions=[])
+    (world / ".claude" / "agents").mkdir(parents=True)
+    real_open = type(world).open
+
+    def racing_open(self, mode="r", *a, **k):
+        if self.name == "feature-work.md" and mode == "x":
+            raise FileExistsError(self)
+        return real_open(self, mode, *a, **k)
+    monkeypatch.setattr(type(world), "open", racing_open)
+    written = helpers.write(p)
+    assert len(written) == 2
+    monkeypatch.undo()
+    removed, _ = helpers.remove(world)
+    assert len(removed) == 2
+
+
+def test_undo_command_keeps_scope_and_project(world):
+    assert helpers.undo_command(helpers.plan(world, scope="user", sessions=[])).endswith("--remove --user")
+    assert str(world) in helpers.undo_command(helpers.plan(world, sessions=[]))

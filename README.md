@@ -253,7 +253,7 @@ It adds three Claude Code subagents, each on its own model, so simple work doesn
 |---|---|---|
 | `quick-edit` | Haiku | a typo, a rename, a one-function fix, formatting |
 | `feature-work` | Sonnet | ordinary features and bug fixes |
-| `deep-review` | Opus | careful, read-only review of risky changes |
+| `deep-review` | Opus | careful, read-only review of risky changes (it can read and search, not run commands) |
 
 Ask for one by name ("use quick-edit to fix the typo in README"), or let Claude Code pick one when the task matches its description. Works on a Pro or Max subscription with no API key. Helper runs share your allowance; smaller models usually use less of it for the same work.
 
