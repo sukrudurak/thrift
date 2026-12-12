@@ -89,6 +89,7 @@ class Result:
     backend: str = "api"                # "api" (money) or "claude-code" (subscription allowance, not charged)
     api_equivalent_usd: float = None    # claude-code: what the same tokens would cost on the API (not charged)
     next_steps: list = field(default_factory=list)  # Try once: what failed and what you can do next
+    playbook_notes: list = field(default_factory=list)  # Thrift playbook notes added to this request
 
     def __str__(self):
         return self.answer
@@ -474,7 +475,8 @@ class Thrift:
 
     def ask(self, prompt, mode=None, files=None, session=None, save_as=None, allow_over_budget=False,
             on_event=None, workload=None, required_checks=None, checks_list=None, expected=None,
-            schema=None, max_usd=None, system=None, use_learning=True, try_once=False, model=None):
+            schema=None, max_usd=None, system=None, use_learning=True, try_once=False, model=None,
+            use_playbook=True):
         """
         Answer one request and account for every paid call it makes.
 
@@ -585,7 +587,14 @@ class Thrift:
 
         # 2 and 3. answer, check, retry or move up
         history = sess.history() if sess else []
-        system_text = (system + CONFIDENCE_RULE) if system else self._system_prompt(sess.system_note() if sess else "")
+        notes_text, notes_used = "", []
+        if use_playbook:
+            from . import playbook
+            notes_text, notes_used = playbook.context_for(prompt, cfg)
+            if notes_used:
+                emit(f"📒 Playbook notes added: {', '.join(notes_used)}")
+        system_text = ((system + notes_text + CONFIDENCE_RULE) if system else
+                       self._system_prompt((sess.system_note() if sess else "") + notes_text))
         ctx = {"threshold": cfg["confidence_threshold"], "run_code": cfg["run_code"],
                "expected": expected, "schema": schema}
         current, index = request, start_index
@@ -675,7 +684,7 @@ class Thrift:
                       "final_model": short_name(model), "final_model_id": actual_id, "status": status,
                       "cost_usd": cost, "cost_complete": op.complete})
 
-        notes = [n for n in (reason, learned_note) if n]
+        notes = [n for n in (reason, learned_note, f"playbook: {', '.join(notes_used)}" if notes_used else "") if n]
         label = f"🔹 {short_name(model)} · {effort or 'default'} · {task_type} task · step {rung['step']} · {status}"
         if try_once:
             label = "✋ Try once · " + label[2:]
@@ -694,6 +703,7 @@ class Thrift:
                       pricing_version=self.prices.get("_version"),
                       latency_ms=int((time.monotonic() - started) * 1000),
                       try_once=try_once, next_steps=_next_steps(results) if try_once else [],
+                      playbook_notes=notes_used,
                       backend=self.backend,
                       api_equivalent_usd=(round(sum(c.get("api_equivalent_usd") or 0 for c in op.calls), 6)
                                           if self.backend == "claude-code" else None))

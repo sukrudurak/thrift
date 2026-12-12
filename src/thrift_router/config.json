@@ -55,6 +55,12 @@
     ],
     "_note": "strict: before every paid call Thrift reserves an upper bound and stops if it could pass a limit, or if the cost can't be bounded (unknown price or input size)."
   },
+  "playbook": {
+    "enabled": false,
+    "path": null,
+    "max_notes": 3,
+    "_note": "Your own notes: Thrift adds only the index and the few notes that match a request. Set up with: thrift-router playbook init"
+  },
   "memory": {
     "keep_recent_messages": 6,
     "summarise_after_chars": 12000
