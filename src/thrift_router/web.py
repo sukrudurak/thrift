@@ -111,6 +111,8 @@ def make_handler(thrift, port, project_dir=None):
                 return self._benchmark(body)
             if path == "/api/save-rule":
                 return self._save_rule(body)
+            if path == "/api/benchmark-draft":
+                return self._benchmark_draft(body)
             return self._send(404, {"error": "not found"})
 
         def _ask(self, body):
@@ -146,11 +148,25 @@ def make_handler(thrift, port, project_dir=None):
                 except (BudgetExceeded, CannotEnforceBudget, SystemExit) as err:
                     return self._send(402, {"error": str(err)})
                 run_dir, previous = write_report(data)
+                state["audit"] = data
             return self._send(200, _json_safe({
                 "findings": data["findings"], "answers": data["answers"], "plan": data["plan"],
                 "calls": len(data["calls"]), "setup": data["setup"]["ranked"], "why": data["why"],
                 "measurement": data.get("measurement"), "report": str(run_dir / "report.html"),
                 "previous": previous["time"] if previous else None, "project": str(folder.resolve())}))
+
+        def _benchmark_draft(self, body):
+            from .audit import draft
+            data = state.get("audit")
+            if not data:
+                return self._send(400, {"error": "Run an audit first."})
+            try:
+                f = draft.find(str(body.get("finding", "")), data)
+                out = Path(data["project"]) / f"thrift-bench-{f['id'].lower()}"
+                folder, spec = draft.write(f, out)
+            except ValueError as err:
+                return self._send(400, {"error": str(err)})
+            return self._send(200, {"folder": str(folder), "text": draft.to_text(folder, spec)})
 
         def _benchmark(self, body):
             from .benchmark import example_path, load_spec, run_benchmark

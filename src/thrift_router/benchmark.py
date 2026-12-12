@@ -422,6 +422,13 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
     inputs = spec["inputs"]
     if not inputs:
         raise ValueError("The benchmark has no inputs.")
+    from .audit.draft import still_placeholder
+    left, base = still_placeholder(spec)
+    if (left or base) and not t.demo:  # a draft's placeholders would be paid for and prove nothing
+        raise ValueError("This benchmark is still a draft: "
+                         + (f"replace the placeholder inputs ({', '.join(map(str, left))}) with real ones" if left else "")
+                         + (" and " if left and base else "") + ("set the baseline model" if base else "")
+                         + ". Nothing was sent. (--demo runs it free with simulated answers.)")
     strategies = list(spec["strategies"])
     baseline = spec.get("baseline") or {}
     if "baseline" in strategies and not baseline:

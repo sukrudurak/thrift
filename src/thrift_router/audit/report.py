@@ -165,6 +165,8 @@ def run_audit(project=".", do_measure=True, measure_model=None, cap_usd=0.10, on
 
     findings = _merge(findings)
     findings.sort(key=lambda f: (RISK_ORDER.get(f["risk"], 3), -f["score"]))
+    from .draft import with_ids
+    with_ids(findings)  # stable ids: `thrift-router benchmark draft ID` builds a benchmark from one
     data = {"project": str(project), "time": datetime.now().isoformat(timespec="seconds"),
             "seconds": round(time.time() - started, 1), "plan": plan, "cli": cli, "measurement": meas,
             "headless": headless, "setup": {k: v for k, v in inv.items() if k != "findings"},
@@ -232,11 +234,14 @@ def to_markdown(d, previous=None):
 
     L += ["## 💡 Findings (no-risk fixes first, then biggest saving)", ""]
     if d["findings"]:
-        rows = [(i, ("🔬 " if f.get("kind") == "investigate" else "") + f["issue"], f["where"], f["evidence"],
-                 f.get("confidence", "-"), f["fix"], f["saving"], f["risk"], f.get("next_test", "-"))
+        rows = [(i, f.get("id", "-"), ("🔬 " if f.get("kind") == "investigate" else "") + f["issue"], f["where"],
+                 f["evidence"], f.get("confidence", "-"), f["fix"], f["saving"], f["risk"], f.get("next_test", "-"))
                 for i, f in enumerate(d["findings"], 1)]
-        L += [_table(rows, ["#", "Issue", "Where", "Evidence", "Confidence", "Fix", "Potential impact",
+        L += [_table(rows, ["#", "Id", "Issue", "Where", "Evidence", "Confidence", "Fix", "Potential impact",
                             "Risk to quality", "Next test"]), ""]
+        if any(f.get("check") == 2 for f in d["findings"]):
+            L += ["**Model-choice findings can become a benchmark:** `thrift-router benchmark draft ID` writes an "
+                  "editable draft (offline, nothing spent).", ""]
         L += ["🔬 = worth investigating: the saving is a hypothesis until the next test confirms it.", "",
               "**Confidence**: high = seen in the call itself; medium = followed to a constant or a clear pattern; "
               "low = a file-level clue, a wrapper or a variable the audit can't follow.", "",
@@ -348,7 +353,8 @@ def summary_text(d, run_dir):
     lines = ["", f"📋 {len(d['findings'])} finding(s), sorted: no-risk fixes first, then biggest saving"]
     for i, f in enumerate(d["findings"][:8], 1):
         tag = "investigate" if f.get("kind") == "investigate" else f["risk"]
-        lines.append(f"  {i}. [{tag} · {f.get('confidence', '-')} confidence] {f['issue']} - {f['where'][:55]}")
+        lines.append(f"  {i}. {f.get('id', '')} [{tag} · {f.get('confidence', '-')} confidence] {f['issue']} - "
+                     f"{f['where'][:55]}")
     if len(d["findings"]) > 8:
         lines.append(f"  ... and {len(d['findings']) - 8} more in the report")
     m = d.get("measurement")
