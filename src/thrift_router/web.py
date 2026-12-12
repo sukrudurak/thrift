@@ -11,6 +11,7 @@ web server. Paid actions are labelled on the page.
 
 import base64
 import json
+import os
 import re
 import tempfile
 import threading
@@ -40,20 +41,31 @@ def _json_safe(obj):
     return json.loads(json.dumps(obj, default=str))
 
 
+PRIVATE_PARTS = {".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config", "appdata", "library", ".claude",
+                 ".docker", ".netrc", ".password-store", "keychains"}
+
+
 def _sensitive(folder):
-    """Folders a project audit should never walk: the whole home folder, drive roots, system and key folders."""
-    home = Path.home().resolve()
+    """Folders a project audit should never walk: any private folder anywhere in the path (checked
+    first, so a temporary folder doesn't excuse it), the whole home folder, drive roots and system
+    folders. Names are compared without case, as Windows and macOS do."""
+    folder = Path(folder)
     temp = Path(tempfile.gettempdir()).resolve()
-    if folder == temp or temp in folder.parents:  # temporary folders (on macOS under /private, on Windows under AppData)
+    in_temp = folder == temp or temp in folder.parents
+    # inside the temporary folder only the part below it counts (Windows keeps it under AppData)
+    parts = folder.relative_to(temp).parts if in_temp else folder.parts
+    if any(part.casefold() in PRIVATE_PARTS for part in parts):
+        return True
+    home = Path.home().resolve()
+    if folder == home or folder.parent == folder:
+        return True
+    if in_temp:  # an ordinary temporary folder (macOS keeps them under /private)
         return False
-    if folder == home or folder.parent == folder or len(folder.parts) <= 2 and folder.anchor == str(folder):
-        return True
-    private = {".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config", "AppData", "Library", ".claude"}
-    system = [Path(p) for p in ("/etc", "/usr", "/bin", "/sbin", "/var", "/System", "/private",
-                                "C:/Windows", "C:/Program Files", "C:/Program Files (x86)")]
-    if any(part in private for part in folder.parts):
-        return True
-    return any(folder == s or s in folder.parents for s in system if s.exists())
+    norm = os.path.normcase(str(folder))
+    system = ("/etc", "/usr", "/bin", "/sbin", "/var", "/system", "/private", "c:\\windows", "c:\\program files",
+              "c:\\program files (x86)")
+    return any(norm == os.path.normcase(x) or norm.startswith(os.path.normcase(x).rstrip("\\/") + os.sep)
+               for x in system)
 
 
 def make_handler(thrift, port, project_dir=None):

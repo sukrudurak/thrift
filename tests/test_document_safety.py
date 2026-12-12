@@ -238,3 +238,36 @@ def test_the_word_file_opens_in_a_real_reader_and_keeps_its_text(tmp_path):
     out = exporters.export(long_markdown(), tmp_path / "long.docx")
     text = "\n".join(p.text for p in docx.Document(str(out)).paragraphs)
     assert "PARA-END" in text and "CODE-END" in text and "FINAL-MARKER" in text
+
+
+# ---------------------------------------------------------------- follow-up review: private names first
+
+def test_a_private_folder_inside_a_temporary_folder_is_still_refused(tmp_path):
+    for name in (".ssh", ".SSH", "AppData", ".aws"):
+        target = tmp_path / "deep" / name
+        target.mkdir(parents=True)
+        assert web._sensitive(target.resolve()), name
+
+
+def test_an_ordinary_temporary_project_is_allowed(tmp_path):
+    (tmp_path / "proj").mkdir()
+    assert not web._sensitive((tmp_path / "proj").resolve())
+
+
+def test_a_confirmed_audit_of_a_private_temporary_folder_is_refused(server, tmp_path_factory):
+    base, _ = server
+    private = tmp_path_factory.mktemp("box") / ".ssh"
+    private.mkdir()
+    (private / "a.py").write_text("print(1)\n")
+    status, _ = call(base, "/api/audit", {"project": str(private), "confirm_outside": True})
+    assert status == 400
+
+
+def test_a_temporary_folder_under_appdata_is_judged_by_its_own_part(monkeypatch, tmp_path):
+    temp = tmp_path / "Users" / "me" / "AppData" / "Local" / "Temp"     # how Windows lays it out
+    (temp / "proj").mkdir(parents=True)
+    (temp / "x" / ".ssh").mkdir(parents=True)
+    monkeypatch.setattr(web.tempfile, "gettempdir", lambda: str(temp))
+    assert not web._sensitive((temp / "proj").resolve())
+    assert web._sensitive((temp / "x" / ".ssh").resolve())
+    assert web._sensitive((tmp_path / "Users" / "me" / "AppData" / "Roaming").resolve())
