@@ -682,7 +682,7 @@ class Thrift:
         ledger.write({"kind": "request", "op_id": op.op_id, "task_type": task_type, "mode": mode,
                       "workload": workload, "start_step": start_step, "final_step": rung["step"],
                       "final_model": short_name(model), "final_model_id": actual_id, "status": status,
-                      "cost_usd": cost, "cost_complete": op.complete})
+                      "cost_usd": cost, "cost_complete": op.complete, "playbook_notes": len(notes_used)})
 
         notes = [n for n in (reason, learned_note, f"playbook: {', '.join(notes_used)}" if notes_used else "") if n]
         label = f"🔹 {short_name(model)} · {effort or 'default'} · {task_type} task · step {rung['step']} · {status}"

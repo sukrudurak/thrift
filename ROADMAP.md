@@ -97,7 +97,7 @@ Where each planned feature works:
   - Thrift chooses it only when it wins: before running, it estimates the cost and time of long-context (with prompt caching where supported) and of retrieval, picks the cheaper one unless you force `--mode long|retrieve`, and shows both estimates in the decision label.
   - Context limits are detected automatically. No model names or limits are hard-coded.
   - Claude only: no third-party model providers.
-- [ ] **15. Thrift playbook and long-context in reports.** Both appear in the cost report and the audit, for example: *"This playbook would cost X tokens per question if loaded in full, Y with retrieval."* Tests use fake models only, and the README gets "Thrift playbook" and "Long-context mode" sections. Work happens on a branch called `playbook-and-long-context`, with nothing pushed or published.
+- [x] **15. Thrift playbook and long-context in reports.** *(Built 12 December 2026, 0.19.0.)* Both appear in the cost report and the audit, for example: *"This playbook would cost X tokens per question if loaded in full, Y with retrieval."* Tests use fake models only, and the README gets "Thrift playbook" and "Long-context mode" sections. Work happens on a branch called `playbook-and-long-context`, with nothing pushed or published.
 
 ## 🧪 Live test
 

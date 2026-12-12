@@ -328,7 +328,23 @@ def report_data(prices, budget, days=7):
              for i in range(min(days, 31) - 1, -1, -1)]
     reported = sum(e["cost_usd"] for e in known if str(e.get("cost_source", "")).startswith("provider-reported"))
     estimated = sum(e["cost_usd"] for e in known if e.get("cost_kind") == "estimate")
+    # long-context questions (thrift-router read): by how they were read
+    read_ops = {e["op_id"]: e.get("mode", "?") for e in entries if e.get("kind") == "op" and e.get("op_kind") == "read"}
+    reads = {}
+    for e in calls:
+        mode = read_ops.get(e.get("op_id"))
+        if mode:
+            r = reads.setdefault(mode, {"questions": set(), "calls": 0, "cost": 0.0, "unknown": 0})
+            r["questions"].add(e["op_id"])
+            r["calls"] += 1
+            if e.get("cost_usd") is None:
+                r["unknown"] += 1
+            else:
+                r["cost"] += e["cost_usd"]
+    reads = {m: {**r, "questions": len(r["questions"]), "cost": round(r["cost"], 6)} for m, r in reads.items()}
+    with_notes = sum(1 for r in requests if r.get("playbook_notes"))
     return {
+        "reads": reads, "requests_with_playbook_notes": with_notes,
         "days": days, "requests": len(requests), "calls": len(calls) - len(sub), "total_cost": round(total, 6),
         "subscription": subscription,
         "provider_reported_cost": round(reported, 6), "estimated_cost": round(estimated, 6),
@@ -389,6 +405,22 @@ def build_report(prices, budget, days=7):
                   f"  Thrift's calculated cost (all calls):          ${total:.4f}",
                   "  A direct Opus call would have used a different number of tokens and might have",
                   "  answered differently. Use `thrift-router compare` for a real comparison."]
+    try:
+        from . import paths, playbook
+        cfg = paths.load_config()
+        if playbook.enabled(cfg):
+            c = playbook.cost_estimate(playbook.folder(cfg))
+            lines += ["", "📒 PLAYBOOK",
+                      f"  {c['notes']} note(s). Loaded in full it would add ~{c['full_tokens']:,} tokens to every question; "
+                      f"with retrieval (index + a few notes) ~{c['retrieved_tokens']:,} (estimates).",
+                      f"  Requests that used playbook notes: {d.get('requests_with_playbook_notes', 0)} of {d['requests']}"]
+    except Exception:
+        pass
+    if d.get("reads"):
+        lines += ["", "📚 LONG-CONTEXT QUESTIONS (thrift-router read)"]
+        for mode, r in sorted(d["reads"].items()):
+            unk = f" (+{r['unknown']} with unknown cost)" if r["unknown"] else ""
+            lines.append(f"  {mode:<9} {r['questions']} question(s), {r['calls']} call(s), ${r['cost']:.4f}{unk}")
     sub = d.get("subscription") or {}
     if sub.get("runs"):
         lines += ["", "🎟️ SUBSCRIPTION (Claude Code backend: not charged in dollars)",
