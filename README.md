@@ -170,7 +170,18 @@ thrift-router nexus guests list | disable chatgpt
 - **Privacy first:** turning it on shows a warning and needs your yes. When ChatGPT takes part, that run's goal, requirements and the other models' answers go to OpenAI under OpenAI's terms.
 - **Two ways in:** `--via codex` uses your ChatGPT plan through the [Codex CLI](https://github.com/openai/codex) (install it and sign in first). Thrift runs it in an empty read-only folder and removes API key variables, so it never falls back to a paid key. `--via api --model M --price-in X --price-out Y` uses your `OPENAI_API_KEY`, paid per call: you give the prices because Thrift can't read OpenAI's tariffs, and every call is reserved against your Nexus limit first. A ChatGPT plan doesn't include API access.
 - **What it does:** in review, debate and auto modes ChatGPT is the independent reviewer (a different provider is the most independent view). In consensus it adds one more independent answer. Claude always builds, and your checks still decide.
-- **Accounted like everything else:** outside runs count towards `--max-models`, appear in their own "Outside models" part of the report, and a lost answer is never repeated automatically. An answer that comes back without usage (or with counts that don't make sense), or a Codex run that ends without saying what it used, is recorded as unknown, never as free, and a run pauses rather than sending it again. On the dashboard, paid actions take turns: a question, audit or benchmark waits up to two seconds for a running Nexus run, then says the page is busy. If you turn ChatGPT off before resuming, its task moves to a Claude model.
+- **Accounted like everything else:** outside runs count towards `--max-models`, appear in their own "Outside models" part of the report, and a lost answer is never repeated automatically. An answer that comes back without usage (or with counts that don't make sense), or a Codex run that ends without saying what it used, is recorded as unknown, never as free, and a run pauses rather than sending it again. On the dashboard, live paid actions take turns: a question, audit or benchmark waits up to two seconds for a running Nexus run, then says the page is busy. Practice (demo) runs don't need a turn and never touch the live ledger.
+
+#### ⏳ Settling an unknown outcome
+
+When a provider may have charged a call but Thrift couldn't find out how much (a lost answer, missing usage), the full reserved amount stays counted against your limits. Once you know the real figure, for example from the provider's usage page:
+
+```bash
+thrift-router reconcile                                      # what is waiting
+thrift-router reconcile res_abc123 0.0042 --source "OpenAI usage page"
+```
+
+Each reservation is settled once: repeating the same settlement does nothing, and a different answer is refused. If you turn ChatGPT off before resuming, its task moves to a Claude model.
 - **Status:** built and tested offline in 0.27.0 (reviewed and fixed in 0.27.1 and 0.27.2) with fake Codex and API responses. Not yet tried live.
 
 ## 🧭 How the automatic route works (and what it doesn't do)
@@ -296,7 +307,8 @@ thrift-router --backend claude-code benchmark --example classroar-bingo
 With `--backend claude-code`, Thrift sends each request through `claude -p` on your Claude subscription. Routing, checks, benchmarks, Try once, saved rules and the allowance pause all work the same way.
 
 - **Not charged:** calls use your subscription allowance, not money. Reports show the tokens and the *API-equivalent* cost Claude Code reports, labelled "not charged".
-- **Benchmarks compare allowance use:** when every strategy runs on the subscription, the recommendation goes to the most reliable strategy that used the least allowance, estimated from the API-equivalent cost (which weighs bigger models more). Plain token counts are only a fallback, because a token on Opus uses more allowance than a token on Haiku.
+- **Benchmarks compare allowance use:** when every strategy runs on the subscription, the recommendation goes to the most reliable strategy that used the least allowance, estimated from the API-equivalent cost (which weighs bigger models more). Plain token counts are only a fallback, because a token on Opus uses more allowance than a token on Haiku. If any run didn't report its usage, that strategy's allowance use is unknown: it is never treated as zero and can't win the ranking ("insufficient evidence on allowance").
+- **Unknown is never zero:** a run that ends without reporting usage is shown as "usage unknown" in the CLI, the report ("Runs with unknown usage", tokens marked "measured runs only"), the dashboard and Nexus. Its token hold keeps counting against your daily cap.
 - **A token cap instead of a money budget:** `subscription.max_tokens_per_day` in your settings (default 1,000,000). Thrift stops before a run once the tokens used or held today reach it. It is best-effort: `claude -p` has no output limit, so one run can go a little past the cap. API-key and cloud billing variables are removed from each run, settings files are not loaded and hooks are off, so a run can only use your subscription sign-in. Files and images, and batches, still need the API.
 - **Newest models by family:** Thrift asks for "haiku", "sonnet" or "opus" and records the exact model id from each reply.
 - **One clean run per call:** no tools, no MCP servers, no slash commands, no saved session. Whether Claude Code makes extra calls inside a run can't be seen from outside, so Try once promises one Thrift-started attempt on this backend.

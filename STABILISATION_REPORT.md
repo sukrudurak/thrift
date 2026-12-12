@@ -363,3 +363,83 @@ Sources: ChatGPT's review comments on [PR #29](https://github.com/sukrudurak/thr
 - **CI:** Windows, macOS and Ubuntu on Python 3.10 and 3.13, plus the documents job. Results are on the pull request.
 - **Not performed:** live OpenAI or Codex calls (no permission and no sign-in); live dashboard use on Windows.
 - **Known, unrelated to these findings:** in `--demo`, a Nexus review says "review invalid" because the demo client's review reply isn't JSON. It happens on main too. It's a demo-only wording issue and was left alone, since this release adds no features.
+
+## 0.27.2, review 6: financial integrity, ledger isolation and provider accounting
+
+ChatGPT reviewed 0.27.1 (commit 5771c31) and found H01 and H03 only partly resolved and M03 outstanding. This branch (`fix/review-6-financial-integrity`) builds on the earlier 0.27.2 work (PR #37) and supersedes it. References: [PR #29 review](https://github.com/sukrudurak/thrift/pull/29#issuecomment-7654129170), [PR #35 review](https://github.com/sukrudurak/thrift/pull/35#issuecomment-7655533090), [PR #36](https://github.com/sukrudurak/thrift/pull/36). **Not merged or published. Independent verification by ChatGPT has not happened yet**, so nothing below is "independently verified".
+
+### Reproduced first
+The new tests in `tests/test_financial_integrity.py` were run against PR #37's code before the fix. 19 of 25 failed, including: a live Nexus run beside a demo benchmark (library level, not just the dashboard), a live agent beside a demo job, a reservation whose settlement moved when the default changed mid-call, duplicate and conflicting settlements, untrustworthy amounts recorded as costs, unknown usage winning a ranking, Model Day calling unknown allowance "the same", and a Nexus task with unknown usage recorded as 0 tokens. All 25 pass now.
+
+### H01 (high): global ledger concurrency and isolation. **Fixed and tested.**
+- **Problem:** the ledger was chosen by a process-wide variable. `Thrift(demo=True)` and the dashboard changed it, so a demo job could move a live job's records. 0.27.1's test checked object isolation, not ledger records.
+- **Root cause:** ledger selection was ambient global state, not something an operation owned.
+- **Architectural correction:**
+  - Each `Thrift` has a fixed `ledger_name` and a `ledger.Books(name)` object, which is handed to its `Budget`. Reservations, settlements and spend checks always use that ledger.
+  - Every `Thrift` method and every Nexus `Run` method runs pinned to its object's ledger (`ledger.pin_methods`). So do outside-model calls, agent runs, Model Day, benchmarks (demo or live from their own arguments) and audit test calls (always live) (`ledger.pinned_to`).
+  - The pin is thread-local and restored in `finally`, so exceptions can't leave a thread on the wrong ledger. Worker threads re-pin at every method call.
+  - The module default is only a fallback for code outside any job, such as a `--demo` report. A demo `Thrift` created inside a pinned job never changes it.
+  - Existing ledger files are unchanged. On the dashboard, live paid actions still take turns, as PR #29 asked. Demo actions no longer need a turn, so no global lock blocks them.
+- **Files:** `ledger.py`, `core.py`, `nexus.py`, `guests.py`, `agent.py`, `modelday.py`, `benchmark.py`, `audit/report.py`, `web.py`, `cli.py`.
+- **Tests (barriers and events, no sleeps; all read ledger files and balances):**
+  - Live Nexus beside a demo benchmark.
+  - Live agent beside a demo job.
+  - Two live Nexus runs in flight at the same moment, each spend equal to its own calls.
+  - Two demo jobs at once.
+  - A reservation, its settlement and its call staying in one ledger while another job switches the default and finishes.
+  - An exception inside a demo job.
+  - Stopping a background run mid-call (every reservation settled in its own ledger).
+  - An interrupted call surviving a restart (held, counted, not re-sent).
+  - The dashboard: a demo benchmark beside a live call in flight, one admission out of four, lock recovery after a crash and after a rejected start, pause and stop during a run, and a live question waiting its turn.
+- **Limitation:** subprocess safety relies on the ledger file lock (unchanged). Each process pins its own jobs, and child processes start with the default.
+- **Commits:** 5979fc2, 5c73c65, 62d6563.
+
+### H03 (high): invalid OpenAI usage accounting. **Fixed and tested.**
+- **Problem:** malformed, negative, wrongly typed or non-object answers weren't fully protected and could throw before recording.
+- **Correction:**
+  - One validation path for all providers. `accounting.trusted_usage` and `guests._count` accept only whole numbers of zero or more, so bools, text, fractions, NaN, infinity, arrays, objects, missing fields and impossible cached counts are all refused. Prices, reservations and settlements must be finite non-negative amounts (`_money`).
+  - Untrustworthy figures are never turned into 0. They become `unknown` and the reservation stays counted.
+  - Outcome states recorded: confirmed (settled), confirmed zero (released, for HTTP refusals, Codex that never started, or Codex stopping before a turn), unknown expenditure (`no_usage`, `invalid_response`), unknown execution outcome (`lost`), and awaiting reconciliation (an `unknown` settlement listed by `thrift-router reconcile`).
+  - Settlement is idempotent: the same settlement again is a no-op, and a different one raises `SettlementConflict`. An unknown outcome is settled only by `reconcile()` (amount and source) or with recorded evidence.
+  - OpenAI's request id is kept for reconciliation. A usable answer with unknown cost is kept and marked. A run pauses on unknown outcomes and needs `--retry-unknown` to resend.
+- **Files:** `guests.py`, `accounting.py`, `ledger.py`, `core.py`, `nexus.py`, `cli.py`.
+- **Tests:**
+  - All 17 requested scenarios: missing usage, empty usage, missing counts, negative, text, bool, NaN and infinity, invalid cached counts, invalid JSON, arrays and other non-objects, connection loss, timeout after dispatch, confirmed usage, cost above the reservation, duplicate and conflicting settlement, restart with unresolved reservations (`reconcile` lists and settles after a fresh start), and resume after an uncertain operation.
+  - Also: nested counts, invalid prices and amounts, and HTTP classification.
+- **Limitation:** only simulated OpenAI responses. No live OpenAI call has been made.
+- **Commits:** 62d6563, 084b8a1 (and c4b07c3 from PR #37).
+
+### M03 (medium): successful Codex responses without usage. **Fixed and tested; live Codex format awaiting verification.**
+- **Problem:** a success without usage didn't clearly record unknown allowance use.
+- **Correction:**
+  - Success and measurement are separate. A successful run is kept and never resent, with `usage_unknown`. When some counts are valid, they are kept as partial usage (`usage_partial`).
+  - Unknown usage makes a strategy's tokens and API-equivalent unknown, never smaller, so it can't win a ranking ("insufficient evidence on allowance").
+  - Model Day says unknown instead of "the same". Result totals are `None` instead of a smaller sum.
+  - Subscription token holds stay counted for unmeasured Claude Code runs, so the daily cap (Subscription Saver's money-free guard) stays conservative.
+  - The CLI, report, dashboard and Nexus summary all say "usage unknown". API-equivalent dollars are only ever labelled as an estimate of allowance, never as money.
+- **Files:** `guests.py`, `core.py`, `accounting.py`, `benchmark.py`, `modelday.py`, `ledger.py`, `nexus.py`, `cli.py`, `web.py`, `web/index.html`.
+- **Tests:** complete, missing, partial and malformed usage; failure without usage; a partial stream then termination; a benchmark and a ranking with unknown usage; Model Day; the token cap with unmeasured runs; CLI, report and dashboard reporting; and a Nexus task with unknown usage that isn't resent on resume.
+- **Limitation:** Codex's real `--json` event names haven't been seen live. That needs your ChatGPT sign-in.
+- **Commits:** 62d6563, 084b8a1.
+
+### Cross-provider audit
+- **Claude API, Claude Code, OpenAI and Codex** now share `trusted_usage`, `_money`, `Budget.settle` and `Budget.reconcile`, and the same outcome names. Unknown is never zero for money or allowance.
+- **Nexus, agent, Model Day, benchmarks, the dashboard and the CLI** read the same entries, so they inherit the rules, and each is pinned to its own ledger.
+- **Workspace recovery** keeps its reservations (reserve, settle and call share one ledger), and "sent" tasks pause on resume.
+- **Reports** separate measured, estimated (API-equivalent, ceiling-priced) and unknown figures.
+- **Not changed, by decision:** Anthropic HTTP error responses still release their reservation, because Anthropic doesn't bill error responses.
+
+### Regression protection
+These areas are still covered by their existing tests in the full suite, unchanged, and all pass:
+- Nexus ownership and locks, concurrent CLI and dashboard resume, duplicate paid request prevention, and legacy workspace spend.
+- ChatGPT with `max_models=2`.
+- Memory isolation, learning deduplication, document exports, sensitive files, symbolic links, subscription routing and model availability.
+
+One existing test was changed, and not weakened. `test_full_route_benchmark_includes_sorting_retries_and_escalation` now reads the demo ledger explicitly, because a demo benchmark no longer switches the whole process to it.
+
+### Actual results (this branch)
+- **Full suite:** 557 passed, 0 failed, 0 skipped (Python 3.13, Linux).
+- **Run on the previous code:** 19 of the 25 new integrity tests failed on PR #37's code.
+- **CI:** Windows, macOS and Ubuntu on 3.10 and 3.13. Results are on the pull request.
+- **Build, clean install, and CLI and dashboard smoke:** recorded in the pull request description.
+- **Not performed:** live OpenAI or Codex calls, live allowance use, and dashboard use on Windows.
