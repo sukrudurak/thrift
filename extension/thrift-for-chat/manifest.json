@@ -5,8 +5,14 @@
   "description": "Fresh Start for claude.ai: build a handover from the messages you choose and see an estimate of the visible chat size. Works locally with zero model calls.",
   "content_scripts": [
     {
-      "matches": ["https://claude.ai/*"],
-      "js": ["lib/selectors.js", "lib/core.js", "content.js"],
+      "matches": [
+        "https://claude.ai/*"
+      ],
+      "js": [
+        "lib/selectors.js",
+        "lib/core.js",
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
@@ -14,5 +20,15 @@
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
-  }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/icon48.png"
+      ],
+      "matches": [
+        "https://claude.ai/*"
+      ]
+    }
+  ]
 }

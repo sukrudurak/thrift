@@ -34,7 +34,9 @@ def open_page(ctx, body, outside_requests):
     ctx.unroute("https://claude.ai/**")
     ctx.route("https://claude.ai/**", lambda r: r.fulfill(status=200, content_type="text/html", body=body))
     page = ctx.new_page()
-    page.on("request", lambda req: None if req.url.startswith("https://claude.ai/chat/") else outside_requests.append(req.url))
+    # the extension's own icon (chrome-extension://) is a local file; anything else would be a network request
+    page.on("request", lambda req: None if req.url.startswith(("https://claude.ai/chat/", "chrome-extension://"))
+            else outside_requests.append(req.url))
     page.goto("https://claude.ai/chat/test")
     page.wait_for_selector("#thrift-for-chat-host", state="attached", timeout=10000)
     return page
@@ -47,7 +49,7 @@ def shadow(page, js):
 def test_full_journey_without_model_calls(browser_ctx):
     outside = []
     page = open_page(browser_ctx, MOCK, outside)
-    assert "Visible chat ≈" in shadow(page, "return r.querySelector('.label').textContent")
+    assert shadow(page, "return r.querySelector('.label').textContent").startswith('≈ ')
 
     shadow(page, "r.querySelector('.badge').click()")
     info = shadow(page, "return r.querySelector('.size').textContent")
@@ -70,7 +72,7 @@ def test_full_journey_without_model_calls(browser_ctx):
     # the user edits it, then copies
     shadow(page, "const t = r.querySelector('.handover'); t.value = t.value + '\\nMy own note.\\n';")
     shadow(page, "r.querySelector('.copy').click()")
-    page.wait_for_function("document.getElementById('thrift-for-chat-host').shadowRoot.querySelector('.status').textContent.startsWith('Copied')")
+    page.wait_for_function("document.getElementById('thrift-for-chat-host').shadowRoot.querySelector('.status').textContent.startsWith('Copied.')")
     assert page.evaluate("navigator.clipboard.readText()").endswith("My own note.\n")
 
     # closing forgets the handover
@@ -83,7 +85,7 @@ def test_full_journey_without_model_calls(browser_ctx):
 def test_unavailable_when_page_changes(browser_ctx):
     outside = []
     page = open_page(browser_ctx, EMPTY, outside)
-    assert shadow(page, "return r.querySelector('.label').textContent") == "Thrift: can't read this page"
+    assert shadow(page, "return r.querySelector('.label').textContent") == "Thrift can't read this page"
     shadow(page, "r.querySelector('.badge').click()")
     assert "unavailable" in shadow(page, "return r.querySelector('.size').textContent")
     assert outside == []
@@ -94,5 +96,6 @@ def test_manifest_keeps_permissions_minimal():
     import json
     manifest = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
     assert "permissions" not in manifest and "host_permissions" not in manifest
+    assert manifest["web_accessible_resources"] == [{"resources": ["icons/icon48.png"], "matches": ["https://claude.ai/*"]}]
     assert "background" not in manifest
     assert manifest["content_scripts"][0]["matches"] == ["https://claude.ai/*"]
