@@ -276,7 +276,9 @@ class Thrift:
         if once and hasattr(self.client, "with_options"):
             sender = self.client.with_options(max_retries=0)
         for attempt in (1, 2):
-            res_id = self.budget.reserve(op, amount, basis, allow_over)
+            if attempt == 2 and self.before_paid_call:
+                self.before_paid_call()  # the fallback is a second request: check again
+            res_id = self.budget.reserve(op, amount, basis, allow_over, labels=self.call_context)
             started = time.monotonic()
             try:
                 response = sender.messages.create(**kwargs)

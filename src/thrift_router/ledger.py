@@ -185,6 +185,7 @@ def held_reservations(days=32):
         else:
             status, detail = "outcome unknown", ""
         held.append({"res_id": e["res_id"], "op_id": e.get("op_id"), "op_kind": e.get("op_kind"),
+                     "run_id": e.get("run_id"),
                      "amount_usd": e["amount_usd"], "status": status, "detail": detail, "time": e["time"]})
     return held
 

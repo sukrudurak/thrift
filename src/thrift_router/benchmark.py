@@ -284,6 +284,7 @@ class Progress:
                                           .encode()).hexdigest()[:16]
         self.done, self.unknown, self.answered = {}, set(), {}
         self.partial_spend, self.judge_spend, self.started_at = 0.0, 0.0, None
+        self.judge_unknown, self.run_id = set(), None
         if self.file.exists() and not (resume or fresh):
             raise ValueError(f"A saved run is in {self.file.parent}. Use --resume to continue it without repeating "
                              "calls, or --fresh to start again.")
@@ -292,7 +293,9 @@ class Progress:
         if self.file.exists():
             self._load()
         else:
-            self._write({"event": "start", "fingerprint": self.fingerprint, "at": ledger._now().isoformat(timespec="seconds")})
+            self.run_id = "bench_" + hashlib.sha256(f"{self.file.resolve()}{time.time()}".encode()).hexdigest()[:12]
+            self._write({"event": "start", "fingerprint": self.fingerprint, "run_id": self.run_id,
+                         "at": ledger._now().isoformat(timespec="seconds")})
 
     def _load(self):
         sent = set()
@@ -306,6 +309,8 @@ class Progress:
                                  "Use --fresh to start again, or a different --out folder.")
             if e.get("event") == "start" and e.get("at") and not self.started_at:
                 self.started_at = e["at"]
+            if e.get("event") == "start" and e.get("run_id") and not self.run_id:
+                self.run_id = e["run_id"]
             key = (e.get("input"), e.get("strategy"))
             if e.get("event") == "sent":
                 sent.add(key)
@@ -318,9 +323,14 @@ class Progress:
                 sent.discard(key)
             elif e.get("event") == "judge_spend":
                 self.judge_spend += e.get("cost_usd") or 0.0
+            elif e.get("event") == "judge_sent":
+                self.judge_unknown.add(key)
+            elif e.get("event") == "judge_done":
+                self.judge_unknown.discard(key)
             elif e.get("event") == "done":
                 self.done[key] = e["row"]
                 self.answered.pop(key, None)
+                self.judge_unknown.discard(key)
                 sent.discard(key)
         self.unknown = sent
 
@@ -355,6 +365,13 @@ class Progress:
     def answered_row(self, input_id, strategy, row):
         self._write({"event": "answered", "input": input_id, "strategy": strategy, "row": row})
 
+    def judge_sent(self, input_id, strategy):
+        self._write({"event": "judge_sent", "input": input_id, "strategy": strategy})
+
+    def judge_done(self, input_id, strategy):
+        self._write({"event": "judge_done", "input": input_id, "strategy": strategy})
+        self.judge_unknown.discard((input_id, strategy))
+
     def judged(self, input_id, strategy, cost):
         self._write({"event": "judge_spend", "input": input_id, "strategy": strategy, "cost_usd": cost})
 
@@ -364,11 +381,11 @@ class Progress:
                      + self.partial_spend + self.judge_spend, 6)
 
     def held_since_start(self):
-        """Money still held (in flight, lost, unknown) from calls made since this saved run began.
+        """Money still held (in flight, lost, unknown) by this saved run's own calls.
         It may have been charged, so it counts against the limit until it is resolved."""
-        if not self.started_at or not self.unknown:
+        if not self.run_id:
             return 0.0
-        return round(sum(h["amount_usd"] for h in ledger.held_reservations() if h["time"] >= self.started_at), 6)
+        return round(sum(h["amount_usd"] for h in ledger.held_reservations() if h.get("run_id") == self.run_id), 6)
 
 
 class AllowancePause(Exception):
@@ -441,6 +458,8 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
 
     def run_strategy(strategy, item):
         if strategy == "baseline":
+            if baseline.get("function") and not continue_now:
+                allowance_gate()  # your own function doesn't go through Thrift's calls, so check here
             return runner.function(item) if baseline.get("function") else \
                 runner.direct(runner.resolve(baseline["model"]), item, baseline, "baseline")
         if strategy == "thrift":
@@ -468,91 +487,119 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
             raise AllowancePause(decision)
 
     previous_gate, previous_context = t.before_paid_call, t.call_context
-    t.call_context = {**previous_context, "context": "benchmark"}  # so Usage X-ray can tell these calls apart
+    t.call_context = {**previous_context, "context": "benchmark",  # so Usage X-ray can tell these calls apart
+                      "run_id": progress.run_id}                  # so held money is matched to this run only
     if not continue_now:
         t.before_paid_call = allowance_gate
 
-    results = {s: [] for s in strategies}
-    judge_model = runner.resolve(spec["judge"]["model"]) if (spec.get("judge") or {}).get("enabled") else None
-    stopped, paused = None, None
-    total = len(inputs) * len(strategies)
-    for i, item in enumerate(inputs, 1):
-        order = list(strategies)
-        random.Random(i).shuffle(order)  # different order per input: no strategy always goes first
-        for strategy in order:
-            key = (item["id"], strategy)
-            if key in progress.done:
-                results[strategy].append(progress.done[key])
-                continue
-            if key in progress.unknown and not retry_unknown:
-                results[strategy].append(unknown_row(item["id"]))
-                continue
-            if key in progress.answered:  # the answer was saved; only judging was unfinished
-                row = progress.answered[key]
-            else:
-                reserved_before, spent_before = ledger.RESERVATIONS_WRITTEN, runner.spent()
-                recorded_before = ledger.CALL_COST_WRITTEN
-                progress.sent(*key)
-                try:
-                    row = run_strategy(strategy, item)
-                except (BudgetExceeded, CannotEnforceBudget, AllowancePause) as err:
-                    if ledger.RESERVATIONS_WRITTEN == reserved_before:
-                        progress.not_sent(*key)  # refused before any request was sent
-                    else:  # some paid calls were made first: keep their cost; the attempt stays unknown
-                        cost = max(_spent_in_attempt(runner, spent_before), ledger.CALL_COST_WRITTEN - recorded_before)
-                        runner.thrift_spend += max(0.0, cost - _spent_in_attempt(runner, spent_before))
-                        progress.partial(*key, round(cost, 6))
-                        progress.unknown.add(key)
-                    if isinstance(err, AllowancePause):
-                        paused = err.decision.message(f"Your benchmark is paused after {len(progress.done)} of "
+    try:
+        results = {s: [] for s in strategies}
+        judge_model = runner.resolve(spec["judge"]["model"]) if (spec.get("judge") or {}).get("enabled") else None
+        stopped, paused = None, None
+        total = len(inputs) * len(strategies)
+        for i, item in enumerate(inputs, 1):
+            order = list(strategies)
+            random.Random(i).shuffle(order)  # different order per input: no strategy always goes first
+            for strategy in order:
+                key = (item["id"], strategy)
+                if key in progress.done:
+                    results[strategy].append(progress.done[key])
+                    continue
+                if key in progress.unknown and not retry_unknown:
+                    results[strategy].append(unknown_row(item["id"]))
+                    continue
+                if key in progress.judge_unknown and not retry_unknown:
+                    row = dict(progress.answered[key])
+                    row["judge"] = ("judge outcome unknown: the judge request was sent before Thrift stopped and may "
+                                    "have been charged. Not repeated without your permission (--retry-unknown).")
+                    results[strategy].append(row)
+                    continue
+                if key in progress.answered:  # the answer was saved; only judging was unfinished
+                    row = progress.answered[key]
+                else:
+                    reserved_before, spent_before = ledger.RESERVATIONS_WRITTEN, runner.spent()
+                    recorded_before = ledger.CALL_COST_WRITTEN
+                    progress.sent(*key)
+                    try:
+                        row = run_strategy(strategy, item)
+                    except (BudgetExceeded, CannotEnforceBudget, AllowancePause) as err:
+                        if ledger.RESERVATIONS_WRITTEN == reserved_before:
+                            progress.not_sent(*key)  # refused before any request was sent
+                        else:  # some paid calls were made first: keep their cost; the attempt stays unknown
+                            cost = max(_spent_in_attempt(runner, spent_before), ledger.CALL_COST_WRITTEN - recorded_before)
+                            runner.thrift_spend += max(0.0, cost - _spent_in_attempt(runner, spent_before))
+                            progress.partial(*key, round(cost, 6))
+                            progress.unknown.add(key)
+                        if isinstance(err, AllowancePause):
+                            paused = err.decision.message(f"Your benchmark is paused after {len(progress.done)} of "
+                                                          f"{total} attempts. Your results are saved.")
+                            stopped = "paused to keep the allowance you asked for"
+                        else:
+                            stopped = f"Stopped at input {i} ({strategy}): {err}"
+                        break
+                    except BaseException:
+                        if ledger.RESERVATIONS_WRITTEN != reserved_before:  # keep what was already paid, then stop
+                            cost = max(_spent_in_attempt(runner, spent_before), ledger.CALL_COST_WRITTEN - recorded_before)
+                            if cost:
+                                progress.partial(*key, round(cost, 6))
+                        raise
+                    row["input"] = item["id"]
+                    progress.answered_row(*key, row)  # saved before any paid judge call
+                judge_paused = False
+                if judge_model and row["status"] == "inconclusive" and strategy != "local":
+                    judge_before = runner.ops["judge"].cost_known
+                    judge_reserved = ledger.RESERVATIONS_WRITTEN
+                    progress.judge_sent(*key)
+                    try:
+                        verdict, reason = runner.judge(item, row["answer"], judge_model)
+                        row["judge"] = f"{verdict}: {reason}"
+                        if verdict == "PASS":
+                            row["status"] = "accepted_by_judge"
+                        elif verdict == "FAIL":
+                            row["status"] = "failed"
+                            row["problems"] = f"judge: {reason}"
+                        progress.judge_done(*key)
+                    except (BudgetExceeded, CannotEnforceBudget) as err:
+                        row["judge"] = f"not judged: {err}"
+                        if ledger.RESERVATIONS_WRITTEN == judge_reserved:
+                            progress.judge_done(*key)  # nothing was sent
+                    except AllowancePause as err:
+                        # the answer stays saved and unjudged: a later resume judges it
+                        judge_paused = True
+                        if ledger.RESERVATIONS_WRITTEN == judge_reserved:
+                            progress.judge_done(*key)
+                        paused = err.decision.message(f"Your benchmark is paused after {len(progress.done) + 1} of "
                                                       f"{total} attempts. Your results are saved.")
                         stopped = "paused to keep the allowance you asked for"
-                    else:
-                        stopped = f"Stopped at input {i} ({strategy}): {err}"
+                    finally:
+                        cost = round(runner.ops["judge"].cost_known - judge_before, 6)
+                        if cost:
+                            progress.judged(*key, cost)
+                if judge_paused:
+                    results[strategy].append({**row, "judge": "not judged yet: paused to keep your allowance"})
                     break
-                row["input"] = item["id"]
-                progress.answered_row(*key, row)  # saved before any paid judge call
-            if judge_model and row["status"] == "inconclusive" and strategy != "local":
-                judge_before = runner.ops["judge"].cost_known
-                try:
-                    verdict, reason = runner.judge(item, row["answer"], judge_model)
-                    row["judge"] = f"{verdict}: {reason}"
-                    if verdict == "PASS":
-                        row["status"] = "accepted_by_judge"
-                    elif verdict == "FAIL":
-                        row["status"] = "failed"
-                        row["problems"] = f"judge: {reason}"
-                except (BudgetExceeded, CannotEnforceBudget) as err:
-                    row["judge"] = f"not judged: {err}"
-                except AllowancePause as err:
-                    row["judge"] = "not judged: paused to keep your allowance"
-                    paused = err.decision.message(f"Your benchmark is paused after {len(progress.done) + 1} of "
-                                                  f"{total} attempts. Your results are saved.")
-                    stopped = "paused to keep the allowance you asked for"
-                finally:
-                    cost = round(runner.ops["judge"].cost_known - judge_before, 6)
-                    if cost:
-                        progress.judged(*key, cost)
-            progress.finished(*key, row)
-            results[strategy].append(row)
+                progress.finished(*key, row)
+                results[strategy].append(row)
+                if stopped:
+                    break
             if stopped:
+                on_event("⏸️ Paused to keep the allowance you asked for. Your results are saved." if paused
+                         else ("🛑 " + stopped))
                 break
-        if stopped:
-            on_event("⏸️ Paused to keep the allowance you asked for. Your results are saved." if paused
-                     else ("🛑 " + stopped))
-            break
-        on_event(f"   {i}/{len(inputs)} inputs done (${runner.spent() + earlier:.4f} spent so far"
-                 + (f", including ${earlier:.4f} from before the resume)" if earlier else ")"))
+            on_event(f"   {i}/{len(inputs)} inputs done (${runner.spent() + earlier:.4f} spent so far"
+                     + (f", including ${earlier:.4f} from before the resume)" if earlier else ")"))
 
-    t.before_paid_call, t.call_context = previous_gate, previous_context
-    t.config.get("workloads", {}).pop("__benchmark__", None)  # the temporary rule route is not a saved rule
+    finally:  # the Thrift you passed in goes back exactly as it was
+        t.before_paid_call, t.call_context = previous_gate, previous_context
+        t.config.get("workloads", {}).pop("__benchmark__", None)  # the temporary rule route is not a saved rule
     summary = {s: summarise(rows, spec) for s, rows in results.items()}
     comparison, evidence, rec = shared_comparison(results, strategies, [i["id"] for i in inputs], spec, stopped)
     report = {"name": spec.get("name", "Benchmark"), "time": datetime.now().isoformat(timespec="seconds"),
               "demo": t.demo, "sample_size": evidence["shared"], "strategies": summary, "comparison": comparison,
               "evidence": evidence, "rows": results,
               "recommendation": rec, "differences": differences, "stopped": stopped, "paused": paused,
-              "unknown_outcomes": sorted(f"{i} ({s})" for i, s in progress.unknown),
+              "unknown_outcomes": sorted([f"{i} ({s})" for i, s in progress.unknown]
+                                         + [f"{i} ({s}, judge)" for i, s in progress.judge_unknown]),
               "earlier_spend_usd": earlier,
               "pricing_version": t.prices.get("_version"),
               "judge_cost_usd": round(runner.ops["judge"].cost_known + progress.judge_spend, 6),
