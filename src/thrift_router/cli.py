@@ -16,6 +16,7 @@ cli.py - the thrift-router command.
   thrift-router handover                   a fresh-start handover from your latest Claude Code session (no model calls)
   thrift-router rules                      did each saved rule deliver the saving its benchmark predicted?
   thrift-router playbook init|add|ingest   your own notes, added to a request only when they match it
+  thrift-router read FILES -q "..."        a question about many files: read all, retrieve or fan out
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -542,6 +543,40 @@ def session_main(argv):
         print(f"   {sid[:8]}  {r['context_percent']:5.1f}% of context  seen {age} min ago  {r.get('cwd') or ''}{note}")
 
 
+def read_main(argv):
+    from . import longctx
+    p = argparse.ArgumentParser(prog="thrift-router read",
+                                description="Paid unless --demo: answer a question about many files. Thrift estimates "
+                                            "reading everything, retrieval and fan-out first, and picks one.")
+    p.add_argument("files", nargs="+", help="files or folders")
+    p.add_argument("--question", "-q", required=True)
+    p.add_argument("--mode", default="auto", choices=["auto", "long", "retrieve", "fanout"])
+    p.add_argument("--model", default="sonnet", help="the model that answers (default sonnet)")
+    p.add_argument("--worker", default="haiku", help="the model that reads parts in fan-out (default haiku)")
+    p.add_argument("--max-usd", type=float, default=1.0, help="hard limit for this question (default 1.00)")
+    p.add_argument("--plan", action="store_true", help="only show the estimates; no model calls")
+    p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
+    args = p.parse_args(argv)
+    t = Thrift(demo=args.demo)
+    files = longctx.load(args.files)
+    if not files:
+        print("No readable text files found.")
+        return 1
+    if args.plan:
+        plan = longctx.plan(t, files, args.question, args.model, args.worker)
+        print(longctx.label(plan, plan["choice"]))
+        return
+    try:
+        r = longctx.run(t, files, args.question, args.mode, args.model, args.worker, args.max_usd, on_event=print)
+    except (BudgetExceeded, CannotEnforceBudget, ValueError) as err:
+        print(f"🛑 {err}")
+        return 1
+    print("\n" + r["answer"])
+    cost = f"${r['cost_usd']:.4f}" if r["cost_complete"] else f"at least ${r['cost_usd']:.4f}"
+    print(f"\n   {r['calls']} call(s), {cost}. Read: {', '.join(r['sources'][:8])}"
+          + (" …" if len(r["sources"]) > 8 else ""))
+
+
 def playbook_main(argv):
     from . import playbook
     p = argparse.ArgumentParser(prog="thrift-router playbook",
@@ -734,6 +769,8 @@ def _dispatch(argv):
         return rules_main(argv[1:])
     if argv and argv[0] == "playbook":
         return playbook_main(argv[1:])
+    if argv and argv[0] == "read":
+        return read_main(argv[1:])
     if argv and argv[0] == "handover":
         return handover_main(argv[1:])
     if argv and argv[0] == "session":
