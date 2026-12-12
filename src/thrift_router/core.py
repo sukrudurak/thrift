@@ -126,6 +126,18 @@ def _cost_source(op):
     return "calculated from returned token usage; " + ", ".join(parts)
 
 
+class NoApiKey(ValueError):
+    """No way to reach Claude was set up, so nothing was sent."""
+
+    def __init__(self):
+        super().__init__(
+            "No Claude API key was found, so nothing was sent. Choose one:\n"
+            "  • set ANTHROPIC_API_KEY to use the API (paid per call)\n"
+            "  • add --backend claude-code to use your Claude subscription through Claude Code\n"
+            "  • add --demo to practise with simulated answers\n"
+            "Free commands need no key: audit --no-measure, xray, slim, helpers, session, allowance, --report.")
+
+
 def _status_code(err):
     code = getattr(err, "status_code", None)
     return code if isinstance(code, int) else None
@@ -167,6 +179,8 @@ class Thrift:
                 from .demo_client import DemoClient
                 client = DemoClient()
             else:
+                if not (api_key or os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+                    raise NoApiKey()
                 import anthropic
                 client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
         self.client = client

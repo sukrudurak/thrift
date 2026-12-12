@@ -94,3 +94,21 @@ def test_unknown_model_line_is_a_clear_error():
     with pytest.raises(ValueError, match="No mythos model"):
         thrift.ask("hi", model="mythos", try_once=True)
     assert client.requests == []
+
+
+def test_no_api_key_gives_a_clear_message_and_sends_nothing(monkeypatch, capsys):
+    import pytest
+    from thrift_router import cli
+    from thrift_router.core import NoApiKey, Thrift
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    with pytest.raises(NoApiKey):
+        Thrift()
+    for argv in (["hello"], ["agent"], ["nexus", "run", "task"]):
+        try:
+            code = cli.main(argv)
+            said = capsys.readouterr().out
+        except SystemExit as stop:
+            code, said = 1, str(stop.code)
+        assert code == 1 and "No Claude API key was found" in said and "--backend claude-code" in said
+        assert "Traceback" not in said

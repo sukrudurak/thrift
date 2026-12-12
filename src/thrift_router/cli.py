@@ -890,6 +890,16 @@ def _utf8_output():
 
 
 def main(argv=None):
+    """The command line. A missing API key or Claude Code ends with a short message, not a traceback."""
+    from .claude_code import ClaudeCodeError
+    from .core import NoApiKey
+    try:
+        return _main(argv)
+    except (NoApiKey, ClaudeCodeError) as err:
+        sys.exit(f"⚠️ {err}")
+
+
+def _main(argv=None):
     _utf8_output()
     argv = sys.argv[1:] if argv is None else argv
     options = argv[:argv.index("--")] if "--" in argv else argv  # after "--" everything is prompt text

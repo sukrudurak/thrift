@@ -2,6 +2,8 @@
 
 Short records of choices that shape Thrift, newest first.
 
+- **No traceback for a missing key (0.25.1).** Found in the first real trial on Windows: a request with no API key crashed inside the Anthropic client. Thrift now stops before sending and names the three ways forward (API key, --backend claude-code, --demo).
+
 - **Stabilisation before features (0.25.0).** After ChatGPT's independent review, feature work paused until every high and medium finding was verified and fixed with tests (see STABILISATION_REPORT.md). Unknown outcomes are never retried automatically; memory sharing is opt-in; nothing is cut from documents; unknown costs are never counted as zero.
 
 - **Nexus starts cheap and trusts only checks.** Auto mode tries one cheap model, then one stronger model, and only then a second model as reviewer. A model's review is an opinion and agreement between models is not proof: only deterministic checks mark an answer verified. Other models' text is passed as data.
