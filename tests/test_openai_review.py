@@ -238,7 +238,6 @@ def test_h5_codex_run_without_usage_is_not_counted_as_zero(env, monkeypatch):
     assert t.subscription_tokens_today() > 0
 
 
-@pytest.mark.xfail(strict=True, reason="H6: Codex loads the user's config, MCP servers and saves sessions")
 def test_h6_codex_runs_hermetically(env, monkeypatch):
     seen = []
     fake_codex(monkeypatch, codex_stream(), seen=seen)

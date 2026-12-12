@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -40,11 +41,22 @@ def use(backend):
         paths.atomic_write_text(target, json.dumps(cfg, indent=2) + "\n")
 
 
+CODEX_MIN_VERSION = (0, 122, 0)  # the first with --ignore-user-config and --ignore-rules
+
+
 def check_codex():
     exe = guests.find_codex()
     if not exe:
         raise ValueError("Install Codex CLI and sign in with ChatGPT.")
-    env = {k: v for k, v in os.environ.items() if k not in guests.REMOVED_ENV}
+    env = guests.codex_env()
+    try:
+        version = subprocess.run([exe, "--version"], capture_output=True, text=True, env=env, timeout=15)
+        found = re.search(r"(\d+)\.(\d+)\.(\d+)", (version.stdout or "") + (version.stderr or ""))
+    except Exception:  # noqa: BLE001 - version unknown: an older Codex rejects the flags before sending anything
+        found = None
+    if found and tuple(int(x) for x in found.groups()) < CODEX_MIN_VERSION:
+        raise ValueError("Update Codex CLI to %d.%d.%d or newer: Thrift runs it without your Codex settings "
+                         "(--ignore-user-config), which older versions don't support." % CODEX_MIN_VERSION)
     proc = subprocess.run([exe, "login", "status"], capture_output=True, text=True, env=env, timeout=15)
     if proc.returncode or "logged in using chatgpt" not in (proc.stdout + proc.stderr).lower():
         raise ValueError("Codex requires a ChatGPT sign-in. No API fallback.")
@@ -57,12 +69,14 @@ def codex_call(t, op, model, system, messages, role, step, task_type, timeout, e
     prompt = "\n\n".join(m["role"] + ": " + _text(m["content"]) for m in messages)
     token_id = new_id("tok")
     cap = int(t.config.get("codex_max_tokens_per_day", 1_000_000))
-    bound = len((system + prompt).encode()) + 128
+    # Codex adds its own instructions and tool descriptions to every run, often thousands of tokens
+    overhead = int(t.config.get("codex_overhead_tokens", 20_000))
+    hold = len((system + prompt).encode()) + overhead + limit
     with locked():
-        if not allow_over and t.subscription_tokens_today() + bound > cap:
+        if not allow_over and t.subscription_tokens_today() + hold > cap:
             raise BudgetExceeded("The daily Codex token cap would be exceeded.")
         ledger.write(dict(kind="token_reserve", backend="codex", token_res_id=token_id,
-                          op_id=op.op_id, tokens=bound + limit))
+                          op_id=op.op_id, tokens=hold))
     base = {**(extra or {}), "token_res_id": token_id, "kind": "call", "role": role, "step": step, "op_id": op.op_id,
             "task_type": task_type, "line": model["line"], "effort": None}
     try:

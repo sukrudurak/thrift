@@ -33,6 +33,20 @@ MAX_PROMPT_CHARS = 60000
 REMOVED_ENV = ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "AZURE_OPENAI_API_KEY")
 
 
+def codex_env(environ=None):
+    """The environment for a Codex run: everything Codex, Node and Windows need (PATH, home, temp, proxy and
+    certificate settings, COMSPEC, PATHEXT...) but no credentials, so Codex can only use the ChatGPT sign-in.
+    Removed: the named OpenAI and Codex variables, and anything that looks like a key, token or secret."""
+    out = {}
+    for k, v in (environ if environ is not None else os.environ).items():
+        up = k.upper()
+        if k in REMOVED_ENV or up.startswith(("OPENAI_", "ANTHROPIC_", "AZURE_OPENAI")) or \
+                up.endswith(("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_ACCESS_KEY")):
+            continue
+        out[k] = v
+    return out
+
+
 class GuestError(Exception):
     """The guest could not answer. `charged` says whether it may have used money or allowance."""
 
@@ -129,7 +143,10 @@ def find_codex():
 
 
 def codex_command(model=None):
-    cmd = [find_codex() or "codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--json"]
+    # hermetic: no user config.toml (so no MCP servers, custom providers or profiles), no exec rules and no
+    # saved session files; an empty folder and a read-only sandbox (Codex can still read files elsewhere)
+    cmd = [find_codex() or "codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--json",
+           "--ephemeral", "--ignore-user-config", "--ignore-rules"]
     if model:
         cmd += ["--model", model]
     return cmd + ["-"]  # the prompt is read from stdin: no command-line length or quoting limits
@@ -187,11 +204,7 @@ def _call_codex(t, op, g, base, system, prompt, timeout, runner):
     if not runner and not find_codex():
         raise GuestError("The Codex CLI (the `codex` command) was not found. Install it and sign in with your ChatGPT "
                          "account, or switch the guest off.")
-    env = {k: v for k, v in os.environ.items() if k not in REMOVED_ENV}  # the ChatGPT sign-in only, never a key
-    if base.get("token_res_id"):
-        env = {k: v for k, v in env.items() if k in {
-            "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot", "APPDATA", "LOCALAPPDATA", "TMP",
-            "TEMP", "TMPDIR", "LANG", "CODEX_HOME"}}
+    env = codex_env()  # the ChatGPT sign-in only, never a key; proxy and system settings are kept
     started = time.monotonic()
     entry_base = {**base, "model_id": g.get("model") or "codex-default", "model_name": "ChatGPT (via Codex)",
                   "backend": "codex", "cost_usd": 0.0}
