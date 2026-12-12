@@ -121,9 +121,23 @@ def test_recovery_moves_a_refused_task_to_the_next_model():
     assert any(d["choice"] == "recovery" for d in w["decisions"])
 
 
+def one_call_limit(t):
+    """A money limit with room for exactly one Sonnet call: the first reservation fits, and its real
+    cost plus the next reservation does not."""
+    from thrift_router import ledger
+    probe = go(t, "relay", limits={"models": ["sonnet", "haiku"], "max_usd": 1.0})
+    reserves = [e["amount_usd"] for e in ledger.read_all() if e.get("kind") == "reserve"
+                and e.get("op_id") in probe["op_ids"]]
+    plan_cost = probe["tasks"][0]["cost_usd"]
+    assert plan_cost + reserves[1] > reserves[0]   # the build can't fit once the plan is paid for
+    return reserves[0]
+
+
 def test_the_money_limit_stops_before_spending_and_resume_never_repeats_work():
     t, c = make(lambda line, p: "1. plan" if "numbered plan" in p else GOOD)
-    w = go(t, "relay", limits={"max_usd": 0.05})
+    cap = one_call_limit(t)
+    c.seen.clear()
+    w = go(t, "relay", limits={"max_usd": cap, "models": ["sonnet", "haiku"]})
     assert w["status"] == "paused" and "limited to" in w["stop_reason"]
     assert [x["status"] for x in w["tasks"]] == ["done", "not sent"]
     sent = len(c.seen)

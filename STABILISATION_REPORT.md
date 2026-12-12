@@ -54,6 +54,17 @@ ChatGPT reviewed the four pull requests again and found six residual problems: t
 - A conversation now belongs to the project folder Thrift runs in. `--sessions` lists this project's conversations. Older ones are listed by `thrift-router memory legacy` (see T-M1).
 - Nexus locks are freed by the operating system. On a shared network drive, locking depends on that drive supporting file locks.
 
+## First live trial (Windows, 12 December 2026, after release)
+
+Thrift 0.25.0 was run on Sukru's own computer against 51 real Claude Code sessions. Part 1 (offline: Usage X-ray, Setup Slimmer, helpers, session and allowance readings, a Nexus demo) worked. Part 2 (the subscription backend) was skipped because the `claude` command isn't on that computer's PATH. Four problems were found and fixed:
+
+| Finding | Severity | Fix | Test |
+|---|---|---|---|
+| An operation's committed money counted every **settled** reservation again: settle entries carry only the reservation id, so filtering by operation id left them looking open. Operation limits (benchmarks, Nexus, the agent) therefore stopped early, and Nexus reported reservations as spending ($0.0234 instead of $0.0022) | Medium (over-counting: never overspends, but misleading and stops early) | `ledger.op_rows()` includes the settle entries of an operation's reservations; used by `op_committed` and Nexus | `test_a_settled_reservation_is_not_counted_on_top_of_the_real_cost`, `test_nexus_reports_the_real_cost_not_the_reservations`; two money-limit tests now use measured reservation sizes instead of relying on the over-count |
+| A request with no API key crashed with a long traceback | Low | A clear message before anything is sent (0.25.1) | `test_no_api_key_gives_a_clear_message_and_sends_nothing` |
+| Nexus progress said "build by haiku by haiku" | Low | The model is named once | `test_progress_lines_name_the_model_once` |
+| X-ray said "reads came returned"; and images were called "text" | Low | "returned exactly the same content" | existing X-ray tests |
+
 ## Fourth review (ChatGPT)
 
 ChatGPT confirmed the three third-review findings as fixed and found one more medium risk. It was confirmed and fixed.

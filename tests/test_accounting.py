@@ -210,3 +210,18 @@ def test_published_cli_examples_run(args, tmp_path, data_dir):
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=120, encoding="utf-8", errors="replace",
                           env={**os.environ, "THRIFT_HOME": str(data_dir), "PYTHONIOENCODING": "cp1252"})
     assert done.returncode == 0, done.stderr[-2000:]
+
+
+def test_a_settled_reservation_is_not_counted_on_top_of_the_real_cost():
+    """Found in the first live trial: settle entries carry only the reservation id, so an
+    operation's committed money counted every settled reservation again."""
+    from thrift_router import Thrift, ledger
+    from thrift_router.demo_client import DemoClient
+    t = Thrift(client=DemoClient(), demo=True)
+    op = t._start_op("test", cap_usd=1.0)
+    t._call(op, t._chosen_rung("haiku"), 4000, "s", [{"role": "user", "content": "hello"}], "r", 1, "t")
+    t._call(op, t._chosen_rung("sonnet"), 4000, "s", [{"role": "user", "content": "hello"}], "r", 1, "t")
+    real = sum(c["cost_usd"] for c in op.calls)
+    reserved = sum(e["amount_usd"] for e in ledger.read_all() if e.get("kind") == "reserve")
+    assert reserved > real * 2                       # the bounds were much larger than the real cost
+    assert ledger.op_committed(op.op_id) == pytest.approx(real)

@@ -142,8 +142,18 @@ def spend_summary():
     }
 
 
+def op_rows(op_ids, entries=None):
+    """An operation's ledger entries, including the settle entries of its reservations (a settle entry
+    carries only the reservation id, so filtering by op_id alone would leave every reservation looking
+    open and count it on top of the real cost)."""
+    ops = set(op_ids)
+    entries = _raw() if entries is None else entries
+    res = {e.get("res_id") for e in entries if e.get("kind") == "reserve" and e.get("op_id") in ops}
+    return [e for e in entries if e.get("op_id") in ops or (e.get("kind") == "settle" and e.get("res_id") in res)]
+
+
 def op_committed(op_id):
-    return _committed([e for e in _raw(days=32) if e.get("op_id") == op_id])
+    return _committed(op_rows([op_id], _raw(days=32)))
 
 
 def latest_settle(res_id):

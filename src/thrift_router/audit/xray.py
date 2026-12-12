@@ -169,8 +169,8 @@ def xray(sessions, ledger_rows=(), readings=None):
             total = s["reads"][path]
             if total >= REPEATED_READS and extra >= REPEATED_READS - 1:
                 add("repeated_read",
-                    f"{Path(path).name} was read {total} times in session {sid}, and {extra} of those reads came "
-                    "returned exactly the same text as the read before.",
+                    f"{Path(path).name} was read {total} times in session {sid}, and {extra} of those reads "
+                    "returned exactly the same content as the read before.",
                     "Ask Claude to read only the section you need, or keep the key part in your message.",
                     "Each read puts the file's text into the context. Only reads that succeeded are counted. The "
                     "log does not show whether you needed the text again.", sid, total)

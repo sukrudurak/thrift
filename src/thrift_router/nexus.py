@@ -290,9 +290,8 @@ def legacy_op_ids(run_id):
 
 def ledger_spend_by_op(op_ids):
     """Known costs plus held reservations for each operation, from the whole ledger (not a 32-day window)."""
-    wanted = set(op_ids)
-    rows = [e for e in ledger._raw() if e.get("op_id") in wanted]
-    return {op: round(ledger._committed([e for e in rows if e.get("op_id") == op]), 6) for op in op_ids}
+    rows = ledger.op_rows(op_ids)
+    return {op: round(ledger._committed(ledger.op_rows([op], rows)), 6) for op in op_ids}
 
 
 def ledger_spend(op_ids):
@@ -446,7 +445,7 @@ class Run:
                           "tokens": sum(call.get(k) or 0 for k in ("input_tokens", "output_tokens",
                                                                  "cache_creation_input_tokens",
                                                                  "cache_read_input_tokens"))})
-            self.say(f"   ✔ {entry['title']} by {ln}")
+            self.say(f"   ✔ {entry['title']}")
             self.save()
             return text
         if last_error is None:
