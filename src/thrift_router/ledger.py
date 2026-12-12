@@ -150,7 +150,8 @@ def held_reservations(days=32):
         if e.get("kind") == "settle":
             latest[e["res_id"]] = e
     batches = {e["res_id"]: e for e in entries if e.get("kind") == "batch_submission"}
-    lost = {e["res_id"]: e for e in entries if e.get("kind") == "call" and e.get("outcome") == "lost"}
+    lost = {e["res_id"]: e for e in entries if e.get("kind") == "call" and e.get("outcome") == "lost"
+            and e.get("res_id")}  # subscription runs have no money reservation
     held = []
     for e in entries:
         if e.get("kind") != "reserve":
@@ -263,8 +264,14 @@ def report_data(prices, budget, days=7):
     calls = [e for e in entries if e.get("kind") == "call"]
     requests = [e for e in entries if e.get("kind") == "request"]
     known = [e for e in calls if e.get("cost_usd") is not None]
-    unknown = [e for e in calls if e.get("cost_usd") is None]
+    unknown = [e for e in calls if e.get("cost_usd") is None and e.get("backend") != "claude-code"]
     total = sum(e["cost_usd"] for e in known)
+    sub = [e for e in calls if e.get("backend") == "claude-code"]
+    subscription = {"runs": len(sub), "unknown_runs": sum(1 for e in sub if e.get("outcome") == "lost"),
+                    "tokens": sum(sum(e.get(k, 0) or 0 for k in ("input_tokens", "output_tokens",
+                                                                   "cache_creation_input_tokens",
+                                                                   "cache_read_input_tokens")) for e in sub),
+                    "api_equivalent_usd": round(sum(e.get("api_equivalent_usd") or 0 for e in sub), 6)}
 
     by_model = defaultdict(lambda: {"cost": 0.0, "calls": 0, "tokens": 0, "unknown": 0, "model_ids": set()})
     by_role = defaultdict(float)
@@ -306,7 +313,8 @@ def report_data(prices, budget, days=7):
     reported = sum(e["cost_usd"] for e in known if str(e.get("cost_source", "")).startswith("provider-reported"))
     estimated = sum(e["cost_usd"] for e in known if e.get("cost_kind") == "estimate")
     return {
-        "days": days, "requests": len(requests), "calls": len(calls), "total_cost": round(total, 6),
+        "days": days, "requests": len(requests), "calls": len(calls) - len(sub), "total_cost": round(total, 6),
+        "subscription": subscription,
         "provider_reported_cost": round(reported, 6), "estimated_cost": round(estimated, 6),
         "calculated_cost": round(total - reported - estimated, 6), "held": held_reservations(days),
         "unknown_cost_calls": len(unknown), "cost_source": "calculated from returned token usage and configured prices",
@@ -328,12 +336,14 @@ def _bar(share, width=20):
 
 def build_report(prices, budget, days=7):
     d = report_data(prices, budget, days)
-    if not d["calls"] and not d["held"]:
+    if not d["calls"] and not d["held"] and not d["subscription"]["runs"]:
         return f"No calls in the last {days} days yet."
     total = d["total_cost"]
     unknown_note = (f" + {d['unknown_cost_calls']} call(s) with unknown cost" if d["unknown_cost_calls"] else "")
     lines = [f"📊 THRIFT REPORT - last {days} days", "=" * 52,
-             f"Requests: {d['requests']}   API calls: {d['calls']}   Tokens: {d['tokens']:,}",
+             f"Requests: {d['requests']}   API calls: {d['calls']}"
+             + (f"   Subscription runs: {d['subscription']['runs']}" if d["subscription"]["runs"] else "")
+             + f"   Tokens: {d['tokens']:,}",
              f"API cost: ${total:.4f}{unknown_note}",
              f"  ${d['calculated_cost']:.4f} calculated by Thrift from token usage and exact tariffs (prices {d['pricing_version']})"
              + (f"\n  ${d['estimated_cost']:.4f} ESTIMATED from family prices (no exact tariff configured)"
@@ -363,6 +373,14 @@ def build_report(prices, budget, days=7):
                   f"  Thrift's calculated cost (all calls):          ${total:.4f}",
                   "  A direct Opus call would have used a different number of tokens and might have",
                   "  answered differently. Use `thrift-router compare` for a real comparison."]
+    sub = d.get("subscription") or {}
+    if sub.get("runs"):
+        lines += ["", "🎟️ SUBSCRIPTION (Claude Code backend: not charged in dollars)",
+                  f"  Runs: {sub['runs']}   Tokens: {sub['tokens']:,}"
+                  + (f"   Runs with unknown usage: {sub['unknown_runs']}" if sub["unknown_runs"] else ""),
+                  f"  The same tokens on the API would have cost about ${sub['api_equivalent_usd']:.4f} "
+                  "(API-equivalent, not charged).",
+                  "  These runs use your plan's allowance, which Thrift reads from Claude Code when it can."]
     if d["held"]:
         lines += ["", "⏳ BUDGET HELD (not confirmed spending; each amount is an upper bound)"]
         for h in d["held"]:

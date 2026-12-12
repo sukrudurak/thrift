@@ -232,5 +232,9 @@
     "keep_five_hour_percent": null,
     "keep_weekly_percent": null,
     "stale_after_minutes": 15
+  },
+  "subscription": {
+    "_help": "Claude Code backend (thrift-router --backend claude-code): calls use your Pro or Max allowance, not money. Thrift stops before a call that could pass this many tokens today.",
+    "max_tokens_per_day": 1000000
   }
 }

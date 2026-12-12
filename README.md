@@ -193,6 +193,22 @@ Then choose `--resume --wait-for-allowance` (both windows are checked again firs
 
 Benchmarks and comparisons save progress after every response. Run the same command with `--resume` and finished attempts are reused, not repeated. If Thrift stopped **after sending** a request but **before saving** its result, that attempt is marked **outcome unknown** (it may have been charged) and is repeated only if you add `--retry-unknown`. A saved run is never overwritten by accident: use `--resume` or `--fresh`.
 
+### 🎟️ Use your Pro or Max subscription (no API key)
+
+```bash
+thrift-router --backend claude-code "Turn these notes into a lesson plan"
+thrift-router --backend claude-code benchmark --example classroar-bingo
+```
+
+With `--backend claude-code`, Thrift sends each request through `claude -p` on your Claude subscription. Routing, checks, benchmarks, Try once, saved rules and the allowance pause all work the same way.
+
+- **Not charged:** calls use your subscription allowance, not money. Reports show the tokens and the *API-equivalent* cost Claude Code reports, labelled "not charged".
+- **A token cap instead of a money budget:** `subscription.max_tokens_per_day` in your settings (default 1,000,000). Thrift stops before a run once the tokens used or held today reach it. It is best-effort: `claude -p` has no output limit, so one run can go a little past the cap. API-key and cloud billing variables are removed from each run, settings files are not loaded and hooks are off, so a run can only use your subscription sign-in. Files and images, and batches, still need the API.
+- **Newest models by family:** Thrift asks for "haiku", "sonnet" or "opus" and records the exact model id from each reply.
+- **One clean run per call:** no tools, no MCP servers, no slash commands, no saved session. Whether Claude Code makes extra calls inside a run can't be seen from outside, so Try once promises one Thrift-started attempt on this backend.
+- **Not yet supported here:** files and images, and half-price batches (those need an API key).
+- **For your own development work**, not for serving a public app.
+
 ### 🩻 Usage X-ray: where did my Claude Code effort go?
 
 ```bash

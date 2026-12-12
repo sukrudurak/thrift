@@ -11,6 +11,7 @@ cli.py - the thrift-router command.
   thrift-router --save answer.docx "..."      save the answer (.md .txt .html .docx)
   thrift-router --session work "..."          remember the conversation
   thrift-router --try-once --model sonnet "..."   exactly one model request, you choose what happens next
+  thrift-router --backend claude-code "..."   use your Pro or Max subscription through Claude Code (no API key)
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -74,9 +75,14 @@ def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=Non
         return None
     print(result.label)
     print(f"   🧾 request id: {result.op_id} (tell Thrift if it was right: thrift-router feedback {result.op_id} good|bad)")
-    print(f"   💷 this request: {describe_cost(result.cost_usd, result.cost_complete)} "
-          f"(calculated API cost of {sum(v['calls'] for v in result.cost_breakdown.values())} call(s), "
-          f"prices {result.pricing_version})")
+    calls = sum(v['calls'] for v in result.cost_breakdown.values())
+    if result.backend == "claude-code":
+        tok = sum((result.tokens or {}).values()) if isinstance(result.tokens, dict) else result.tokens
+        equiv = f" · API-equivalent ${result.api_equivalent_usd:.4f}" if result.api_equivalent_usd else ""
+        print(f"   🎟️ this request: not charged (your subscription) · {calls} Claude Code run(s) · {tok} tokens{equiv}")
+    else:
+        print(f"   💷 this request: {describe_cost(result.cost_usd, result.cost_complete)} "
+              f"(calculated API cost of {calls} call(s), prices {result.pricing_version})")
     if result.saved_to:
         print(f"   💾 saved to {result.saved_to}")
     print()
@@ -446,6 +452,12 @@ def _utf8_output():
 def main(argv=None):
     _utf8_output()
     argv = sys.argv[1:] if argv is None else argv
+    if "--backend" in argv:  # works with every command: thrift-router --backend claude-code ...
+        i = argv.index("--backend")
+        if i + 1 < len(argv):
+            import os
+            os.environ["THRIFT_BACKEND"] = argv[i + 1]
+            argv = argv[:i] + argv[i + 2:]
     if argv and argv[0] == "audit":
         return audit_main(argv[1:])
     if argv and argv[0] == "compare":

@@ -23,6 +23,7 @@ How one request travels:
 """
 
 import json
+import os
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -32,7 +33,7 @@ from pathlib import Path
 from . import checks, discovery, ledger, paths
 from . import files as filetools
 from .accounting import (BatchSubmissionUnknown, Budget, BudgetExceeded, CannotEnforceBudget, Operation,
-                         UnknownPrice, cost_upper_bound,
+                         UnknownPrice, byte_bound, cost_upper_bound,
                          describe_cost, locked, new_id, price_usage)
 from .memory import Session
 
@@ -85,6 +86,8 @@ class Result:
     pricing_version: str = None
     latency_ms: int = None
     try_once: bool = False
+    backend: str = "api"                # "api" (money) or "claude-code" (subscription allowance, not charged)
+    api_equivalent_usd: float = None    # claude-code: what the same tokens would cost on the API (not charged)
     next_steps: list = field(default_factory=list)  # Try once: what failed and what you can do next
 
     def __str__(self):
@@ -131,9 +134,25 @@ class Thrift:
     """Routes Claude requests, checks answers and keeps every cost accountable."""
 
     def __init__(self, api_key=None, config=None, client=None, demo=False,
-                 data_dir=None, refresh_models=False):
+                 data_dir=None, refresh_models=False, backend=None):
+        """
+        backend   None (the API, with an API key) or "claude-code" (your Pro or Max subscription
+                  through `claude -p`, no API key; calls use allowance, not money)
+        """
         if data_dir:
             paths.set_data_dir(data_dir)
+        self.backend = "api"
+        backend = backend or (os.environ.get("THRIFT_BACKEND") or None)
+        if backend not in (None, "api", "claude-code"):
+            raise ValueError(f"Unknown backend '{backend}'. Use 'api' or 'claude-code'.")
+        if backend == "claude-code" and client is None and not demo:
+            from .claude_code import ClaudeCodeClient
+            client = ClaudeCodeClient()
+        if backend == "claude-code" and client is not None and getattr(client, "backend", None) != "claude-code" \
+                and not demo:
+            raise ValueError("The claude-code backend needs the Claude Code client; the client given would bill an API key.")
+        if getattr(client, "backend", None) == "claude-code":  # subscription accounting only for that client
+            self.backend = "claude-code"
         self.config = paths.load_config(config)
         self.demo = demo
         self.cache_name = "models_cache.json"
@@ -156,6 +175,8 @@ class Thrift:
             fixture["_version"] = "demo fixture prices (not real tariffs)"
             self.prices = fixture
 
+        if self.backend == "claude-code":
+            self.cache_name = "claude_code_" + self.cache_name
         self.models = discovery.get_models(client, self.config["models_cache_hours"], refresh_models,
                                            self.cache_name)
         self.ladder = [r for r in (self._rung(s) for s in self.config["ladder"]) if r]
@@ -231,6 +252,9 @@ class Thrift:
         if effort:
             kwargs["extra_body"] = {"output_config": {"effort": effort}}
 
+        if self.backend == "claude-code":
+            return self._call_subscription(op, rung, model, effort, kwargs, system_blocks, messages, role, step,
+                                           task_type, allow_over, extra)
         strict = ((self.budget.strict and self.budget.has_limits()) or op.cap_usd is not None) and not allow_over
         try:
             amount, basis, rate_kind = cost_upper_bound(None if once else self.client, model, system_blocks,
@@ -298,6 +322,72 @@ class Thrift:
                                   "cost_ceiling_usd": priced["ceiling"], "reserved_usd": amount,
                                   "reserve_rate": rate_kind, "reserve_basis": basis, "latency_ms": latency,
                                   **usage, **(extra or {})})
+        op.add(entry)
+        return text, entry
+
+    TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+    def subscription_tokens_today(self):
+        """Tokens used today on the subscription, plus runs reserved but not finished (or lost)."""
+        today = ledger._now().date().isoformat()
+        rows = [e for e in ledger._raw(2) if str(e.get("time", "")).startswith(today)]
+        done = {e.get("token_res_id") for e in rows if e.get("kind") == "token_release" or
+                (e.get("kind") == "call" and e.get("backend") == "claude-code" and e.get("outcome") != "lost")}
+        used = sum(sum(e.get(k, 0) or 0 for k in self.TOKEN_FIELDS) for e in rows
+                   if e.get("kind") == "call" and e.get("backend") == "claude-code")
+        held = sum(e.get("tokens", 0) for e in rows if e.get("kind") == "token_reserve" and e["token_res_id"] not in done)
+        return used + held
+
+    def _call_subscription(self, op, rung, model, effort, kwargs, system_blocks, messages, role, step, task_type,
+                           allow_over, extra):
+        """One `claude -p` run on the subscription: a token cap instead of money, cost recorded as not charged."""
+        cap = int((self.config.get("subscription") or {}).get("max_tokens_per_day", 1_000_000))
+        bound = byte_bound(system_blocks, messages) or 0
+        token_res = new_id("tok")
+        with locked():  # two processes can't both take the last tokens
+            used = self.subscription_tokens_today()
+            if not allow_over and used + bound > cap:
+                raise BudgetExceeded(f"Today's subscription token cap is {cap:,} tokens and {used:,} are used or held, "
+                                     f"so this run (at least {bound:,} input tokens) was stopped before calling "
+                                     "Claude Code. The cap is best-effort: one run's output can't be capped.")
+            ledger.write({"kind": "token_reserve", "token_res_id": token_res, "tokens": bound + kwargs["max_tokens"],
+                          "op_id": op.op_id})
+        extra = {**(extra or {}), "token_res_id": token_res}
+        started = time.monotonic()
+        try:
+            response = self.client.messages.create(**kwargs)
+        except Exception as err:
+            usage = getattr(err, "usage", None)
+            if usage:  # the run reported an error but also used tokens: record them
+                entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "role": role,
+                                      "model_id": model["id"], "model_name": short_name(model), "line": model["line"],
+                                      "effort": effort, "step": step, "task_type": task_type, "cost_usd": 0.0,
+                                      "cost_source": "subscription: not charged (the run ended with an error)",
+                                      "backend": "claude-code", "outcome": "error", **usage, **extra})
+                op.add(entry)
+            elif _status_code(err) is None:  # usage unknown: keep the token reservation and record a lost run
+                entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "res_id": None,
+                                      "role": role, "model_id": model["id"], "model_name": short_name(model),
+                                      "line": model["line"], "effort": effort, "step": step, "task_type": task_type,
+                                      "cost_usd": None, "cost_source": "unknown: the Claude Code run's usage is unknown",
+                                      "backend": "claude-code", "outcome": "lost", **extra})
+                op.add(entry)
+            else:  # failed before anything was sent: release the reservation
+                ledger.write({"kind": "token_release", "op_id": op.op_id, "token_res_id": extra["token_res_id"],
+                              "why": "the run failed before anything was sent"})
+            raise
+        text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
+        usage = {k: getattr(response.usage, k, 0) or 0 for k in
+                 ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+        equiv = getattr(response, "api_equivalent_usd", None)
+        entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "role": role,
+                              "model_id": getattr(response, "model", None) or model["id"],
+                              "model_name": short_name(model), "line": model["line"], "effort": effort, "step": step,
+                              "task_type": task_type, "cost_usd": 0.0, "backend": "claude-code",
+                              "cost_source": "subscription: not charged" + (f" (API-equivalent ${equiv:.4f})"
+                                                                            if equiv is not None else ""),
+                              "api_equivalent_usd": equiv, "latency_ms": int((time.monotonic() - started) * 1000),
+                              **usage, **(extra or {})})
         op.add(entry)
         return text, entry
 
@@ -413,9 +503,12 @@ class Thrift:
             raise ValueError(f"Unknown mode '{mode}'. Modes: {', '.join(self.modes)}")
         if workload and workload not in self.workloads:
             raise ValueError(f"Unknown workload '{workload}'. Saved workloads: {', '.join(self.workloads) or 'none'}")
-        problem = ledger.over_budget(cfg["budget"])
+        problem = ledger.over_budget(cfg["budget"]) if self.backend == "api" else None
         if problem and not allow_over_budget:
             raise BudgetExceeded(problem)
+        if self.backend == "claude-code" and files:
+            raise filetools.FileError("Files and images can't be sent through the Claude Code backend yet. "
+                                      "Paste the text instead, or run this request with an API key.")
 
         started = time.monotonic()
         op = self._start_op("ask", cap_usd=max_usd, mode=mode, workload=workload)
@@ -566,10 +659,11 @@ class Thrift:
 
         model = rung["model"]
         effort = entry.get("effort") if entry else None
+        actual_id = (entry or {}).get("model_id") or model["id"]  # the model that answered (Claude Code: from the reply)
         cost = op.cost_or_none
         ledger.write({"kind": "request", "op_id": op.op_id, "task_type": task_type, "mode": mode,
                       "workload": workload, "start_step": start_step, "final_step": rung["step"],
-                      "final_model": short_name(model), "final_model_id": model["id"], "status": status,
+                      "final_model": short_name(model), "final_model_id": actual_id, "status": status,
                       "cost_usd": cost, "cost_complete": op.complete})
 
         notes = [n for n in (reason, learned_note) if n]
@@ -582,7 +676,7 @@ class Thrift:
         for alert in alerts:
             emit(f"🔔 {alert}")
         saved = filetools.save_answer(answer, save_as) if save_as else None
-        return Result(answer=answer, label=label, model=short_name(model), model_id=model["id"], effort=effort,
+        return Result(answer=answer, label=label, model=short_name(model), model_id=actual_id, effort=effort,
                       step=rung["step"], start_step=start_step, task_type=task_type, reason=reason,
                       cost_usd=cost, events=events, checks=results, alerts=alerts, saved_to=saved,
                       status=status, op_id=op.op_id, cost_complete=op.complete, cost_breakdown=op.by_role(),
@@ -590,7 +684,10 @@ class Thrift:
                       tokens=op.tokens(), models_used=sorted({c["model_id"] for c in op.calls}),
                       pricing_version=self.prices.get("_version"),
                       latency_ms=int((time.monotonic() - started) * 1000),
-                      try_once=try_once, next_steps=_next_steps(results) if try_once else [])
+                      try_once=try_once, next_steps=_next_steps(results) if try_once else [],
+                      backend=self.backend,
+                      api_equivalent_usd=(round(sum(c.get("api_equivalent_usd") or 0 for c in op.calls), 6)
+                                          if self.backend == "claude-code" else None))
 
     def _chosen_rung(self, model):
         """The rung for a model the user chose by line ("sonnet") or id. No paid sorting."""
@@ -628,6 +725,8 @@ class Thrift:
     # ------------------------------------------------------------ batch mode (half price)
 
     def batch_submit(self, items, mode=None, step=None, prompt=None, allow_over_budget=False):
+        if self.backend == "claude-code":
+            raise ValueError("Batches need the API (an API key). The Claude Code backend sends one request at a time.")
         """
         Send many requests at once through the Batch API (half price, results
         usually within an hour). There is no moving up during a batch, so pick
@@ -760,7 +859,12 @@ class Thrift:
         ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
         return record
 
+    def _need_api(self):
+        if self.backend == "claude-code":
+            raise ValueError("Batches need the API (an API key). Run this with the API backend instead.")
+
     def batch_status(self, batch_id):
+        self._need_api()
         b = self.client.messages.batches.retrieve(batch_id)
         counts = getattr(b, "request_counts", None)
         return {"id": batch_id, "status": b.processing_status,
@@ -768,6 +872,7 @@ class Thrift:
                            ("processing", "succeeded", "errored", "canceled", "expired")} if counts else {}}
 
     def batch_collect(self, batch_id, out_dir=None):
+        self._need_api()
         """
         Get the results of a finished batch, check them, record each item's cost
         once (collecting again never counts twice) and save each answer.
