@@ -102,3 +102,24 @@ def test_the_agent_spends_nothing_before_your_examples_exist(tmp_path, monkeypat
     out = agent.run(t, "cut my costs", tmp_path, say=lambda m: None)
     assert out["stopped"] == "needs your examples" and thought == []
     assert not [e for e in ledger.read_all() if e.get("kind") in ("reserve", "call")]
+
+
+def test_the_paid_chooser_only_sees_findings_whose_examples_are_ready(tmp_path, monkeypatch):
+    findings = [{"id": f"F-{i}", "check": 2, "issue": f"issue {i}", "where": f"a.py:{i}", "evidence": "e"}
+                for i in range(3)]
+    ready = {"F-1", "F-2"}
+    offered = []
+
+    def chooser(t, op, prompt, say):
+        offered.append(prompt)
+        return '{"pick": "F-0", "why": "unready, but it looks good"}'   # tries to pick the unready one
+    monkeypatch.setattr(agent, "_think", chooser)
+    pick, why = agent.choose(None, None, findings, lambda m: None, ready=lambda f: f["id"] in ready)
+    assert "F-0" not in offered[0] and pick["id"] in ready               # never offered, never picked
+
+
+def test_one_ready_finding_is_chosen_locally(monkeypatch):
+    findings = [{"id": f"F-{i}", "check": 2, "issue": "x", "where": "y", "evidence": "e"} for i in range(3)]
+    monkeypatch.setattr(agent, "_think", lambda *a: (_ for _ in ()).throw(AssertionError("no paid call")))
+    pick, why = agent.choose(None, None, findings, lambda m: None, ready=lambda f: f["id"] == "F-2")
+    assert pick["id"] == "F-2" and "no model call" in why
