@@ -336,8 +336,16 @@ def check_classroar_csv(text, ctx, rule):
     return (PASSED if ok else FAILED), why
 
 
+def check_classroar_mcq(text, ctx, rule):
+    from .localtools.classroar_csv import check_generated
+    count = rule.get("count") or (ctx.get("input") or {}).get("count")
+    ok, why = check_generated(text, count, int(rule.get("options", 4)))
+    return (PASSED if ok else FAILED), why
+
+
 BUILT_IN = {
     "classroar_csv": check_classroar_csv,
+    "classroar_mcq": check_classroar_mcq,
     "confidence": check_confidence,
     "has_code": check_has_code,
     "code_syntax": check_code_syntax,

@@ -70,7 +70,7 @@ Where each planned feature works:
 
 ## 🔧 Build
 
-- [ ] **7. ClassRoar quiz benchmark.** A real-world benchmark with two workloads:
+- [x] **7. ClassRoar quiz benchmark.** *(Built 12 December 2026, 0.15.0: `--example classroar-bingo` (A, CSV confirmed in ClassRoar's real importer) and `--example classroar-generate` (B) with a blind review sheet and cost per question accepted without editing. Still to do: a live run on real models, and comparing live results with a provider usage export once an export file is available.)* A real-world benchmark with two workloads:
   - **A:** convert approved computing questions into ClassRoar CSV (wording, options and answer keys must be preserved)
   - **B:** generate multiple-choice questions from source passages (HTML, Python, software testing), including harder cases
   - Baseline vs direct Haiku vs direct Sonnet vs the full Thrift route on identical inputs, with deterministic CSV and answer-key checks, a blind human review sheet, and **cost per question accepted without editing** as the main metric. The CSV format is described as unverified until checked against ClassRoar's importer. Live results are compared with a provider usage export.
