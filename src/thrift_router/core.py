@@ -238,7 +238,7 @@ class Thrift:
     # ------------------------------------------------------------ the only place that spends money
 
     def _call(self, op, rung, max_tokens, system, messages, role, step, task_type,
-              allow_over=False, extra=None, once=False):
+              allow_over=False, extra=None, once=False, timeout=None):
         """
         Make one paid call for operation 'op':
         reserve an upper bound -> call -> record the real cost (or unknown).
@@ -247,6 +247,9 @@ class Thrift:
         once=True (Try once): exactly one outbound request. The SDK's automatic retries are off,
         the cost bound uses the byte count (no count_tokens request) and there is no second
         attempt without the effort setting.
+
+        timeout (seconds): the longest this request may take. A request that runs out of time has
+        an unknown outcome: its reservation stays counted, like any lost response.
         """
         if self.before_paid_call:
             self.before_paid_call()  # may raise to stop before anything is sent
@@ -261,7 +264,7 @@ class Thrift:
 
         if self.backend == "claude-code":
             return self._call_subscription(op, rung, model, effort, kwargs, system_blocks, messages, role, step,
-                                           task_type, allow_over, extra)
+                                           task_type, allow_over, extra, timeout)
         strict = ((self.budget.strict and self.budget.has_limits()) or op.cap_usd is not None) and not allow_over
         try:
             amount, basis, rate_kind = cost_upper_bound(None if once else self.client, model, system_blocks,
@@ -276,6 +279,8 @@ class Thrift:
         sender = self.client
         if once and hasattr(self.client, "with_options"):
             sender = self.client.with_options(max_retries=0)
+        if timeout and hasattr(sender, "with_options"):
+            sender = sender.with_options(timeout=max(1.0, float(timeout)))
         for attempt in (1, 2):
             if attempt == 2 and self.before_paid_call:
                 self.before_paid_call()  # the fallback is a second request: check again
@@ -348,7 +353,7 @@ class Thrift:
         return used + held
 
     def _call_subscription(self, op, rung, model, effort, kwargs, system_blocks, messages, role, step, task_type,
-                           allow_over, extra):
+                           allow_over, extra, timeout=None):
         """One `claude -p` run on the subscription: a token cap instead of money, cost recorded as not charged."""
         cap = int((self.config.get("subscription") or {}).get("max_tokens_per_day", 1_000_000))
         bound = byte_bound(system_blocks, messages) or 0
@@ -363,6 +368,9 @@ class Thrift:
                           "op_id": op.op_id})
         extra = {**(extra or {}), "token_res_id": token_res}
         started = time.monotonic()
+        old_timeout = getattr(self.client, "timeout", None)
+        if timeout and isinstance(old_timeout, (int, float)):
+            self.client.timeout = max(1, min(old_timeout, int(timeout)))
         try:
             response = self.client.messages.create(**kwargs)
         except Exception as err:
@@ -385,6 +393,9 @@ class Thrift:
                 ledger.write({"kind": "token_release", "op_id": op.op_id, "token_res_id": extra["token_res_id"],
                               "why": "the run failed before anything was sent"})
             raise
+        finally:
+            if timeout and isinstance(old_timeout, (int, float)):
+                self.client.timeout = old_timeout
         text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
         usage = {k: getattr(response.usage, k, 0) or 0 for k in
                  ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
