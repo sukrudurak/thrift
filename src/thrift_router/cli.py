@@ -22,6 +22,7 @@ cli.py - the thrift-router command.
   thrift-router benchmark --spec bench.json   current setup vs direct models vs the full Thrift route
   thrift-router benchmark ... --resume        continue a stopped run without repeating calls
   thrift-router allowance keep --five-hour 25 --weekly 10   pause optional work to keep allowance for you
+  thrift-router classroar-csv bank.csv        check a ClassRoar question bank locally (zero model calls)
 """
 
 import argparse
@@ -233,7 +234,7 @@ def benchmark_main(argv):
                                 description="Paid unless --demo: run the same inputs through your current setup and "
                                             "alternatives (direct models, rules and the full Thrift route).")
     p.add_argument("--spec", help="your benchmark file (JSON)")
-    p.add_argument("--example", choices=["invoices", "invoices-hard"], help="use a bundled example instead")
+    p.add_argument("--example", choices=["invoices", "invoices-hard", "classroar-bingo"], help="use a bundled example instead")
     p.add_argument("--max-usd", type=float, default=2.0, help="hard limit for the whole run (default 2.00)")
     p.add_argument("--out", help="folder for the results (default ./thrift-benchmark)")
     p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
@@ -368,6 +369,34 @@ def allowance_main(argv):
         print("⏸️ Optional Thrift work would pause now." if d.pause else "▶️ Optional Thrift work can run.")
 
 
+def classroar_csv_main(argv):
+    from .localtools import classroar_csv as cc
+    p = argparse.ArgumentParser(prog="thrift-router classroar-csv",
+                                description="Check a ClassRoar question-bank CSV with plain Python: zero model calls.")
+    p.add_argument("file", help="the CSV file")
+    p.add_argument("--out", help="write it back to this file (kept byte for byte when nothing changes)")
+    args = p.parse_args(argv)
+    raw = Path(args.file).read_bytes()
+    try:
+        bank = cc.read(raw)
+    except ValueError as err:
+        print(f"❌ {err}")
+        return 1
+    problems = cc.check(bank)
+    print(f"📄 {args.file}: {len(bank.rows)} questions, {len(bank.comments)} template comment line(s)")
+    for prob in problems:
+        print(f"   ❌ question {prob['question']} ({prob['type']}): {prob['problem']}")
+    if not problems:
+        print("   ✅ every question passed the checks")
+    if args.out:
+        data = cc.write(bank)
+        Path(args.out).write_bytes(data)
+        print(f"   💾 written to {args.out}" + (" (identical to the original)" if data == raw else ""))
+    print("   🧮 model calls: 0 · cost: $0.00 (local Python)")
+    print("   ℹ️ The rules are inferred from the ClassRoar template. Importing into the game is the final check.")
+    return 1 if problems else 0
+
+
 def _utf8_output():
     """Windows consoles and pipes may not be UTF-8; print emoji safely instead of crashing."""
     for stream in (sys.stdout, sys.stderr):
@@ -388,6 +417,8 @@ def main(argv=None):
         return benchmark_main(argv[1:])
     if argv and argv[0] == "allowance":
         return allowance_main(argv[1:])
+    if argv and argv[0] == "classroar-csv":
+        return classroar_csv_main(argv[1:])
     if argv and argv[0] == "batch-resolve":
         r = argparse.ArgumentParser(prog="thrift-router batch-resolve",
                                     description="Decide a batch whose submission outcome was unknown, after checking "

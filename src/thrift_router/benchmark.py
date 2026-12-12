@@ -49,15 +49,16 @@ ANSWER:
 
 # ------------------------------------------------------------------ spec
 
-EXAMPLES = {"invoices": "bench.json", "invoices-hard": "bench_hard.json"}
+EXAMPLES = {"invoices": "invoices/bench.json", "invoices-hard": "invoices/bench_hard.json",
+            "classroar-bingo": "classroar/bench.json"}
 
 
 def example_path(name):
-    """Bundled examples: 'invoices' and 'invoices-hard'."""
+    """Bundled examples: 'invoices', 'invoices-hard' and 'classroar-bingo'."""
     from importlib import resources
     if name not in EXAMPLES:
         raise ValueError(f"Unknown example '{name}'. Examples: {', '.join(EXAMPLES)}")
-    return Path(str(resources.files("thrift_router").joinpath("examples/invoices", EXAMPLES[name])))
+    return Path(str(resources.files("thrift_router").joinpath("examples", EXAMPLES[name])))
 
 
 def load_spec(path=None, **overrides):
@@ -152,6 +153,23 @@ class Runner:
         calls = op.calls[before:]
         return self._judge_local(text, item, calls, int((time.monotonic() - started) * 1000), [model["id"]])
 
+    def local(self, item):
+        """A local Python route: plain code, zero model calls, so its cost is exactly $0."""
+        module_name, _, attr = self.spec["local"]["function"].partition(":")
+        sys.path.insert(0, str(Path(self.spec["_base"]) / self.spec["local"].get("python_path", ".")))
+        try:
+            func = getattr(importlib.import_module(module_name), attr)
+        finally:
+            sys.path.pop(0)
+        started = time.monotonic()
+        out = func(dict(item))
+        text = out.get("text") if isinstance(out, dict) else out
+        row = self._judge_local(str(text), item, [{"cost_usd": 0.0, "cost_source": "local Python: no model calls"}],
+                                int((time.monotonic() - started) * 1000), [])
+        row["path"] = "local Python · 0 model calls"
+        row["model_calls"] = 0
+        return row
+
     def function(self, item):
         """Your own application function, called with the input."""
         b = self.spec["baseline"]
@@ -205,6 +223,7 @@ class Runner:
     def _judge_local(self, text, item, calls, latency, model_ids):
         answer, confidence = checks.split_confidence(text)
         ctx = {"confidence": confidence, "expected": item.get("expected"), "schema": self.spec.get("schema"),
+               "reference": item.get("reference"),
                "run_code": self.t.config["run_code"], "threshold": self.t.config["confidence_threshold"]}
         results = checks.run_checks(answer, _specs(self.spec, item), ctx)
         v = checks.verdict(results)
@@ -331,6 +350,8 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
     baseline = spec.get("baseline") or {}
     if "baseline" in strategies and not baseline:
         strategies.remove("baseline")
+    if "local" in strategies and not (spec.get("local") or {}).get("function"):
+        raise ValueError('The "local" strategy needs "local": {"function": "module:function"} in the benchmark file.')
     if baseline.get("function") and not allow_function_spend and t.budget.has_limits():
         raise CannotEnforceBudget("Your baseline is your own function, and Thrift can't cap what it spends. "
                                   "Run with --allow-function-spend if you accept that.")
@@ -392,6 +413,8 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
                         runner.direct(runner.resolve(baseline["model"]), item, baseline, "baseline")
                 elif strategy == "thrift":
                     row = runner.route(item)
+                elif strategy == "local":
+                    row = runner.local(item)
                 elif strategy.startswith("rule:"):
                     route = [runner.resolve(x) for x in strategy[5:].split(">")]
                     t.config.setdefault("workloads", {})["__benchmark__"] = {
