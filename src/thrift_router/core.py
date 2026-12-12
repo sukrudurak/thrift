@@ -84,12 +84,26 @@ class Result:
     models_used: list = field(default_factory=list)
     pricing_version: str = None
     latency_ms: int = None
+    try_once: bool = False
+    next_steps: list = field(default_factory=list)  # Try once: what failed and what you can do next
 
     def __str__(self):
         return self.answer
 
     def to_dict(self):
         return asdict(self)
+
+
+def _next_steps(results):
+    """Try once: plain choices after a failed check. Nothing is spent until the user picks one."""
+    failed = [r for r in results if r["status"] == checks.FAILED]
+    if not failed:
+        return []
+    steps = [{"check": r["name"], "required": r["required"], "problem": r["reason"]} for r in failed]
+    return [{"failed": steps,
+             "choices": ["repair only the failed part (one more request)",
+                         "show me the problem",
+                         "finish here (no more requests)"]}]
 
 
 def short_name(model):
@@ -200,11 +214,15 @@ class Thrift:
     # ------------------------------------------------------------ the only place that spends money
 
     def _call(self, op, rung, max_tokens, system, messages, role, step, task_type,
-              allow_over=False, extra=None):
+              allow_over=False, extra=None, once=False):
         """
         Make one paid call for operation 'op':
         reserve an upper bound -> call -> record the real cost (or unknown).
         Returns (text, call entry).
+
+        once=True (Try once): exactly one outbound request. The SDK's automatic retries are off,
+        the cost bound uses the byte count (no count_tokens request) and there is no second
+        attempt without the effort setting.
         """
         model = rung["model"]
         effort = discovery.pick_effort(model, rung.get("effort")) if rung.get("effort") else None
@@ -215,8 +233,8 @@ class Thrift:
 
         strict = ((self.budget.strict and self.budget.has_limits()) or op.cap_usd is not None) and not allow_over
         try:
-            amount, basis, rate_kind = cost_upper_bound(self.client, model, system_blocks, messages, max_tokens,
-                                                        self.prices, strict=strict)
+            amount, basis, rate_kind = cost_upper_bound(None if once else self.client, model, system_blocks,
+                                                        messages, max_tokens, self.prices, strict=strict)
         except (UnknownPrice, CannotEnforceBudget) as err:
             if strict:
                 raise CannotEnforceBudget(f"{err} A strict spending limit is set, so Thrift stopped before spending. "
@@ -224,18 +242,21 @@ class Thrift:
                                           "budget.strict to false.") from err
             amount, basis, rate_kind = 0.0, f"not bounded: {err}", "unbounded"
 
+        sender = self.client
+        if once and hasattr(self.client, "with_options"):
+            sender = self.client.with_options(max_retries=0)
         for attempt in (1, 2):
             res_id = self.budget.reserve(op, amount, basis, allow_over)
             started = time.monotonic()
             try:
-                response = self.client.messages.create(**kwargs)
+                response = sender.messages.create(**kwargs)
                 break
             except Exception as err:
                 code = _status_code(err)
                 if code is not None:
                     # the API answered with an error: the request was not processed, so nothing was charged
                     self.budget.settle(res_id, "released", 0.0)
-                    if attempt == 1 and effort and code == 400 and "effort" in str(err).lower():
+                    if attempt == 1 and effort and code == 400 and "effort" in str(err).lower() and not once:
                         kwargs.pop("extra_body", None)  # safety rule: try once without the effort setting
                         effort = None
                         continue
@@ -355,7 +376,7 @@ class Thrift:
 
     def ask(self, prompt, mode=None, files=None, session=None, save_as=None, allow_over_budget=False,
             on_event=None, workload=None, required_checks=None, checks_list=None, expected=None,
-            schema=None, max_usd=None, system=None, use_learning=True):
+            schema=None, max_usd=None, system=None, use_learning=True, try_once=False, model=None):
         """
         Answer one request and account for every paid call it makes.
 
@@ -374,6 +395,11 @@ class Thrift:
         system             replace Thrift's system prompt (used by benchmarks to match your app)
         allow_over_budget  answer even if the daily or monthly budget is used up
         on_event           optional function that receives progress messages
+        try_once           Try once: exactly one model request. No paid sorting, no retry, no moving up,
+                           no memory summary. If a check fails, the result says what failed and what you
+                           can do next; nothing else is spent until you choose.
+        model              with try_once and no workload or mode: the model to use ("haiku", "sonnet",
+                           "opus", "fable" or a model id). No classifier is used to choose it.
         """
         cfg = self.config
         events = []
@@ -401,7 +427,19 @@ class Thrift:
 
         # 1. where to start, and the route
         learned_note = ""
-        if workload:
+        if try_once and not workload and not mode and not model:
+            raise ValueError("Try once needs a saved workload, a mode or a model (for example model='sonnet'), "
+                             "so no allowance is spent on choosing one.")
+        if try_once and model and not workload:
+            chosen = self._chosen_rung(model)
+            route, start_index = [chosen], 0
+            task_type, reason = "try once", f"you chose {short_name(chosen['model'])} (no paid sorting)"
+            request, names, required = prompt, [], []
+            if mode:
+                m = self.modes[mode]
+                task_type, request = m["task_type"], m["instructions"] + "\n\n" + prompt
+                names, required = m["checks"], list(m.get("required_checks", []))
+        elif workload:
             rule = self.workloads[workload]
             route = [self._pinned_rung(s, i) for i, s in enumerate(rule["route"])]
             task_type, reason = workload, f"saved rule '{workload}' (no paid sorting)"
@@ -449,14 +487,17 @@ class Thrift:
         ctx = {"threshold": cfg["confidence_threshold"], "run_code": cfg["run_code"],
                "expected": expected, "schema": schema}
         current, index = request, start_index
-        retries_left = cfg["retries_at_same_step"]
+        retries_left = 0 if try_once else cfg["retries_at_same_step"]
+        if try_once:
+            route = route[start_index:start_index + 1]
+            index = start_index = 0
         answer, results, status, rung, entry = "", [], "accepted_unverified", route[start_index], None
         while True:
             rung = route[index]
             messages = history + [{"role": "user", "content": blocks + [{"type": "text", "text": current}]}]
             try:
                 text, entry = self._call(op, rung, rung["max_tokens"], system_text, messages,
-                                         "answer", rung["step"], task_type, allow_over_budget)
+                                         "answer", rung["step"], task_type, allow_over_budget, once=try_once)
             except (BudgetExceeded, CannotEnforceBudget) as err:
                 if not answer:
                     raise
@@ -472,6 +513,12 @@ class Thrift:
             has_required = any(r["required"] for r in results)
             low_confidence = any(r["name"] == "confidence" and r["status"] == checks.FAILED for r in results)
 
+            if try_once:
+                failed = failed_required or failed_optional
+                if failed:
+                    emit("✋ Try once: stopped after one request. "
+                         + "; ".join(f"{r['name']}: {r['reason']}" for r in failed))
+                break
             if failed_required:
                 problems = "; ".join(f"{r['name']}: {r['reason']}" for r in failed_required)
                 if all(r["fixable"] for r in failed_required) and retries_left > 0:
@@ -511,7 +558,9 @@ class Thrift:
         if sess:
             note = f"[attached: {', '.join(file_names)}]\n" if file_names else ""
             sess.add(note + prompt, answer, task_type)
-            if sess.needs_summary(cfg["memory"]):
+            if sess.needs_summary(cfg["memory"]) and try_once:
+                emit("🧠 Memory not summarised: Try once makes only one request")
+            elif sess.needs_summary(cfg["memory"]):
                 emit("🧠 Summarising older messages to keep the chat cheap")
                 try:
                     sess.compress(lambda old, tr: self._summarise(op, old, tr, allow_over_budget), cfg["memory"])
@@ -529,6 +578,8 @@ class Thrift:
 
         notes = [n for n in (reason, learned_note) if n]
         label = f"🔹 {short_name(model)} · {effort or 'default'} · {task_type} task · step {rung['step']} · {status}"
+        if try_once:
+            label = "✋ Try once · " + label[2:]
         if notes:
             label += f"   ({'; '.join(notes)})"
         alerts = ledger.new_alerts(cfg["budget"])
@@ -542,7 +593,41 @@ class Thrift:
                       cost_source=_cost_source(op),
                       tokens=op.tokens(), models_used=sorted({c["model_id"] for c in op.calls}),
                       pricing_version=self.prices.get("_version"),
-                      latency_ms=int((time.monotonic() - started) * 1000))
+                      latency_ms=int((time.monotonic() - started) * 1000),
+                      try_once=try_once, next_steps=_next_steps(results) if try_once else [])
+
+    def _chosen_rung(self, model):
+        """The rung for a model the user chose by line ("sonnet") or id. No paid sorting."""
+        if model in self.models:
+            line = model
+        else:
+            line = next((ln for ln, m in self.models.items() if m["id"] == model), None)
+        if line is None and model.lower() in ("haiku", "sonnet", "opus", "fable", "mythos"):
+            raise ValueError(f"No {model} model was found for this account. Found: {', '.join(self.models)}")
+        if line is None:
+            return self._pinned_rung({"model": model}, 0)
+        own = next((r for r in self.ladder if r["model"]["line"] == line), None)
+        if own:
+            return own
+        rung = self._rung({"line": line, "step": 1, "max_tokens": 4000})
+        return rung
+
+    def repair(self, part, problem, requirements="", model=None, workload=None, mode=None, max_usd=None,
+               allow_over_budget=False, on_event=None):
+        """
+        Try once on just the part that failed (for example one CSV row).
+        Sends only that part, the problem and the requirements. You merge the answer back yourself
+        and check the whole result again. Exactly one model request.
+        """
+        prompt = ("Fix only this part. Keep everything that is already correct and keep the same format. "
+                  "Reply with the corrected part only, nothing else.\n\n"
+                  f"Problem found by a check: {problem}\n")
+        if requirements:
+            prompt += f"\nRequirements:\n{requirements}\n"
+        prompt += f"\nPart to fix:\n{part}"
+        return self.ask(prompt, mode=mode, workload=workload, model=model or (None if (workload or mode) else "sonnet"),
+                        try_once=True, max_usd=max_usd, allow_over_budget=allow_over_budget, on_event=on_event,
+                        use_learning=False)
 
     # ------------------------------------------------------------ batch mode (half price)
 

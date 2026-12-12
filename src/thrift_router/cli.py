@@ -10,6 +10,7 @@ cli.py - the thrift-router command.
   thrift-router -f report.pdf "Summarise"     attach files (PDF, Word, images, code)
   thrift-router --save answer.docx "..."      save the answer (.md .txt .html .docx)
   thrift-router --session work "..."          remember the conversation
+  thrift-router --try-once --model sonnet "..."   exactly one model request, you choose what happens next
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -45,12 +46,14 @@ HELP = """Commands:
 Anything else goes to Haiku, who chooses the step for you."""
 
 
-def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=None, workload=None):
+def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=None, workload=None,
+                  try_once=False, model=None):
     """Ask, handle the budget question and print the result. Returns the Result or None."""
+    once = {"try_once": True, "model": model} if try_once else {}
     try:
         try:
             result = thrift.ask(text, mode=mode, files=files, session=session, save_as=save_as,
-                                workload=workload, on_event=lambda m: print("   " + m))
+                                workload=workload, on_event=lambda m: print("   " + m), **once)
         except CannotEnforceBudget as err:
             print(f"🛑 {err}")
             return None
@@ -59,7 +62,8 @@ def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=Non
                 print("Stopped.")
                 return None
             result = thrift.ask(text, mode=mode, files=files, session=session, save_as=save_as,
-                                workload=workload, allow_over_budget=True, on_event=lambda m: print("   " + m))
+                                workload=workload, allow_over_budget=True, on_event=lambda m: print("   " + m),
+                                **once)
     except (FileError, ValueError) as err:
         print(f"❌ {err}")
         return None
@@ -72,7 +76,34 @@ def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=Non
         print(f"   💾 saved to {result.saved_to}")
     print()
     print(result.answer)
+    if result.try_once and result.next_steps:
+        try_once_choice(thrift, result, model=model, workload=workload, mode=mode)
     return result
+
+
+def try_once_choice(thrift, result, model=None, workload=None, mode=None):
+    """After a failed check in Try once: show it and let the person choose. Never spends on its own."""
+    step = result.next_steps[0]
+    print("\n✋ Try once stopped after one request. A check failed:")
+    for f in step["failed"]:
+        print(f"   ❌ {f['check']}{' (required)' if f['required'] else ''}: {f['problem']}")
+    if not sys.stdin.isatty():
+        print("   Choices: repair only the failed part · show me the problem · finish here. Nothing more was spent.")
+        return None
+    choice = input("   [r] repair (one more request)  ·  [s] show the problem  ·  [f] finish here: ").strip().lower()
+    if choice == "s":
+        for f in step["failed"]:
+            print(f"   {f['check']}: {f['problem']}")
+        return None
+    if choice != "r":
+        print("   Finished. Nothing more was spent.")
+        return None
+    problems = "; ".join(f"{f['check']}: {f['problem']}" for f in step["failed"])
+    fixed = thrift.repair(result.answer, problems, model=model, workload=workload, mode=mode,
+                          on_event=lambda m: print("   " + m))
+    print(fixed.label)
+    print(fixed.answer)
+    return fixed
 
 
 def parse_mode(text, modes):
@@ -295,6 +326,9 @@ def main(argv=None):
     p.add_argument("-s", "--save", help="save the answer: .md .txt .html or .docx")
     p.add_argument("--session", help="remember the conversation under this name")
     p.add_argument("-w", "--workload", help="use a saved routing rule (no paid sorting)")
+    p.add_argument("--try-once", action="store_true",
+                   help="exactly one model request; if a check fails, you choose what happens next")
+    p.add_argument("--model", help="with --try-once: haiku, sonnet, opus, fable or a model id (no paid sorting)")
     p.add_argument("--sessions", action="store_true", help="list saved conversations")
     p.add_argument("--batch", metavar="FILE_OR_FOLDER", help="many requests at half price")
     p.add_argument("--prompt", help="with --batch and a folder: the request for every file")
@@ -362,7 +396,8 @@ def main(argv=None):
             print(_batch_summary(rows))
     elif args.request:
         mode, text = parse_mode(" ".join(args.request), thrift.modes)
-        ask_and_print(thrift, text, args.mode or mode, args.file, args.session, args.save, args.workload)
+        ask_and_print(thrift, text, args.mode or mode, args.file, args.session, args.save, args.workload,
+                      try_once=args.try_once, model=args.model)
     else:
         chat(thrift, args.session or "chat")
 
