@@ -431,7 +431,7 @@ async function loadSpending() {
     <div class="card"><h3>Provider spending</h3>
     ${Object.entries(d.providers || {}).map(([k,v]) => `<p><b>${esc(k)}</b> · ${money(v.cost)} · ${v.calls} calls · ${v.unknown} unknown</p>`).join("") || "No calls in this period."}
     <h3>Benchmark savings per accepted result</h3>
-    ${(d.savings_history || []).slice(-10).reverse().map(v => `<p>${esc(v.time.slice(0,10))} · ${esc(v.baseline.join(", "))} → ${esc(v.winner)} · ${money(v.unit_usd)} less per accepted result on ${v.shared} shared inputs</p>`).join("") || "No measured improvements in this period."}
+    ${(d.savings_history || []).slice(-10).reverse().map(v => `<p>${esc(v.time.slice(0,10))} · ${esc(v.baseline.join(", "))} → ${esc(v.winner)} · ${money(v.unit_usd)} less per accepted result on ${v.shared} shared inputs${v.price_origin ? ` · prices: ${esc(v.price_origin)}` : ""}</p>`).join("") || "No measured improvements in this period."}
     <p class="sub">Sample comparisons only. Actual bill savings depend on usage.</p></div>
     <div class="grid3">
       <div class="card"><h3 style="margin-top:0">Budget</h3>

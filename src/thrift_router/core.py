@@ -337,6 +337,10 @@ class Thrift:
         kwargs = dict(model=model["id"], max_tokens=max_tokens, messages=messages, system=system_blocks)
         if effort:
             kwargs["extra_body"] = {"output_config": {"effort": effort}}
+        if self.backend == "openai":
+            effort = (self.config.get("openai_reasoning_effort") or {}).get(model["id"])
+            if effort:
+                kwargs["reasoning_effort"] = effort
 
         if self.backend == "claude-code":
             return self._call_subscription(op, rung, model, effort, kwargs, system_blocks, messages, role, step,
@@ -888,7 +892,8 @@ class Thrift:
             prompt += f"\nRequirements:\n{requirements}\n"
         prompt += f"\nPart to fix:\n{part}"
         if not (model or workload or mode):
-            model = self.ladder[0]["model"]["id"] if self.backend in ("openai", "codex") else "sonnet"
+            from .providers import default_model
+            model = self.ladder[0]["model"]["id"] if self.backend in ("openai", "codex") else default_model(self, "sonnet")
         return self.ask(prompt, mode=mode, workload=workload, model=model,
                         try_once=True, max_usd=max_usd, allow_over_budget=allow_over_budget, on_event=on_event,
                         use_learning=False)
@@ -953,6 +958,8 @@ class Thrift:
                     raise CannotEnforceBudget(f"Batch item {custom_id}: {err} Stopped before sending the batch.")
             params = {"model": model["id"], "max_tokens": rung["max_tokens"], "system": system_blocks,
                       "messages": messages}
+            if self.backend == "openai" and (self.config.get("openai_reasoning_effort") or {}).get(model["id"]):
+                params["reasoning_effort"] = self.config["openai_reasoning_effort"][model["id"]]
             if effort:
                 params["output_config"] = {"effort": effort}
             requests.append({"custom_id": custom_id, "params": params})

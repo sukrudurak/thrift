@@ -316,6 +316,9 @@ class Run:
                 raise ValueError(f"mode must be one of: {', '.join(MODES)}")
             lim = {**LIMITS, **{k: v for k, v in (limits or {}).items() if v is not None}}
             allowed = [ln for ln in LINES if ln in t.models and (not lim["models"] or ln in lim["models"])]
+            if getattr(t, "backend", "api") in ("openai", "codex"):
+                raise ValueError("Nexus needs a Claude backend (--backend api or claude-code): Claude builds the "
+                                 "work. ChatGPT can join a Claude run as a reviewer with --with chatgpt.")
             if not allowed:
                 raise ValueError("No allowed Claude model was found for this account.")
             if lim["max_models"] < 1:

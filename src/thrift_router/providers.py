@@ -97,9 +97,13 @@ def import_prices(file):
     with paths.named_lock("openai-prices"):
         target = paths.user_config_file()
         cfg = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+        prices = cfg.setdefault("prices_usd_per_million_tokens", {}).setdefault("models", {})
+        for old in cfg.get("openai_models") or []:  # tariffs from an earlier import that is now replaced
+            if old not in table["models"]:
+                prices.pop(old, None)
         cfg["openai_models"] = list(table["models"])
         cfg["openai_price_version"] = str(table["version"])
-        cfg.setdefault("prices_usd_per_million_tokens", {}).setdefault("models", {}).update(table["models"])
+        prices.update(table["models"])
         from .openai_api import batch_prices
         checked = paths.load_config(cfg)
         configure(checked)
@@ -141,13 +145,24 @@ def single_example(t, spec):
             "judge": {"enabled": False}}
 
 
+CROSS_PROVIDER_MIN_SHARED = 10  # a cross-provider claim rests on prices you typed in: ask for more evidence
+
+
+def _is_gpt(model_ids):
+    return any(str(m).startswith(("gpt-", "codex-", "o1", "o3", "o4", "chatgpt-")) for m in model_ids or [])
+
+
 def record_savings(report, run_id):
-    """Persist only evidence-backed unit cost differences, never projected lifetime savings."""
+    """Persist only evidence-backed unit cost differences, never projected lifetime savings. Each record says
+    where its prices came from; a difference between providers needs at least 10 shared inputs."""
     from . import ledger
     winner = report["recommendation"].get("strategy")
     rows = report["comparison"]
     base, best = rows.get("baseline"), rows.get(winner)
     if not base or not best or winner == "baseline" or report["unknown_outcomes"]:
+        return
+    cross = _is_gpt(base.get("model_ids")) != _is_gpt(best.get("model_ids"))
+    if cross and (report.get("sample_size") or 0) < CROSS_PROVIDER_MIN_SHARED:
         return
     if base["critical_failures"] or best["accepted"] < base["accepted"]:
         return
@@ -156,6 +171,17 @@ def record_savings(report, run_id):
             return
     delta = base["cost_per_accepted_usd"] - best["cost_per_accepted_usd"]
     if delta > 0:
+        gpt = _is_gpt(base.get("model_ids")) or _is_gpt(best.get("model_ids"))
         ledger.write(dict(kind="benchmark_savings", run_id=run_id, winner=winner,
                           baseline=base["model_ids"], shared=report["sample_size"],
-                          unit_usd=round(delta, 6), accepted=best["accepted"]))
+                          unit_usd=round(delta, 6), accepted=best["accepted"],
+                          prices=report.get("pricing_version"),
+                          price_origin="GPT prices you entered" if gpt else "Thrift's Claude tariffs"))
+
+
+def default_model(t, family):
+    """The model a command means by "haiku" (the cheapest) or "sonnet"/"opus" (the strongest) on any backend.
+    On Claude the family name itself; on GPT the first or last model on your configured ladder."""
+    if t.backend not in ("openai", "codex") or family not in ("haiku", "sonnet", "opus"):
+        return family
+    return t.ladder[0 if family == "haiku" else -1]["model"]["id"]

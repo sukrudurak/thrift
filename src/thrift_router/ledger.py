@@ -516,7 +516,8 @@ def build_report(prices, budget, days=7):
             f"{name} ${stats['cost']:.6f}" for name, stats in d["providers"].items()))
     for row in d["savings_history"][-5:]:
         lines.insert(3, f"Benchmark: {row['winner']} cost ${row['unit_usd']:.6f} less per accepted result "
-                        f"on {row['shared']} shared inputs.")
+                        f"on {row['shared']} shared inputs (prices: {row.get('price_origin', 'as configured')}, "
+                        f"{row.get('prices') or 'version unknown'}; a sample difference, not an invoice saving).")
     all_tokens = sum(m["tokens"] for m in d["by_model"].values())
     for name, m in d["by_model"].items():
         # with no money spent (subscription runs), shares follow tokens instead of showing 0% for everyone

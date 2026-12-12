@@ -799,11 +799,8 @@ def read_main(argv):
     p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
     args = p.parse_args(argv)
     t = Thrift(demo=args.demo)
-    if t.backend in ("openai", "codex"):
-        if args.model == "sonnet":
-            args.model = t.ladder[-1]["model"]["id"]
-        if args.worker == "haiku":
-            args.worker = t.ladder[0]["model"]["id"]
+    from .providers import default_model
+    args.model, args.worker = default_model(t, args.model), default_model(t, args.worker)
     files = longctx.load(args.files)
     if not files:
         print("No readable text files found.")

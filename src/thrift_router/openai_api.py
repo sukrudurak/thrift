@@ -19,9 +19,10 @@ def configure(config, subscription=False):
     prices = config["prices_usd_per_million_tokens"]
     models = {}
     for mid in ids:
-        if not isinstance(mid, str) or mid in models or not (
-                re.fullmatch(r"gpt-[a-zA-Z0-9._-]+", mid) or (subscription and mid == "codex-default")):
-            raise ValueError("Use distinct gpt- model IDs in openai_models.")
+        if not isinstance(mid, str) or mid in models or mid.startswith("claude") or not (
+                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", mid) or (subscription and mid == "codex-default")):
+            raise ValueError("Use distinct OpenAI model IDs (as listed by `thrift-router providers --discover-openai`) "
+                             "in openai_models.")
         models[mid] = dict(id=mid, display_name=mid, effort_supported=False,
                            effort_levels=[], max_input_tokens=None)
         if subscription:
@@ -47,6 +48,9 @@ def configure(config, subscription=False):
             if "cache_read_multiplier" in tier and not (type(tier["cache_read_multiplier"]) in (int, float)
                                                        and 0 <= tier["cache_read_multiplier"] <= 1):
                 raise ValueError(f"Configure a valid long_context cache_read_multiplier for {mid}.")
+    efforts = config.get("openai_reasoning_effort") or {}
+    if not isinstance(efforts, dict) or any(k not in models or v not in REASONING_EFFORTS for k, v in efforts.items()):
+        raise ValueError("openai_reasoning_effort maps configured model IDs to one of: " + ", ".join(REASONING_EFFORTS))
     config["ladder"] = [dict(step=i, line=mid, effort=None, max_tokens=limit)
                         for i, mid in enumerate(ids, 1)]
     for role in ("receptionist", "summariser"):
@@ -62,7 +66,8 @@ def _text(content):
     return "\n".join(b["text"] for b in content)
 
 
-REFUSED = {400, 401, 403, 404, 409, 413, 415, 422, 429}  # answers that mean the request was not processed
+REFUSED = {400, 401, 403, 404, 409, 413, 415, 422, 429}
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")  # answers that mean the request was not processed
 DEFAULT_TIMEOUT = 600  # seconds: reasoning models can think for minutes; a shorter limit turns paid work into "lost"
 BATCH_MAX_REQUESTS, BATCH_MAX_BYTES = 50_000, 200 * 1024 * 1024  # OpenAI's limits for one batch input file
 
@@ -90,17 +95,25 @@ class Client:
         return self.request("files/" + _identifier(file_id), method="DELETE")
 
     @staticmethod
-    def payload(*, model, system, messages, max_tokens):
+    def payload(*, model, system, messages, max_tokens, reasoning_effort=None):
         turns = [dict(role="developer", content=_text(system))]
         turns.extend(dict(role=m["role"], content=_text(m["content"])) for m in messages)
-        return dict(model=model, messages=turns, max_completion_tokens=max_tokens, store=False)
+        body = dict(model=model, messages=turns, max_completion_tokens=max_tokens, store=False)
+        if reasoning_effort:
+            body["reasoning_effort"] = reasoning_effort  # how long a reasoning model thinks (and bills) first
+        return body
 
     def create(self, **params):
         data = self.request("chat/completions", self.payload(**params))
         return self.parse(data, params["model"])
 
     def models(self):
-        return sorted(m["id"] for m in self.request("models")["data"] if m["id"].startswith("gpt-"))
+        """Model IDs from OpenAI's Models endpoint, without the ones that can't answer text chats (embeddings,
+        audio, images, moderation...). OpenAI doesn't say which of the rest support Chat Completions."""
+        skip = ("embedding", "whisper", "tts", "dall-e", "image", "audio", "realtime", "moderation", "transcribe",
+                "sora", "davinci", "babbage", "search")
+        return sorted(m["id"] for m in self.request("models")["data"]
+                      if isinstance(m.get("id"), str) and not any(s in m["id"] for s in skip))
 
     def request(self, path, body=None, mime="application/json", lines=False, timeout=None, method=None):
         if isinstance(body, dict):
