@@ -121,6 +121,14 @@ if result.status != "verified":
     ...  # your application decides what to do
 ```
 
+**Critical checks.** Some failures make a cheap strategy useless however often it's right, such as a wrong answer key or a wrong invoice total. Mark those checks as critical in the benchmark file:
+
+```json
+"critical_checks": ["expected", "json_schema"]
+```
+
+A strategy that fails a critical check on even one input can't be recommended or saved as a rule, and the report says which input and check. A fallback route that fixes the problem is judged on its final answer and the full cost of every attempt. Saved rules keep their critical checks, so new answers are held to the same standard.
+
 **Running generated code (`--run-code`) is off by default.** It runs the code on your computer as you, in an empty temporary folder with a time limit. This is **not a sandbox**: the code can read and change your files and use the network. A program that exits without an error has only shown that it ran, not that its output is right.
 
 ## 🎯 Budgets and accounting

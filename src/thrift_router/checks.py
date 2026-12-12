@@ -351,8 +351,11 @@ BUILT_IN = {
 }
 
 
-def normalise_specs(names, required=(), custom_rules=(), task_type=None):
-    """Turn names and rule dictionaries into a list of rule dictionaries with a 'required' flag."""
+def normalise_specs(names, required=(), custom_rules=(), task_type=None, critical=()):
+    """Turn names and rule dictionaries into a list of rule dictionaries with 'required' and 'critical' flags.
+    A critical check is always required: failing it disqualifies the answer, whatever else passed."""
+    critical = list(critical or [])
+    required = list(required or []) + [c for c in critical if c not in (required or [])]
     specs = []
     for item in names or []:
         rule = {"type": item} if isinstance(item, str) else dict(item)
@@ -372,6 +375,10 @@ def normalise_specs(names, required=(), custom_rules=(), task_type=None):
     for name in required or []:  # a required check that wasn't listed still runs
         if not any(s["name"] == name for s in specs):
             specs.append({"type": name, "name": name, "required": True})
+    for s in specs:
+        s["critical"] = bool(s.get("critical")) or s["name"] in critical
+        if s["critical"]:
+            s["required"] = True
     return specs
 
 
@@ -383,7 +390,7 @@ def run_checks(text, specs, ctx):
         func = BUILT_IN.get(kind)
         status, reason = func(text, ctx, rule) if func else _rule_check(rule, text)
         results.append({"name": rule.get("name", kind), "status": status, "reason": reason,
-                        "required": rule.get("required", False),
+                        "required": rule.get("required", False), "critical": rule.get("critical", False),
                         "fixable": rule.get("fix_at_same_step", kind in FIXABLE_AT_SAME_STEP)})
     return results
 
@@ -401,3 +408,8 @@ def verdict(results):
     if required and all(r["status"] == PASSED for r in required):
         return "verified"
     return "accepted_unverified"
+
+
+def critical_failures(results):
+    """Names of critical checks that failed."""
+    return [r["name"] for r in results if r.get("critical") and r["status"] == FAILED]
