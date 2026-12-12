@@ -36,7 +36,8 @@ def _load():
 def check(t):
     """New models since the last check. The first check only records what exists."""
     state = _load()
-    current = {line: {"id": m["id"], "created_at": m.get("created_at")} for line, m in t.models.items()}
+    current = {line: {"id": m["id"], "created_at": m.get("created_at")} for line, m in t.models.items()
+               if m["id"] != line}  # Claude Code lists family names only, which never reveal a new model
     known = set(state.get("known_ids") or [])
     first = not known
     new = [] if first else [{"line": line, **m} for line, m in current.items() if m["id"] not in known]
@@ -57,6 +58,8 @@ def upgrades(t, rules):
         for mid in _pinned(rule):
             line = next((ln for ln in t.models if ln in mid), None)
             newest = t.models.get(line) if line else None
+            if newest and newest["id"] == line:
+                continue  # a family name ("haiku" via Claude Code), not a model id: it can't show a newer model
             if newest and newest["id"] != mid and newest["id"] not in out:
                 out[newest["id"]] = {"line": line, "id": newest["id"], "created_at": newest.get("created_at")}
     return list(out.values())
@@ -81,12 +84,23 @@ def _verdict(cur, new):
     rc = cur["accepted"] / cur["attempted"] if cur["attempted"] else 0
     rn = new["accepted"] / new["attempted"] if new["attempted"] else 0
     cc, cn = cur.get("cost_per_accepted_usd"), new.get("cost_per_accepted_usd")
+    what = "cheaper"
+    if not cc and cur.get("subscription") and new.get("subscription"):  # $0 runs: compare allowance use instead
+        cc, cn, what = cur.get("equiv_per_accepted_usd"), new.get("equiv_per_accepted_usd"), "allowance"
     if rn < rc - 1e-9:
         return "worse", f"passed {new['accepted']}/{new['attempted']} vs {cur['accepted']}/{cur['attempted']}"
     if rn > rc + 1e-9:
         return "better", f"passed {new['accepted']}/{new['attempted']} vs {cur['accepted']}/{cur['attempted']}"
     if cc and cn is not None:
         change = (cn - cc) / cc
+        if what == "allowance":
+            if change <= -0.05:
+                return "better", (f"same pass rate, about {-change:.0%} less of your allowance per accepted result "
+                                  "(estimated from API-equivalent cost)")
+            if change >= 0.05:
+                return "worse", (f"same pass rate, about {change:.0%} more of your allowance per accepted result "
+                                 "(estimated from API-equivalent cost)")
+            return "same", "same pass rate and about the same allowance use"
         if change <= -0.05:
             return "better", f"same pass rate, {-change:.0%} cheaper per accepted result"
         if change >= 0.05:

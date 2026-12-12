@@ -296,3 +296,43 @@ def test_subscription_report_ranks_models_by_tokens_not_zero_dollars():
     t.ask("Explain caching in one paragraph", model="haiku", try_once=True)
     text = t.report(1)
     assert "in tokens: nothing was charged" in text and "100.0%" in text
+
+
+def test_subscription_ranking_prefers_least_allowance_over_fewest_tokens():
+    """Live trial 2: Opus used the fewest tokens, but its tokens weigh far more on the allowance."""
+    from thrift_router.benchmark import recommend
+    base = {"attempted": 6, "accepted": 6, "cost_per_accepted_usd": 0.0, "total_cost_usd": 0.0, "subscription": True}
+    summary = {
+        "baseline": {**base, "tokens_per_accepted": 649, "equiv_per_accepted_usd": 0.0060},
+        "haiku": {**base, "tokens_per_accepted": 700, "equiv_per_accepted_usd": 0.0009},
+        "sonnet": {**base, "tokens_per_accepted": 690, "equiv_per_accepted_usd": 0.0030},
+    }
+    rec = recommend(summary, list(summary))
+    assert rec["strategy"] == "haiku" and "allowance" in rec["why"] and "estimate" in rec["why"]
+
+
+def test_subscription_ranking_keeps_the_baseline_within_five_percent():
+    from thrift_router.benchmark import recommend
+    base = {"attempted": 3, "accepted": 3, "cost_per_accepted_usd": 0.0, "total_cost_usd": 0.0, "subscription": True}
+    summary = {"baseline": {**base, "equiv_per_accepted_usd": 0.00102},
+               "haiku": {**base, "equiv_per_accepted_usd": 0.00100}}
+    assert recommend(summary, list(summary))["strategy"] == "baseline"
+
+
+def test_summarise_adds_allowance_use_only_when_every_row_has_it():
+    from thrift_router.benchmark import summarise
+    rows = [{"status": "verified", "cost_usd": 0.0, "tokens": 10, "backend": "claude-code", "equiv_usd": 0.001},
+            {"status": "verified", "cost_usd": 0.0, "tokens": 10, "backend": "claude-code", "equiv_usd": 0.003}]
+    assert summarise(rows, {})["equiv_per_accepted_usd"] == 0.002
+    rows[1]["equiv_usd"] = None
+    assert summarise(rows, {})["equiv_per_accepted_usd"] is None
+
+
+def test_report_groups_subscription_runs_by_family():
+    """Live trial 2: a benchmark baseline named by id got its own row next to the same family."""
+    from thrift_router import ledger as lg
+    a = {"kind": "call", "backend": "claude-code", "model_id": "claude-opus-5-5", "model_name": "claude-opus-5-5"}
+    b = {"kind": "call", "backend": "claude-code", "model_id": "claude-opus-5-5", "line": "opus",
+         "model_name": "Opus (newest, via Code)"}
+    assert lg._model_key(a) == lg._model_key(b) == "Opus (via Claude Code)"
+    assert lg._model_key({"model_name": "Haiku 4.5"}) == "Haiku 4.5"

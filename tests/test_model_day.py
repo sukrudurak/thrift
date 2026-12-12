@@ -87,3 +87,28 @@ def test_workflow_and_cli(capsys):
     cli.main(["model-day", "--workflow"])
     out = capsys.readouterr().out
     assert "thrift-router model-day --run --budget" in out and "THRIFT_HOME" in out
+
+
+def _family_names_only(t):
+    """What the Claude Code backend lists: family names, not model ids (live trial 2)."""
+    for line in list(t.models):
+        t.models[line] = {**t.models[line], "id": line, "created_at": ""}
+
+
+def test_family_names_are_never_reported_as_new_models(tmp_path):
+    t = Thrift(client=DemoClient(), demo=True)
+    _family_names_only(t)
+    seen = modelday.check(t)
+    assert seen["models"] == {} and seen["new"] == []
+    rules = {"inv": rule_for(spec_copy(tmp_path), "claude-haiku-5-5")}
+    assert modelday.upgrades(t, rules) == []
+
+
+def test_subscription_verdict_compares_allowance_not_dollars():
+    cur = {"attempted": 6, "accepted": 6, "cost_per_accepted_usd": 0.0, "subscription": True,
+           "equiv_per_accepted_usd": 0.001}
+    new = {**cur, "equiv_per_accepted_usd": 0.003}
+    verdict, why = modelday._verdict(cur, new)
+    assert verdict == "worse" and "allowance" in why
+    assert modelday._verdict(cur, {**cur})[0] == "same"
+    assert modelday._verdict(cur, {**cur, "equiv_per_accepted_usd": 0.0005})[0] == "better"

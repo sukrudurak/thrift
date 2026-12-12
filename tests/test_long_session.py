@@ -114,3 +114,13 @@ def test_session_cli(capsys):
     assert handover.settings()["warn_context_percent"] == 60
     cli.main(["session", "dismiss"])
     assert "abc12345-session" in handover.settings()["dismissed"]
+
+
+def test_status_after_setup_does_not_ask_for_setup_again(monkeypatch, capsys):
+    """Live trial 2: right after setup, `session status` told the user to set it up."""
+    from thrift_router import allowance, cli
+    monkeypatch.setattr(allowance, "setup_plan", lambda: {"already_installed": True})
+    monkeypatch.setattr(allowance, "load_readings", lambda: {"sessions": {}})
+    cli.session_main(["status"])
+    out = capsys.readouterr().out
+    assert "The status line is set up" in out and "Set up the status line with" not in out

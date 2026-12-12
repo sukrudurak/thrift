@@ -15,3 +15,5 @@ Short records of choices that shape Thrift, newest first.
 - **Safe resume.** Every attempt is written down before it is sent; an attempt whose outcome is unknown is never repeated without `--retry-unknown`.
 - **Subscription runs are isolated.** `claude -p` runs without API-key or cloud billing variables, settings files or hooks, so they can only use the subscription.
 - **Releases go through GitHub.** PyPI publishing uses Trusted Publishing from the `publish.yml` workflow, never a local upload.
+
+- **Subscription benchmarks rank by API-equivalent cost (12 December 2026).** Raw tokens made Opus look cheapest in live trial 2. Claude Code reports the API-equivalent cost per run, which weighs models the way allowance does more closely than tokens. It is labelled an estimate; tokens remain the fallback.
