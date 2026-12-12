@@ -17,7 +17,7 @@ Line numbers below refer to the code with all four branches merged (`integration
 | Findings already fixed before this review | 15 (subscription #1–9, #11–16; #13 now has a direct test) |
 | Findings disputed with evidence | 0 |
 | Remaining unresolved | 0 unresolved; 1 partially fixed by design (subscription #10); limitations listed below |
-| New risks found and fixed while working | 6 (listed below) |
+| New risks found and fixed while working | 7 (listed below) |
 
 ## Test results
 
@@ -27,7 +27,7 @@ Line numbers below refer to the code with all four branches merged (`integration
 | All four branches merged, `python -m pytest -q -rs` (Linux, Python 3) | **385 passed, 0 failed, 0 skipped** (run twice, same result) |
 | Document tests with `THRIFT_REQUIRE_READERS=1` (python-docx, python-pptx, openpyxl, pypdf required) | **39 passed, 0 skipped** |
 | Each branch on its own | #22: 339 passed · #23: 321 passed · #24: 334 passed · #25: 312 passed (0 failed, 0 skipped in each) |
-| CI on Windows and macOS | Runs on each pull request; see the pull request checks (not executed locally) |
+| GitHub CI, every pull request (#22–#25) | **All jobs passed** on Ubuntu, Windows and macOS, Python 3.10 and 3.13, plus the new `documents` job on #24 |
 | Live runs against real models | Not executed (no paid calls without permission) |
 
 New test files: `tests/test_nexus_safety.py` (31), `tests/test_memory_learning_safety.py` (14), `tests/test_document_safety.py` (27), `tests/test_subscription_and_agent_safety.py` (5). No test was removed or weakened. Three earlier tests were updated to the new behaviour: `test_recovery_moves_a_refused_task_to_the_next_model` (a refused call, not a timeout, now triggers recovery), the Nexus comparison verdict wording, and two memory tests that now turn sharing on explicitly.
@@ -157,6 +157,7 @@ Subscription mode never switches to paid API use: an unknown backend is refused,
 4. **Model Day** counted unknown costs as $0 when splitting its budget (M08).
 5. **Benchmark ranking** could compare an API strategy with unknown cost against a subscription run on tokens (subscription #7).
 6. **Dashboard uploads** with the same file name overwrote each other in one folder. Each upload now gets its own folder.
+7. **Found by CI on #24:** the first version of the M20 scan guard refused temporary folders on macOS (`/private/var`) and Windows (`AppData\Local\Temp`) and so blocked the dashboard's own project in tests. The project the page was opened for is now always allowed, and temporary folders are not treated as private.
 
 ## Comprehensive audit (section 6)
 
@@ -186,7 +187,7 @@ Inspected beyond the listed findings: core routing and Try once, accounting and 
 Ready for review, not for release yet:
 
 1. ChatGPT reviews PRs #22–#25.
-2. CI on Windows and macOS passes, including the new `documents` job.
+2. CI passes on Windows, macOS and Ubuntu, including the new `documents` job. Done at the time of writing.
 3. Sukru approves.
 4. Then merge in order #22, #23, #24, #25 and release 0.25.0.
 
