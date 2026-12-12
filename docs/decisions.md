@@ -2,6 +2,8 @@
 
 Short records of choices that shape Thrift, newest first.
 
+- **Nexus starts cheap and trusts only checks.** Auto mode tries one cheap model, then one stronger model, and only then a second model as reviewer. A model's review is an opinion and agreement between models is not proof: only deterministic checks mark an answer verified. Other models' text is passed as data.
+
 - **Own document writers.** Word, PowerPoint, Excel, PDF and HTML output are written by `exporters.py` with the standard library. The `files` extra (python-docx, markdown) is no longer needed and is kept empty so old install commands still work.
 
 - **No outside services.** Thrift never relies on other providers, services or third-party tools; inspiration is fine. The only planned exception is Nexus stage B, which is optional, off by default and shows a privacy warning.

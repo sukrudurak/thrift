@@ -141,6 +141,23 @@ The agent works through Thrift's own steps for you: the free audit, then the mos
 - **No examples, no spending:** with placeholder inputs it stops and tells you what to fill in.
 - Every step is an ordinary command you can still run yourself.
 
+### 🤝 Thrift Nexus: Claude models working together, only when it helps
+
+```bash
+thrift-router nexus run "Write a CSV importer for quiz questions" --check code_syntax --max-usd 0.50
+thrift-router nexus run "Plan a unit on loops" --mode relay       # Opus plans, Sonnet builds, Haiku checks
+thrift-router nexus status            # what each model did, what it cost and why each choice was made
+thrift-router nexus pause | resume | stop
+thrift-router nexus benchmark --spec bench.json --mode review     # one model against Nexus, on your examples
+```
+
+- **Auto (the default) tries the cheap way first:** one cheap model, then one stronger model. Only when your checks don't verify either does a second model review the work. If the cheap model passes, Nexus stops there.
+- **Modes:** solo, relay (plan, build, check), review (an independent second model), parallel (separate parts, joined locally), consensus (independent answers compared, and agreement is not treated as proof), debate (limited rounds) and recovery (when a model fails, the unfinished task moves to the next allowed model).
+- **Your limits:** money (`--max-usd`, reserved before every call), rounds, number of models, allowed models (`--models haiku,sonnet`) and time (`--minutes`). On the subscription backend the token cap applies.
+- **Each model sees only its own task**, the goal and a short handover. Text from another model is passed as data, never as instructions. A model's review is recorded as an opinion. Only your checks can verify an answer.
+- **Nothing is paid for twice:** the workspace is saved after every step. A resumed run never repeats a finished task, and a task whose answer wasn't saved is only sent again with `--retry-unknown`.
+- **Claude only.** Other providers are a later, optional stage.
+
 ## 🧭 How the automatic route works (and what it doesn't do)
 
 - An open-ended request is first **sorted by Haiku** (a small paid call). Haiku chooses the starting step but **doesn't answer** the request.
