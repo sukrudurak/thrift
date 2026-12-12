@@ -24,8 +24,9 @@ Line numbers below refer to the code with all four branches merged (`integration
 | Run | Result |
 |---|---|
 | Before the work, `main` at 0.24.0 | 307 passed |
-| All four branches merged, `python -m pytest -q -rs` (Linux, Python 3) | **385 passed, 0 failed, 0 skipped** (run twice, same result) |
-| Document tests with `THRIFT_REQUIRE_READERS=1` (python-docx, python-pptx, openpyxl, pypdf required) | **39 passed, 0 skipped** |
+| All four branches merged, first round | 385 passed, 0 failed, 0 skipped |
+| **All four branches merged, after the follow-up review** (`python -m pytest -q -rs`, Linux) | **396 passed, 0 failed, 0 skipped** (run twice, same result) |
+| Document tests with `THRIFT_REQUIRE_READERS=1` (python-docx, python-pptx, openpyxl, pypdf required) | **43 passed, 0 skipped** |
 | Each branch on its own | #22: 339 passed · #23: 321 passed · #24: 334 passed · #25: 312 passed (0 failed, 0 skipped in each) |
 | GitHub CI, every pull request (#22–#25) | **All jobs passed** on Ubuntu, Windows and macOS, Python 3.10 and 3.13, plus the new `documents` job on #24 |
 | Live runs against real models | Not executed (no paid calls without permission) |
@@ -33,6 +34,23 @@ Line numbers below refer to the code with all four branches merged (`integration
 New test files: `tests/test_nexus_safety.py` (31), `tests/test_memory_learning_safety.py` (14), `tests/test_document_safety.py` (27), `tests/test_subscription_and_agent_safety.py` (5). No test was removed or weakened. Three earlier tests were updated to the new behaviour: `test_recovery_moves_a_refused_task_to_the_next_model` (a refused call, not a timeout, now triggers recovery), the Nexus comparison verdict wording, and two memory tests that now turn sharing on explicitly.
 
 A check that a test reproduces its original problem: `test_the_agent_spends_nothing_before_your_examples_exist` was run against the old `agent.py` and failed, then passed with the fix.
+
+## Follow-up review (ChatGPT, second round)
+
+ChatGPT reviewed the four pull requests again and found six residual problems: three high and three medium. All six were confirmed against the code and fixed on the same branches, with regression tests.
+
+| ID | PR | Verified | Root cause | Fix | Tests (all pass) | Status |
+|---|---|---|---|---|---|---|
+| F-H1 Legacy Nexus budget | #22 | Confirmed | A 0.24.0 workspace had no operation ids, so `ledger_spend([])` was 0 and resume got the full limit again | On load, the old run's operations are found in the ledger by run id, and its recorded `spent_usd` is kept as a floor (`legacy_spent_usd`). Recorded spend never goes down, which also covers the ledger's 32-day reading window | `test_a_resume_from_0_24_keeps_what_was_already_spent` ($0.999 of $1, three resumes, no call), `test_a_resume_from_0_24_finds_its_earlier_calls_in_the_ledger` | Fixed |
+| F-H2 Lock expiry and takeover race | #22 | Confirmed | The lock was a file with a 600-second heartbeat that was only refreshed on save; two contenders could each rename the stale lock | Replaced with an operating-system lock held on an open file (`fcntl.flock`, Windows `msvcrt.locking`). It never expires while the process lives and is freed when the process ends, so there is nothing to take over and no race. Heartbeat and lease were removed | `test_a_live_holder_keeps_the_lock_however_long_it_runs_and_only_one_takes_over_after` (a 60-second holder blocks others; after it ends, 4 simultaneous contenders → exactly 1 wins), `test_a_lock_file_left_behind_by_an_ended_process_does_not_block`, `test_two_processes_cannot_run_the_same_workspace` | Fixed |
+| F-H3 Memory project isolation | #23 | Confirmed | The id hashed the name only | The id is the SHA-256 of the canonical project (resolved, case-folded where the system ignores case) plus the name. A file is loaded only if its stored project and name match. The dashboard uses its own project folder. A legacy `NAME.json` moves into the first project that opens it (earlier versions had no projects), is renamed and is recorded in the file | `test_the_same_conversation_name_in_two_projects_never_shares_history` (a recording provider; project A's text never reaches project B) | Fixed |
+| F-M1 Legacy index adopted | #23 | Confirmed (`Session("index")` read the 0.23 list and failed) | Migration didn't check the file's shape | `index.json` is never migrated, and any legacy file must be a conversation object. Listing no longer migrates anything; legacy conversations are listed and move only when opened | `test_a_real_0_23_index_is_never_adopted_as_a_conversation` | Fixed |
+| F-M2 Temp folder bypass | #24 | Confirmed | The temporary-folder exception came before the private-name check | Private names are checked first and without case. Inside the temporary folder, only the part below it counts, because Windows keeps it under `AppData` | `test_a_private_folder_inside_a_temporary_folder_is_still_refused` (.ssh, .SSH, AppData, .aws), `test_a_confirmed_audit_of_a_private_temporary_folder_is_refused`, `test_an_ordinary_temporary_project_is_allowed`, `test_a_temporary_folder_under_appdata_is_judged_by_its_own_part` | Fixed |
+| F-M3 Agent chooser | #25 | Confirmed (the paid chooser could pick an unready finding) | Readiness was checked for "any" finding, not the one picked | The cheap model is only offered findings whose benchmarks have examples. With one ready finding it is chosen locally, and with none the plain rule decides. No call is made in either case | `test_the_paid_chooser_only_sees_findings_whose_examples_are_ready` (a mocked chooser asks for the unready one), `test_one_ready_finding_is_chosen_locally`, `test_the_agent_spends_nothing_before_your_examples_exist` | Fixed |
+
+**Behaviour changes from this round:**
+- A conversation now belongs to the project folder Thrift runs in. `--sessions` lists this project's conversations, plus older ones not yet opened.
+- Nexus locks are freed by the operating system. On a shared network drive, locking depends on that drive supporting file locks.
 
 ## Findings
 
@@ -57,7 +75,7 @@ Field order for each finding: identified by, severity, original problem, verific
 - **Resolution:** the workspace keeps every attempt's operation id. Spend is `ledger.op_committed` summed over all of them: known costs plus in-flight and unknown reservations at their full bound. Unknown costs are never 0, and resume only gets what is left.
 - **References:** `nexus.py:268` (`ledger_spend`), `nexus.py:646` (`_start`), `ledger.py:105` (`_committed`).
 - **Tests:** `test_resume_counts_every_earlier_attempt_from_the_ledger` (three resumes after an unknown outcome: nothing more reserved), `test_a_resumed_run_has_only_what_is_left_of_its_limit`. Pass.
-- **Remaining risk:** runs started on 0.24.0 have no operation ids, so their earlier spend can't be read back.
+- **Remaining risk:** fixed in the follow-up round (F-H1): a 0.24.0 run's operations are found by run id, and its recorded spend is kept as a floor.
 - **Status:** fixed, awaiting review.
 
 **H03 – Concurrent Nexus execution** · High · PR #22
@@ -67,7 +85,7 @@ Field order for each finding: identified by, severity, original problem, verific
 - **Resolution:** an exclusive lock per run (`O_CREAT|O_EXCL`) with a heartbeat on every save. A stale lock is taken over: on this computer when its process has died (on Windows by `OpenProcess`, never `os.kill`), or after 10 minutes without a heartbeat. The workspace is read again under the lock. Pause and stop use the control file, so they keep working while the lock is held.
 - **References:** `nexus.py:234` (`acquire`), `nexus.py:646`.
 - **Tests:** `test_two_processes_cannot_run_the_same_workspace` (two spawned processes, exactly one call), `test_a_stale_lock_from_a_dead_process_is_taken_over`, `test_pause_still_works_while_another_process_holds_the_lock`, `test_a_stale_copy_loaded_before_the_lock_does_not_run_a_finished_task_again`. Pass.
-- **Remaining risk:** across two different computers sharing one folder, a crashed run's lock lasts until its 10-minute lease ends.
+- **Remaining risk:** replaced in the follow-up round by an operating-system lock (see F-H2). Locking across two computers depends on the shared drive supporting file locks.
 - **Status:** fixed, awaiting review.
 
 **H04 – Memory privacy and session isolation** · High · PR #23
@@ -77,7 +95,7 @@ Field order for each finding: identified by, severity, original problem, verific
 - **Resolution:** private by default. `memory.share_across_sessions` and `memory.share_across_projects` are both off. When sharing is on, only conversations from the same project are used. Files are `sessions/s-<sha256>.json` with the readable name inside, and the index lives in `memory-index/`. Old files are moved on first use (renamed `.json.migrated`, never deleted).
 - **References:** `memory.py:39`, `memory.py:103`, `memory.py:229`.
 - **Tests:** `test_names_that_used_to_collide_are_separate_conversations`, `test_other_conversations_never_reach_the_provider_by_default` (a recording provider), `test_sharing_is_opt_in_and_stays_inside_the_project_unless_widened`, `test_old_session_files_are_moved_once_and_keep_their_messages`. Pass.
-- **Remaining risk:** the project is the folder Thrift runs in, so two projects opened from one folder share it.
+- **Remaining risk:** the follow-up round (F-H3) put the project in the identity itself. Two projects opened from the same folder are still one project.
 - **Status:** fixed, awaiting review.
 
 **H05 – Learning evidence duplication** · High · PR #23
