@@ -452,12 +452,28 @@ def _utf8_output():
 def main(argv=None):
     _utf8_output()
     argv = sys.argv[1:] if argv is None else argv
-    if "--backend" in argv:  # works with every command: thrift-router --backend claude-code ...
-        i = argv.index("--backend")
-        if i + 1 < len(argv):
-            import os
-            os.environ["THRIFT_BACKEND"] = argv[i + 1]
+    options = argv[:argv.index("--")] if "--" in argv else argv  # after "--" everything is prompt text
+    flag = next((a for a in options if a == "--backend" or a.startswith("--backend=")), None)
+    if flag:  # works with every command: thrift-router --backend claude-code ...
+        import os
+        i = argv.index(flag)
+        if flag == "--backend":
+            value = argv[i + 1] if i + 1 < len(argv) else ""
             argv = argv[:i] + argv[i + 2:]
+        else:
+            value = flag.split("=", 1)[1]
+            argv = argv[:i] + argv[i + 1:]
+        if value not in ("api", "claude-code"):  # a typo must never fall back to the paid API
+            sys.exit(f"thrift-router: --backend must be 'api' or 'claude-code', not '{value}'. Nothing was sent.")
+        os.environ["THRIFT_BACKEND"] = value
+    from .claude_code import ClaudeCodeError
+    try:
+        return _dispatch(argv)
+    except ClaudeCodeError as err:  # Claude Code missing, not signed in, or a run that failed
+        sys.exit(f"⚠️ {err}")
+
+
+def _dispatch(argv):
     if argv and argv[0] == "audit":
         return audit_main(argv[1:])
     if argv and argv[0] == "compare":
@@ -544,7 +560,10 @@ def main(argv=None):
         return
 
     overrides = {"run_code": {"enabled": True}} if args.run_code else None
-    thrift = Thrift(config=overrides, demo=args.demo, refresh_models=args.refresh_models)
+    try:
+        thrift = Thrift(config=overrides, demo=args.demo, refresh_models=args.refresh_models)
+    except (ValueError, RuntimeError) as err:  # e.g. Claude Code missing, or it would bill an API key
+        sys.exit(f"⚠️ {err}")
     for notice in thrift.notices:
         print(f"ℹ️ {notice}")
 
@@ -552,7 +571,10 @@ def main(argv=None):
         from .web import serve
         serve(thrift, args.port, project_dir=Path.cwd())
     elif args.batch_results:
-        rows = thrift.batch_collect(args.batch_results, args.out)
+        try:
+            rows = thrift.batch_collect(args.batch_results, args.out)
+        except ValueError as err:
+            sys.exit(f"⚠️ {err}")
         print("⏳ Not finished yet. Try again later." if rows is None else _batch_summary(rows))
     elif args.batch:
         items, is_folder = read_batch_items(args.batch)
@@ -561,13 +583,13 @@ def main(argv=None):
         if args.no_wait:
             try:
                 batch_id = thrift.batch_submit(items, args.mode, args.step, args.prompt)
-            except BatchSubmissionUnknown as err:
+            except (BatchSubmissionUnknown, ValueError) as err:
                 sys.exit(f"⚠️ {err}")
             print(f"📦 Batch sent: {batch_id}\nCollect it later with: thrift-router --batch-results {batch_id}")
         else:
             try:
                 batch_id, rows = thrift.batch_run(items, args.mode, args.step, args.prompt, args.out, on_event=print)
-            except BatchSubmissionUnknown as err:
+            except (BatchSubmissionUnknown, ValueError) as err:
                 sys.exit(f"⚠️ {err}")
             print(_batch_summary(rows))
     elif args.request:

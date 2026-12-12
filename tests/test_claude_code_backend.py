@@ -240,3 +240,32 @@ def test_benchmark_resume_refuses_a_different_backend(tmp_path):
     spec = {"inputs": [{"id": "a"}], "strategies": ["haiku"]}
     p = Progress(tmp_path, spec, ["haiku", "backend=api", "demo=True"])
     assert p.fingerprint != Progress(tmp_path, spec, ["haiku", "backend=claude-code", "demo=True"], fresh=True).fingerprint
+
+
+def test_earlier_api_spend_at_the_limit_does_not_block_the_subscription():
+    ledger.write({"kind": "call", "op_id": "earlier", "cost_usd": 5.0, "role": "answer", "model_id": "x"})
+    t, fake = make(config={"budget": {"strict": True, "daily_usd": 5.0, "monthly_usd": 5.0}})
+    t.ask("hello", model="haiku", try_once=True)
+    t.ask("hello again")                                              # a full routed request too
+    assert len(fake.runs) >= 2
+
+
+def test_cli_refuses_an_unknown_backend_before_anything_is_sent(monkeypatch):
+    from thrift_router import cli
+    monkeypatch.delenv("THRIFT_BACKEND", raising=False)
+    for args in (["--backend", "claude-cdoe", "hi"], ["--backend=paid", "hi"], ["--backend"]):
+        with pytest.raises(SystemExit) as stop:
+            cli.main(args)
+        assert "must be 'api' or 'claude-code'" in str(stop.value)
+
+
+
+def test_backend_text_after_double_dash_is_prompt_text(monkeypatch):
+    from thrift_router import cli
+    seen = {}
+    monkeypatch.setenv("THRIFT_BACKEND", "claude-code")
+    monkeypatch.setattr(cli, "_dispatch", lambda argv: seen.setdefault("argv", argv))
+    cli.main(["--", "explain", "--backend=api", "--backend", "api"])
+    assert seen["argv"] == ["--", "explain", "--backend=api", "--backend", "api"]   # left untouched
+    import os
+    assert os.environ["THRIFT_BACKEND"] == "claude-code"                            # no switch to the paid API
