@@ -145,6 +145,9 @@ class Client:
         total = usage.get("prompt_tokens") if isinstance(usage, dict) else None
         output = usage.get("completion_tokens") if isinstance(usage, dict) else None
         cached = details.get("cached_tokens", 0)
+        # OpenAI's documentation lists cache-write prices for some models but does not name this usage field
+        # yet; "cache_write_tokens" is our guess. If OpenAI reports writes under another name they are billed at
+        # the plain input price here, so the cost is never under-counted, only possibly over-counted.
         written = details.get("cache_write_tokens", 0) or 0
         counts_ok = all(type(n) is int and n >= 0 for n in (total, output, cached, written)) and cached + written <= total
         try:

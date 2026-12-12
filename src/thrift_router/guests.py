@@ -193,7 +193,11 @@ def parse_codex(stdout):
             counts = {ours: _count(u.get(theirs)) for theirs, ours in names.items()}
             if counts["cache_read_input_tokens"] is None and "cached_input_tokens" not in u:
                 counts["cache_read_input_tokens"] = 0  # no cached figure at all means none were cached
+            if None not in counts.values() and counts["cache_read_input_tokens"] > counts["input_tokens"]:
+                counts["input_tokens"] = None  # more cached than sent: the figures don't make sense
             if None not in counts.values():
+                # Codex's input_tokens already include the cached ones: keep them apart so nothing counts twice
+                counts["input_tokens"] -= counts["cache_read_input_tokens"]
                 usage, partial = counts, None
             else:
                 usage, partial = None, {k: v for k, v in counts.items() if v is not None} or None

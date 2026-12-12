@@ -25,3 +25,11 @@ Short records of choices that shape Thrift, newest first.
 
 - **Each Thrift object, Nexus run and job owns its ledger (0.27.2, review 6).** `ledger.Books(name)` is given to each budget, and every Thrift and Nexus method, outside-model call, agent run, Model Day run, benchmark and audit runs pinned to its own ledger (`pin_methods`, `pinned_to`). A thread-local choice made per call means no job can move another's entries, in any thread. The module default only matters for code outside any job (a `--demo` report). Live paid page actions still take turns; demo ones don't need to.
 - **Settlement is final once (0.27.2).** A repeated identical settlement is a no-op; a different one raises `SettlementConflict` and the first stands. "unknown" becomes final only through `reconcile()` (a figure and its source) or with recorded evidence (batch items now carry their own costs; the user confirmed a batch wasn't accepted). Untrustworthy amounts (NaN, infinite, negative, text, bool) are never recorded as costs or reservations.
+
+## 12 December 2026 · OpenAI review fixes (0.28.0b2)
+
+- **No automatic paid provider.** An OpenAI key alone no longer selects GPT. The user chooses with `--backend` or saves a default with `providers --use`. Reason: a key in the environment is not consent to spend.
+- **Incomplete answers are kept, not thrown away.** A cut-off answer was paid for; it is recorded and fails a required "complete" check, so it can't count as equivalent.
+- **Refuse rather than under-count.** Without a long-context tariff, calls that could pass the flat-price limit are refused. Missing usage is unknown, never zero.
+- **Notes and memory stay with Claude by default.** Sending them to another provider is an explicit setting.
+- **Cross-provider savings need 10 shared inputs** and record the price table used.

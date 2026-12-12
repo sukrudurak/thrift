@@ -87,7 +87,8 @@ def test_codex_reads_the_prompt_from_stdin_in_an_empty_read_only_folder_without_
     assert text == "PASS" and run["cmd"][-1] == "-" and "read-only" in run["cmd"]
     assert run["input"].endswith("prompt") and "OPENAI_API_KEY" not in run["env"]
     assert entry["backend"] == "codex" and entry["cost_usd"] == 0.0 and entry["provider"] == "openai"
-    assert entry["input_tokens"] == 120 and entry["cache_read_input_tokens"] == 20 and entry["output_tokens"] == 30
+    # Codex's input_tokens (120) include the 20 cached ones: stored apart so the 20 are not counted twice (L8)
+    assert entry["input_tokens"] == 100 and entry["cache_read_input_tokens"] == 20 and entry["output_tokens"] == 30
 
 
 def test_codex_timeout_is_recorded_as_lost_and_never_free():
