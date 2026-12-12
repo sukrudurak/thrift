@@ -321,6 +321,45 @@ Provider (one class per provider: anthropic_api, claude_code, openai_api, codex)
 
 ---
 
+## 10. Fix status (0.28.0b2, branch fix/openai-review, 12 December 2026)
+
+Every finding below was fixed and tested offline (no paid calls). The 12 strict expected failures in
+tests/test_openai_review.py now pass as ordinary tests, and tests/test_openai_fixes.py adds 27 more.
+
+| Finding | Status | Commit |
+| --- | --- | --- |
+| H0 · built without 0.27.2 | Fixed: review-6 work merged in | 0481441 |
+| H1 · OpenAI chosen silently | Fixed: never automatic; `providers --use` saves a choice | ebfebf2 |
+| H2 · incomplete answer aborts | Fixed: kept, marked, fails the required "complete" check | ebfebf2 |
+| H3 · incomplete answer crashes a benchmark | Fixed: a failed row, never "equivalent" | ebfebf2 |
+| H4 · ended batches never collected | Fixed: finished rows kept, missing rows released | 72b198e |
+| H5 · Codex without usage counted as zero | Fixed: unknown, held | 0481441 |
+| H6 · Codex used the user's settings | Fixed: `--ephemeral --ignore-user-config --ignore-rules`, version 0.122.0+ | c378913 |
+| H7 · long inputs at the flat rate | Fixed: `long_context` tariff, or refused above the threshold | da79de5 |
+| M1 · time limit ignored | Fixed: caller's limit, default 600 s | 72b198e |
+| M2 · plan runs as unknown dollars | Fixed | 0481441 |
+| M3 · playbook notes sent to OpenAI | Fixed: `playbook.providers`, default Claude only | bdefabc |
+| M4 · cache-write field unverified | Documented in code and guide; never under-counts. Needs a live check | this branch |
+| M5 · no reasoning effort | Fixed: `openai_reasoning_effort` per model | e92639e |
+| M6 · batch files never deleted | Fixed: deleted after collection unless `openai_keep_batch_files` | 72b198e |
+| M7 · HTTP refusals too strict | Fixed: 409, 413, 415 refusals; 408 and 5xx unknown | 72b198e |
+| M8 · proxy and Windows variables removed | Fixed: credential denylist keeps them. Needs a live Windows check | c378913 |
+| M9 · savings on typed-in tariffs | Fixed: 10 shared inputs across providers, price origin recorded | e92639e |
+| L1 · demo shows Claude | Fixed: notice that demo answers are Claude fixtures | ebfebf2 |
+| L2 · memory shared across providers | Fixed: `memory.share_across_providers`, default off | bdefabc |
+| L3 · Claude message for Nexus on GPT | Fixed | e92639e |
+| L4 · only `gpt-` ids | Fixed: any OpenAI text model id; discovery skips non-chat models | e92639e |
+| L5 · org and project headers | Fixed: OPENAI_ORG_ID, OPENAI_PROJECT_ID | 72b198e |
+| L6 · Chat Completions, not Responses | Not changed: still supported by OpenAI; planned inside the adapter for a later release | — |
+| L7 · Codex hold too small | Fixed: `codex_overhead_tokens` (default 20,000); check and hold agree | c378913 |
+| L8 · cached Codex tokens counted twice | Fixed: stored apart (one older test had encoded the double count and was corrected) | this branch |
+| L9 · project instructions out of date | Fixed: CLAUDE.md and package docstring | this branch |
+| L10 · stale GPT tariffs | Fixed: a new import removes old GPT tariffs | e92639e |
+| L11 · remapping copied into commands | Fixed: one `providers.default_model` helper | e92639e |
+
+Still needed before a stable 0.28: a live trial with a real OpenAI key (incomplete answers, cache fields,
+reasoning effort, a small batch) and with a real ChatGPT sign-in in Codex 0.122.0+ on Windows.
+
 ## Sources
 
 - **OpenAI developer docs (accessed 12 December 2026):**
