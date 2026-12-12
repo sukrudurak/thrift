@@ -295,3 +295,50 @@ def test_the_scan_never_reads_private_folders_inside_a_project(tmp_path):
         (tmp_path / name / "secret.py").write_text("import anthropic\nKEY = 'PRIVATE-MARKER'\n")
     found = [str(p) for p in scan.list_files(tmp_path)]
     assert any(f.endswith("app.py") for f in found) and not any("secret" in f for f in found)
+
+
+# ---------------------------------------------------------------- fourth review: links can't escape
+
+def _link(target, link, is_dir=False):
+    try:
+        link.symlink_to(target, target_is_directory=is_dir)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system doesn't allow symbolic links for this user (Windows without developer mode)")
+
+
+def test_links_to_files_outside_the_project_or_in_private_folders_are_never_read(tmp_path):
+    from thrift_router.audit import scan
+    project, outside = tmp_path / "project", tmp_path / "outside"
+    project.mkdir()
+    (outside / ".ssh").mkdir(parents=True)
+    (outside / "secret.py").write_text("KEY = 'OUTSIDE-MARKER'\n")
+    (outside / ".ssh" / "id.py").write_text("KEY = 'PRIVATE-MARKER'\n")
+    (project / ".aws").mkdir()
+    (project / ".aws" / "creds.py").write_text("KEY = 'INSIDE-PRIVATE'\n")
+    (project / "app.py").write_text("import anthropic\n")
+    _link(outside / "secret.py", project / "looks_fine.py")
+    _link(outside / ".ssh" / "id.py", project / "also_fine.py")
+    _link(project / ".aws" / "creds.py", project / "creds_link.py")
+    _link(outside, project / "linked_folder", is_dir=True)
+    (project / "usage.jsonl").write_text('{"step": "x", "usage": {"input_tokens": 5}}\n')
+    (outside / "usage.jsonl").write_text('{"step": "secret", "usage": {"input_tokens": 99}}\n')
+    _link(outside / "usage.jsonl", project / "other.jsonl")
+    names = sorted(p.name for p in scan.list_files(project))
+    assert names == ["app.py"]
+    logs = scan.spend_from_logs(project)
+    assert logs["files"] == ["usage.jsonl"]                 # the linked log from outside is not read
+
+
+def test_a_link_inside_the_project_to_an_ordinary_project_file_still_works(tmp_path):
+    from thrift_router.audit import scan
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "real.py").write_text("import anthropic\n")
+    _link(tmp_path / "src" / "real.py", tmp_path / "alias.py")
+    names = sorted(p.name for p in scan.list_files(tmp_path))
+    assert names == ["alias.py", "real.py"]
+
+
+def test_a_broken_link_is_ignored(tmp_path):
+    from thrift_router.audit import scan
+    _link(tmp_path / "missing.py", tmp_path / "broken.py")
+    assert scan.list_files(tmp_path) == []
