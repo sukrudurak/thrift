@@ -442,9 +442,11 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
             progress.finished(*key, row)
             results[strategy].append(row)
         if stopped:
-            on_event(("⏸️ " + paused) if paused else ("🛑 " + stopped))
+            on_event("⏸️ Paused to keep the allowance you asked for. Your results are saved." if paused
+                     else ("🛑 " + stopped))
             break
-        on_event(f"   {i}/{len(inputs)} inputs done (${runner.spent():.4f} spent so far)")
+        on_event(f"   {i}/{len(inputs)} inputs done (${runner.spent() + earlier:.4f} spent so far"
+                 + (f", including ${earlier:.4f} from before the resume)" if earlier else ")"))
 
     t.config.get("workloads", {}).pop("__benchmark__", None)  # the temporary rule route is not a saved rule
     summary = {s: summarise(rows, spec) for s, rows in results.items()}

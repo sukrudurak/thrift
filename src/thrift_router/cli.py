@@ -273,6 +273,10 @@ def _print_benchmark(report, folder):
         print("\n⏸️ " + report["paused"].replace("\n", "\n   "))
         print("   Resume when allowance is available:  add --resume --wait-for-allowance")
         print("   Continue this job now:               add --resume --continue-now")
+        done = sum(len(rows) for rows in report["rows"].values())
+        if report["evidence"]["shared"] < report["evidence"]["min_shared_cases"]:
+            print(f"   ({done} attempt(s) saved so far. Results and a recommendation appear when the run can finish.)")
+            return
     if report.get("unknown_outcomes"):
         print(f"\n❓ Outcome unknown (may have been charged, not repeated): {', '.join(report['unknown_outcomes'])}")
         print("   Repeat them only if you choose to: add --resume --retry-unknown")

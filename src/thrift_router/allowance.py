@@ -125,7 +125,9 @@ class Decision:
                 continue
             line = f"{name}: {info['remaining']:.0f}% remaining."
             if info.get("resets_at"):
-                line = line[:-1] + f". Resets at {datetime.fromtimestamp(info['resets_at']).strftime('%H:%M')}."
+                when = datetime.fromtimestamp(info["resets_at"])
+                same_day = when.date() == datetime.now().date()
+                line = line[:-1] + f". Resets at {when.strftime('%H:%M') if same_day else when.strftime('%a %d %b, %H:%M')}."
             if info.get("source") == "simulated":
                 line += " (simulated reading)"
             lines.append(line)

@@ -514,11 +514,7 @@ class Thrift:
             low_confidence = any(r["name"] == "confidence" and r["status"] == checks.FAILED for r in results)
 
             if try_once:
-                failed = failed_required or failed_optional
-                if failed:
-                    emit("✋ Try once: stopped after one request. "
-                         + "; ".join(f"{r['name']}: {r['reason']}" for r in failed))
-                break
+                break  # one request only: any failed check is in result.next_steps for you to decide
             if failed_required:
                 problems = "; ".join(f"{r['name']}: {r['reason']}" for r in failed_required)
                 if all(r["fixable"] for r in failed_required) and retries_left > 0:
