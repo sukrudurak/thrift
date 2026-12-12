@@ -171,8 +171,10 @@ class Thrift:
         self.config = paths.load_config(config)
         self.demo = demo
         self.cache_name = "models_cache.json"
+        self.ledger_name = ledger.DEMO_LEDGER if demo else ledger.LIVE_LEDGER  # where this object's entries belong
         if demo:
-            ledger.LEDGER_NAME = "demo_ledger.jsonl"
+            if not ledger.overridden():  # a --demo process: demo is its default. Inside `ledger.using()` the
+                ledger.LEDGER_NAME = ledger.DEMO_LEDGER  # caller already chose, so the default is left alone
             self.cache_name = "demo_models_cache.json"
         if client is None:
             if demo:

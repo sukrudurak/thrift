@@ -19,17 +19,43 @@ Entry kinds:
 
 import json
 import os
+import threading
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from . import paths
 from .accounting import locked
 
-LEDGER_NAME = "ledger.jsonl"
+LEDGER_NAME = "ledger.jsonl"   # the process default: the live ledger, or the demo ledger in a --demo process
+LIVE_LEDGER = "ledger.jsonl"
+DEMO_LEDGER = "demo_ledger.jsonl"
+_local = threading.local()     # a per-thread choice that overrides the default (the dashboard's mixed jobs)
+
+
+def current_name():
+    return getattr(_local, "name", None) or LEDGER_NAME
+
+
+def overridden():
+    return getattr(_local, "name", None) is not None
+
+
+@contextmanager
+def using(name):
+    """Every ledger read and write in this thread goes to `name` until the block ends, whatever other threads
+    do. The dashboard runs a demo benchmark this way next to a live Nexus run, so neither can move the other's
+    entries; nothing changes the process-wide default any more."""
+    previous = getattr(_local, "name", None)
+    _local.name = name
+    try:
+        yield
+    finally:
+        _local.name = previous
 
 
 def ledger_file():
-    return paths.data_dir() / LEDGER_NAME
+    return paths.data_dir() / current_name()
 
 
 def _now():

@@ -1085,7 +1085,7 @@ def _dispatch(argv):
     if args.report:  # free and offline: reads the local ledger only
         from . import ledger
         if args.demo:
-            ledger.LEDGER_NAME = "demo_ledger.jsonl"
+            ledger.LEDGER_NAME = ledger.DEMO_LEDGER
         cfg = paths.load_config()
         print(ledger.build_report(cfg["prices_usd_per_million_tokens"], cfg["budget"], args.days))
         return
