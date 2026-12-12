@@ -101,7 +101,7 @@ Where each planned feature works:
 
 ## 🧪 Live test
 
-- [ ] **16. Thrift Agent: a cost coach (planned).** An optional agent mode on top of the tool. You give it a goal, for example `thrift-router agent "cut my costs"`, and it decides the steps: run the audit, choose the most promising finding, build a benchmark, test the cheaper option on your examples and report back, for example: *"Tested on 12 of your examples: 40% cheaper and just as good. Save this rule?"*
+- [x] **16. Thrift Agent: a cost coach.** *(Built 12 December 2026, 0.21.0: `thrift-router agent`. Not yet tried live.)* An optional agent mode on top of the tool. You give it a goal, for example `thrift-router agent "cut my costs"`, and it decides the steps: run the audit, choose the most promising finding, build a benchmark, test the cheaper option on your examples and report back, for example: *"Tested on 12 of your examples: 40% cheaper and just as good. Save this rule?"*
   - **Tool and agent share the same code.** The agent can only use Thrift's existing, tested features. The commands keep working on their own for people who prefer to do each step themselves.
   - **It mustn't waste what it saves.** Its own thinking uses cheap models, has its own small budget and step limit, and its cost appears in the report.
   - **It always asks before changing anything,** such as saving a rule or editing a file, using Thrift's existing approval step.

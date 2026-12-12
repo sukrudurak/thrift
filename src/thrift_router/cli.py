@@ -18,6 +18,7 @@ cli.py - the thrift-router command.
   thrift-router playbook init|add|ingest   your own notes, added to a request only when they match it
   thrift-router read FILES -q "..."        a question about many files: read all, retrieve or fan out
   thrift-router model-day [--run]          new Claude model? re-run your saved workloads on it (capped)
+  thrift-router agent "cut my costs"       a cost coach: audit, benchmark, report; asks before any change
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -544,6 +545,29 @@ def session_main(argv):
         print(f"   {sid[:8]}  {r['context_percent']:5.1f}% of context  seen {age} min ago  {r.get('cwd') or ''}{note}")
 
 
+def agent_main(argv):
+    from . import agent
+    p = argparse.ArgumentParser(prog="thrift-router agent",
+                                description="Thrift Agent, a cost coach: audit, pick a finding, build a benchmark, "
+                                            "test it on your examples and report. It asks before changing anything.")
+    p.add_argument("goal", nargs="?", default="cut my costs")
+    p.add_argument("--project", default=".", help="the project to coach (default: this folder)")
+    p.add_argument("--budget", type=float, default=1.0, help="the most the benchmark may spend (default 1.00)")
+    p.add_argument("--think-budget", type=float, default=agent.THINK_BUDGET,
+                   help="the most the agent's own thinking may spend (default 0.05)")
+    p.add_argument("--steps", type=int, default=agent.MAX_STEPS, help="step limit (default 6)")
+    p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
+    args = p.parse_args(argv)
+    t = Thrift(demo=args.demo)
+    ask = (lambda q: input(f"❓ {q} (y/n) ").strip().lower() == "y") if sys.stdin.isatty() else None
+    try:
+        out = agent.run(t, args.goal, args.project, args.budget, args.think_budget, args.steps, ask, args.demo)
+    except (BudgetExceeded, CannotEnforceBudget, ValueError) as err:
+        print(f"🛑 {err}")
+        return 1
+    print(agent.summary(out))
+
+
 def model_day_main(argv):
     from . import modelday, rules
     p = argparse.ArgumentParser(prog="thrift-router model-day",
@@ -812,6 +836,8 @@ def _dispatch(argv):
         return read_main(argv[1:])
     if argv and argv[0] == "model-day":
         return model_day_main(argv[1:])
+    if argv and argv[0] == "agent":
+        return agent_main(argv[1:])
     if argv and argv[0] == "handover":
         return handover_main(argv[1:])
     if argv and argv[0] == "session":
