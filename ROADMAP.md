@@ -41,7 +41,7 @@ Where each planned feature works:
   - Keeps **account-level readings** (allowance used) separate from **task-level observations**. A file read, a long session or a drop in remaining allowance does not show what percentage one task used. For example: *"Your allowance fell while Thrift recorded only two calls. Activity outside Thrift may explain some of the change."*
   - Distinguishes a file being read locally from its contents actually being sent to a model.
   - Local by default, with no model calls. It reads and stores as little conversation content as possible.
-- [ ] **3. Setup Slimmer (planned).** Builds on the existing setup audit.
+- [ ] **3. Setup Slimmer (built 12 December 2026, `thrift-router slim`; not yet tried on your real setup).** Builds on the existing setup audit.
   - Starts with an offline inventory of project instructions (CLAUDE.md), tools, MCP servers, skills and other configuration that may add context. It separates items that are **configured** from items **shown to have loaded or been used**.
   - Recommends one reversible change at a time. "No use observed in the sampled sessions" is reported as a finding with limited evidence. Nothing is disabled automatically, and no percentage saving is claimed from file sizes alone.
   - Offline inspection stays separate from the optional live measurement. A live comparison may use subscription allowance or API credit, and this is shown before it starts. The report states the configuration and workload tested, so readers know what the measured difference applies to.

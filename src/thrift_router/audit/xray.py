@@ -55,7 +55,7 @@ def read_session(path):
     """One session file -> counts only. Text of the conversation is not kept."""
     s = {"file": Path(path).name, "start": None, "end": None, "tools": Counter(), "reads": defaultdict(int),
          "unchanged_reads": defaultdict(int), "errors": Counter(), "error_example": {}, "large_outputs": [],
-         "tool_names": {}}
+         "tool_names": {}, "mcp_servers": Counter(), "skills": Counter(), "agents": Counter(), "commands": Counter()}
     last_change = {}  # file -> index of the last change
     seen_read = {}    # file -> index of the last read
     step = 0
@@ -69,6 +69,11 @@ def read_session(path):
             s["start"] = min(s["start"], when) if s["start"] else when
             s["end"] = max(s["end"], when) if s["end"] else when
         message = row.get("message") if isinstance(row.get("message"), dict) else {}
+        if row.get("type") == "user" and isinstance(message.get("content"), str) and "<command-name>" in message["content"]:
+            # a slash command the person typed: keep only its name
+            cmd = message["content"].split("<command-name>", 1)[1].split("</command-name>", 1)[0].strip().lstrip("/")
+            if cmd:
+                s["commands"][cmd] += 1
         content = message.get("content") if isinstance(message.get("content"), list) else []
         for block in content:
             if not isinstance(block, dict):
@@ -79,6 +84,12 @@ def read_session(path):
                 s["tools"][name] += 1
                 s["tool_names"][block.get("id")] = name
                 args = block.get("input") or {}
+                if name.startswith("mcp__") and name.count("__") >= 2:
+                    s["mcp_servers"][name.split("__")[1]] += 1
+                elif name == "Skill" and args.get("skill"):
+                    s["skills"][str(args["skill"]).split(":")[-1]] += 1
+                elif name in ("Task", "Agent") and args.get("subagent_type"):
+                    s["agents"][str(args["subagent_type"])] += 1
                 target = args.get("file_path") or args.get("notebook_path")
                 if name in READ_TOOLS and target:
                     s["reads"][target] += 1
