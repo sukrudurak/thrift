@@ -13,6 +13,7 @@ cli.py - the thrift-router command.
   thrift-router --try-once --model sonnet "..."   exactly one model request, you choose what happens next
   thrift-router --backend claude-code "..."   use your Pro or Max subscription through Claude Code (no API key)
   thrift-router helpers --write            add Claude Code helpers on cheaper models (quick-edit, feature-work, deep-review)
+  thrift-router handover                   a fresh-start handover from your latest Claude Code session (no model calls)
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -31,6 +32,7 @@ cli.py - the thrift-router command.
 
 import argparse
 import json
+import time
 import re
 import sys
 from pathlib import Path
@@ -413,6 +415,74 @@ def slim_main(argv):
     print(json.dumps(r, indent=2, default=str) if args.json else slimmer.to_text(r))
 
 
+def handover_main(argv):
+    from .audit import handover
+    p = argparse.ArgumentParser(prog="thrift-router handover",
+                                description="Build an editable handover from a Claude Code session log, so you can "
+                                            "continue in a fresh session. Zero model calls; the session is left as it is.")
+    p.add_argument("project", nargs="?", default=".", help="project folder (default: this folder)")
+    p.add_argument("--session", help="session id (or its start); default: the newest session in this project")
+    p.add_argument("--transcript", help="path to a session log (.jsonl)")
+    args = p.parse_args(argv)
+    log = handover.find_log(args.project, args.session, args.transcript)
+    if not log or not Path(log).exists():
+        print("No Claude Code session log found for this project. Run it inside the project folder, or pass "
+              "--transcript PATH.")
+        return 1
+    text, _ = handover.build(log)
+    out = handover.save(text, log)
+    print(text)
+    print(f"💾 Saved on this computer only: {out}")
+    print("   Edit it, then start a fresh session (/clear, or a new `claude`) and paste it in.")
+
+
+def session_main(argv):
+    from . import allowance
+    from .audit import handover
+    p = argparse.ArgumentParser(prog="thrift-router session",
+                                description="Long-session warning for Claude Code: one dismissable line in your status "
+                                            "line when a session's context gets large. Zero model calls.")
+    sub = p.add_subparsers(dest="action", required=True)
+    sub.add_parser("status", help="show the context readings of recent sessions")
+    w = sub.add_parser("warn", help="when to warn")
+    w.add_argument("--at", type=float, help="warn at this percent of context used (default 70)")
+    w.add_argument("--off", action="store_true", help="never warn")
+    d = sub.add_parser("dismiss", help="hide the warning for a session (default: the newest one)")
+    d.add_argument("session", nargs="?")
+    sub.add_parser("setup", help="add the warning to your status line (same as `thrift-router allowance setup`)")
+    args = p.parse_args(argv)
+    if args.action == "setup":
+        return allowance_main(["setup"])
+    if args.action == "warn":
+        if args.off:
+            handover.warn_at(None)
+            print("✅ Long-session warnings are off.")
+        else:
+            at = args.at if args.at is not None else 70
+            if not 1 <= at <= 100:
+                print("Choose a percent between 1 and 100.")
+                return 1
+            handover.warn_at(at)
+            print(f"✅ Warning when a session reaches {at:g}% of its context.")
+        return
+    if args.action == "dismiss":
+        sid = handover.dismiss(args.session)
+        print(f"✅ Warning hidden for session {sid[:8]}." if sid else
+              "No session readings yet. They appear after Claude Code's next response once the status line is set up.")
+        return
+    sessions = allowance.load_readings().get("sessions") or {}
+    at = handover.settings().get("warn_context_percent", 70)
+    print(f"🧵 Long-session warning: {'off' if not at else f'at {at:g}% of context'}")
+    if not sessions:
+        print("   No readings yet. Set up the status line with: thrift-router session setup")
+        return
+    dismissed = set(handover.settings().get("dismissed") or [])
+    for sid, r in sorted(sessions.items(), key=lambda kv: -kv[1]["observed_at"])[:10]:
+        age = int((time.time() - r["observed_at"]) // 60)
+        note = " (warning hidden)" if sid in dismissed else ""
+        print(f"   {sid[:8]}  {r['context_percent']:5.1f}% of context  seen {age} min ago  {r.get('cwd') or ''}{note}")
+
+
 def helpers_main(argv):
     from .audit import helpers
     p = argparse.ArgumentParser(prog="thrift-router helpers",
@@ -520,6 +590,10 @@ def _dispatch(argv):
         return slim_main(argv[1:])
     if argv and argv[0] == "helpers":
         return helpers_main(argv[1:])
+    if argv and argv[0] == "handover":
+        return handover_main(argv[1:])
+    if argv and argv[0] == "session":
+        return session_main(argv[1:])
     if argv and argv[0] == "batch-resolve":
         r = argparse.ArgumentParser(prog="thrift-router batch-resolve",
                                     description="Decide a batch whose submission outcome was unknown, after checking "
