@@ -115,6 +115,19 @@ thrift.ask(invoice_text, workload="extract_invoice_fields")
 >    Estimated saving so far: $0.7339 against the baseline's benchmark cost (a calculation, not a measurement)
 
 Money actually spent is shown apart from the estimated saving. With fewer than 10 requests (`--min` to change it), or with unknown costs, the answer is **insufficient evidence** rather than a verdict.
+### 🗓️ Model Day: release notes for your own prompts
+
+```bash
+thrift-router model-day                    # free: are there newer models than your saved rules pin?
+thrift-router model-day --run --budget 2   # paid, capped: re-run each rule's benchmark on the newer model
+thrift-router model-day --workflow         # a GitHub Actions workflow that checks every Monday
+```
+
+> 🗓️ Model Day
+>    On the new model: 2 workload(s) got better, 1 got worse, 0 stayed the same, cost per accepted result went down 18%.
+
+Each saved rule's own benchmark is re-run: its pinned route against the newer model, with the usual fair-comparison rules (shared inputs, minimum cases, critical checks, "insufficient evidence"). It never spends past the Model Day budget, and **saved rules are never changed**: the report suggests the command to switch and you decide. Rules saved from now on remember their benchmark file; older rules are listed as skipped. It works with the subscription backend too.
+
 ## 🧭 How the automatic route works (and what it doesn't do)
 
 - An open-ended request is first **sorted by Haiku** (a small paid call). Haiku chooses the starting step but **doesn't answer** the request.

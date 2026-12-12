@@ -90,6 +90,8 @@ def load_spec(path=None, **overrides):
     spec.setdefault("strategies", ["baseline", "haiku", "sonnet", "thrift"])
     spec.setdefault("max_tokens", 1000)
     spec["_base"] = str(base)
+    if path:
+        spec["_path"] = str(Path(path).expanduser().resolve())
     return spec
 
 
@@ -857,6 +859,7 @@ def save_rule(name, report, spec, strategy=None, force=False):
                           "accepted": f"{v['accepted']}/{v['attempted']} shared inputs",
                           "cost_per_accepted_usd": v["cost_per_accepted_usd"], "demo": report["demo"],
                           "pricing_version": report["pricing_version"],
+                          "spec_path": spec.get("_path"),  # so Model Day can re-run it on new models
                           "baseline_cost_per_accepted_usd": ((report.get("comparison") or report["strategies"])
                                                              .get("baseline") or {}).get("cost_per_accepted_usd")}}
     from .rules import stamp
