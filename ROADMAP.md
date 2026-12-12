@@ -2,7 +2,7 @@
 
 Planned work. Nothing here is released yet. Item numbers stay fixed. The actual build order is set in **First release** below.
 
-**Principle:** Thrift never relies on other providers, services or third-party tools. Features are built our own way. Other projects may inspire ideas, but Thrift does not use them.
+**Principle:** Thrift never relies on other providers, services or third-party tools. Features are built our own way. Other projects may inspire ideas, but Thrift does not use them. The one planned exception is Thrift Nexus stage B (item 19): other AI providers may later join as optional participants, off by default and with a privacy warning. Claude always works on its own.
 
 ## 🚀 First release (build order and acceptance checks)
 
@@ -115,5 +115,19 @@ Where each planned feature works:
   - **Subtitles in 9 languages:** English, Spanish, Portuguese, Hindi, French, German, Arabic, Turkish and Italian. Commands and model names stay in English.
   - Release posts for LinkedIn, X, Reddit, the YouTube description and more
   - Demo numbers are always clearly marked as simulated
+
+## 🤝 Later: Thrift Nexus
+
+- [ ] **19. Thrift Nexus: AI systems working together (planned).** An optional, separate module that decides **when** collaboration beats a single model, and uses it only then. People who only use routing pay nothing extra for it.
+  - **Decision order:** 1) can it be done locally without AI? 2) can one cheap model do it? 3) is a stronger single model needed? 4) only then use Nexus, 5) validate the result and record it.
+  - **Modes:** Solo, Relay (one stage passes to the next), Review (an independent second check), Parallel (independent parts at once), Consensus (independent answers compared, and agreement is not treated as proof), Debate (strictly limited rounds) and Recovery (an unfinished task moves to another allowed model when one fails or reaches its limit).
+  - **Shared workspace:** goals, requirements, tasks, decisions, relevant files, test results and structured handovers. Each model gets only what its task needs, never the whole conversation or codebase. Project knowledge comes from Thrift playbook, and chat history from Thrift memory. Unverified or conflicting information never becomes permanent knowledge automatically.
+  - **Limits you set:** money, tokens, collaboration rounds, number of models, reserved allowance, time and allowed providers. It works with Subscription Saver and never bypasses provider limits or sign-in rules.
+  - **Proof, not promises:** multi-model runs are compared with single-model runs in Thrift Benchmark (completion, quality, confirmed errors, tests, tokens, cost, time, unnecessary calls, repeated work). Nexus never claims a saving or quality gain without evidence.
+  - **Safety:** task ownership, file locking, checkpoints and controlled merges so models never overwrite each other. Instructions from files, tools or other models are treated as untrusted data, and destructive or risky actions need your approval.
+  - **Dashboard and commands:** a Nexus tab showing models, mode, tasks, progress, costs, limits and *why* each choice was made, with pause, resume, cancel and reassign. Commands such as `thrift-router nexus run`, `status`, `pause`, `resume`, `stop`, `report` and `benchmark`.
+  - **Stage A (first): Claude only.** Claude models collaborate with each other (for example Opus plans, Sonnet builds, Haiku checks) using the modes above. It follows the principle at the top: no other providers.
+  - **Stage B (later): other providers join.** ChatGPT, Gemini and others can join through separate adapters, each optional and off by default, with a clear privacy warning that data leaves Anthropic's API. A Claude or ChatGPT subscription is never assumed to include API access. Stage B starts only after stage A is proven in benchmarks.
+  - Reuses the router, audit, benchmark, Thrift memory, Thrift playbook, Subscription Saver, Fresh Start and Thrift Agent (item 16) instead of duplicating them.
 
 Ideas and feedback are welcome in [Issues](https://github.com/sukrudurak/thrift/issues).
