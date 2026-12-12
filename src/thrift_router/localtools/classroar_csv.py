@@ -231,3 +231,25 @@ def check_answer(text, reference=None):
         if diffs:
             return False, f"{len(diffs)} difference(s) from the approved questions, first: {diffs[0]}"
     return True, f"{len(bank.rows)} questions valid and preserved"
+
+
+def check_generated(text, count=None, options=4):
+    """Benchmark check for generated questions: a valid ClassRoar CSV with the asked number of
+    single-answer questions, each with `options` distinct answers and one correct number.
+    Whether the questions are good is for a person to judge (see the blind review sheet)."""
+    try:
+        bank = read(strip_fence(text))
+    except (ValueError, csv.Error) as err:
+        return False, f"not a readable ClassRoar CSV: {err}"
+    problems = check(bank)
+    if problems:
+        first = problems[0]
+        return False, f"{len(problems)} problem(s), first: question {first['question']}: {first['problem']}"
+    if count is not None and len(bank.rows) != int(count):
+        return False, f"{len(bank.rows)} question(s), but {count} were asked for"
+    for n, row in enumerate(bank.rows, 1):
+        if row.get("type") != "single":
+            return False, f"question {n} is '{row.get('type')}', not a single-answer question"
+        if len(bank.answers(row)) != options:
+            return False, f"question {n} has {len(bank.answers(row))} answers, not {options}"
+    return True, f"{len(bank.rows)} single-answer questions, {options} answers each"

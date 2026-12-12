@@ -1,0 +1,33 @@
+{
+  "name": "ClassRoar: generate multiple-choice questions from a passage",
+  "inputs": "generate_inputs.jsonl",
+  "system": "You write fair, accurate multiple-choice questions for UK further-education computing students. Reply with the CSV only.",
+  "instructions": "Write exactly 3 single-answer multiple-choice questions about the passage below, using only facts in the passage. Each question has exactly 4 answers: one correct and three plausible wrong ones, all different. Write them as a ClassRoar question-bank CSV. Start with this exact comment line: # ClassRoar · question bank · classroar.com Then the header row: type,question,media_type,media,code_language,answer_1,answer_2,answer_3,answer_4,answer_5,answer_6,correct,explanation,time,difficulty,subject,topic. Use type single, media_type none, the number of the correct answer in the correct column, a one-sentence explanation, time 30, difficulty medium, subject Computing. Quote any value that contains a comma.\n\nPassage:",
+  "max_tokens": 2000,
+  "checks": [
+    {
+      "type": "classroar_mcq",
+      "name": "classroar_mcq",
+      "options": 4
+    }
+  ],
+  "required_checks": [
+    "classroar_mcq"
+  ],
+  "critical_checks": [
+    "classroar_mcq"
+  ],
+  "baseline": {
+    "model": "opus"
+  },
+  "strategies": [
+    "baseline",
+    "haiku",
+    "sonnet",
+    "thrift"
+  ],
+  "judge": {
+    "enabled": false
+  },
+  "_note": "Workload B. The checks confirm the format, the number of questions and the answers; whether each question is correct and fair is judged by a person in the blind review sheet (thrift-router benchmark review-sheet). The baseline assumes your current setup uses Opus: change it to the model you really use. Passages written for this example."
+}

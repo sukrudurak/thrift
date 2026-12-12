@@ -264,14 +264,38 @@ def draft_main(argv):
     print(draft.to_text(folder, spec))
 
 
+def review_main(argv, action):
+    from . import review
+    p = argparse.ArgumentParser(prog=f"thrift-router benchmark {action}",
+                                description="Blind human review of generated questions: cost per question accepted "
+                                            "without editing. Offline.")
+    p.add_argument("folder", help="the benchmark's results folder (its --out)")
+    args = p.parse_args(argv)
+    try:
+        if action == "review-sheet":
+            sheet, key, n = review.make_sheet(args.folder)
+            print(f"🧑‍🏫 {n} question(s) to review, shuffled, with no strategy names: {sheet}")
+            print(f"   The key is kept apart in {key}; don't open it until you've finished.")
+            print("   Fill the verdict column with accept, edit or reject, then run: "
+                  f"thrift-router benchmark review-score {args.folder}")
+        else:
+            demo = json.loads((Path(args.folder) / "benchmark.json").read_text(encoding="utf-8")).get("demo")
+            print(review.score_text(review.score(args.folder), demo))
+    except (ValueError, OSError) as err:
+        print(f"❌ {err}")
+        return 1
+
+
 def benchmark_main(argv):
     if argv and argv[0] == "draft":
         return draft_main(argv[1:])
+    if argv and argv[0] in ("review-sheet", "review-score"):
+        return review_main(argv[1:], argv[0])
     p = argparse.ArgumentParser(prog="thrift-router benchmark",
                                 description="Paid unless --demo: run the same inputs through your current setup and "
                                             "alternatives (direct models, rules and the full Thrift route).")
     p.add_argument("--spec", help="your benchmark file (JSON)")
-    p.add_argument("--example", choices=["invoices", "invoices-hard", "classroar-bingo"], help="use a bundled example instead")
+    p.add_argument("--example", choices=["invoices", "invoices-hard", "classroar-bingo", "classroar-generate"], help="use a bundled example instead")
     p.add_argument("--max-usd", type=float, default=2.0, help="hard limit for the whole run (default 2.00)")
     p.add_argument("--out", help="folder for the results (default ./thrift-benchmark)")
     p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")

@@ -51,11 +51,11 @@ ANSWER:
 # ------------------------------------------------------------------ spec
 
 EXAMPLES = {"invoices": "invoices/bench.json", "invoices-hard": "invoices/bench_hard.json",
-            "classroar-bingo": "classroar/bench.json"}
+            "classroar-bingo": "classroar/bench.json", "classroar-generate": "classroar/generate.json"}
 
 
 def example_path(name):
-    """Bundled examples: 'invoices', 'invoices-hard' and 'classroar-bingo'."""
+    """Bundled examples: 'invoices', 'invoices-hard', 'classroar-bingo' and 'classroar-generate'."""
     from importlib import resources
     if name not in EXAMPLES:
         raise ValueError(f"Unknown example '{name}'. Examples: {', '.join(EXAMPLES)}")
@@ -229,6 +229,7 @@ class Runner:
     def _judge_local(self, text, item, calls, latency, model_ids):
         answer, confidence = checks.split_confidence(text)
         ctx = {"confidence": confidence, "expected": item.get("expected"), "schema": self.spec.get("schema"),
+               "input": item,
                "reference": item.get("reference"),
                "run_code": self.t.config["run_code"], "threshold": self.t.config["confidence_threshold"]}
         results = checks.run_checks(answer, _specs(self.spec, item), ctx)

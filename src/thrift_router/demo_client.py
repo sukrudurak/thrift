@@ -89,9 +89,33 @@ def _invoice(model, prompt):
                        "total": total, "currency": currency})
 
 
+def _questions(model, prompt):
+    """Pretend question writing for the ClassRoar example. SIMULATED: Haiku sometimes writes only two
+    questions on the hard passages; bigger models follow the format."""
+    import csv as _csv
+    import io as _io
+    passage = prompt.split("Passage:", 1)[-1].strip()
+    words = [w.strip(".,:;()'\"") for w in passage.split() if len(w) > 6][:12] or ["computing"]
+    hard = any(k in passage.lower() for k in ("mutable", "boundary value", "semantic html"))
+    n = 2 if ("haiku" in model and hard) else 3
+    out = _io.StringIO()
+    w = _csv.writer(out, lineterminator="\n")
+    w.writerow(["type", "question", "media_type", "media", "code_language"] + [f"answer_{i}" for i in range(1, 7)]
+               + ["correct", "explanation", "time", "difficulty", "subject", "topic"])
+    for i in range(n):
+        term = words[i % len(words)]
+        w.writerow(["single", f"Which statement about '{term}' matches the passage?", "none", "", "",
+                    f"It is described in the passage ({term})", "It is never mentioned", "It is the opposite",
+                    "It only applies to images", "", "", "1", f"The passage explains {term}.", "30", "medium",
+                    "Computing", ""])
+    return "# ClassRoar · question bank · classroar.com\n" + out.getvalue()
+
+
 def _answer(model, prompt):
     if "INVOICE" in prompt:
         return _invoice(model, prompt)
+    if "multiple-choice questions" in prompt and "ClassRoar" in prompt:
+        return _questions(model, prompt)
     p = prompt.lower()
     retry = "previous answer had these problems" in p
     if model.startswith("claude-sonnet"):

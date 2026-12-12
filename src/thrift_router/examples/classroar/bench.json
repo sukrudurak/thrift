@@ -22,5 +22,5 @@
   "judge": {
     "enabled": false
   },
-  "_note": "The questions come from the Incident Management Bingo bank on classroar.com/quizzes/bingo. The CSV rules are inferred from the template and not yet confirmed against ClassRoar's importer."
+  "_note": "The questions come from the Incident Management Bingo bank on classroar.com/quizzes/bingo. On 12 December 2026 the CSV written by the local route was previewed in ClassRoar's real importer: all 30 questions with the right types."
 }

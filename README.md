@@ -319,6 +319,16 @@ thrift-router benchmark --example classroar-bingo --demo      # local vs Haiku v
 
 It keeps the template comment line, question order, answer keys, explanations, quoted values like `"1,3"` and blank correct cells for ordering questions. An unchanged file comes back **byte for byte**. In a benchmark, add `"local"` as a strategy and it is compared fairly with the models: if it passes, it can be recommended at **$0 and 0 model calls**. The rules are inferred from the ClassRoar template; importing the result into the game is the final check.
 
+
+**Generating new questions (workload B).** `--example classroar-generate` asks each strategy for 3 multiple-choice questions on six computing passages (HTML, Python and software testing; three of them harder). Checks confirm the CSV, the number of questions and the answers, and a wrong format is a critical failure. Whether a question is *good* takes a person, so the main metric is **cost per question accepted without editing**:
+
+```bash
+thrift-router benchmark --example classroar-generate --out run     # add --demo to try it free
+thrift-router benchmark review-sheet run    # review.csv: shuffled, no model names (the key is kept apart)
+thrift-router benchmark review-score run    # after you mark each question accept, edit or reject
+```
+
+Every strategy's whole cost counts, including outputs that failed the checks.
 ## 🖥️ The dashboard
 
 ```bash
