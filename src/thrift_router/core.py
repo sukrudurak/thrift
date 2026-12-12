@@ -729,7 +729,14 @@ class Thrift:
         notes_text, notes_used = "", []
         if use_playbook:
             from . import playbook
-            notes_text, notes_used = playbook.context_for(prompt, cfg)
+            provider = "openai" if self.backend in ("openai", "codex") else "anthropic"
+            allowed = (cfg.get("playbook") or {}).get("providers", ["anthropic"])
+            if provider in allowed:
+                notes_text, notes_used = playbook.context_for(prompt, cfg)
+            elif (cfg.get("playbook") or {}).get("enabled"):
+                # your notes (people, projects) only go to a provider you have allowed for them
+                emit("📒 Playbook notes were not added: they are shared with OpenAI only if you add \"openai\" "
+                     "to playbook.providers in your settings.")
             if notes_used:
                 emit(f"📒 Playbook notes added: {', '.join(notes_used)}")
         system_text = ((system + notes_text + CONFIDENCE_RULE) if system else

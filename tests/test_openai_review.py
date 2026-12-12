@@ -277,7 +277,6 @@ def test_m2_plan_runs_are_not_unknown_dollar_costs(env, monkeypatch):
     assert data["unknown_cost_calls"] == 0 and data["providers"]["OpenAI"]["unknown"] == 0
 
 
-@pytest.mark.xfail(strict=True, reason="M3: playbook notes go to OpenAI without a separate choice")
 def test_m3_playbook_notes_need_their_own_consent_for_openai(env, openai_http, tmp_path):
     from thrift_router import playbook
     seen, _ = openai_http

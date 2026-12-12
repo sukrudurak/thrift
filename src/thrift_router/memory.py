@@ -66,6 +66,12 @@ def _project(project=None):
     return os.path.normcase(path)
 
 
+
+def provider_of(name):
+    """Which provider a saved chat belongs to: Thrift names GPT chats "openai-..." and "codex-..."."""
+    return "openai" if str(name).startswith(("openai-", "codex-")) else "anthropic"
+
+
 class Session:
     def __init__(self, name, project=None):
         self.name = str(name)
@@ -125,6 +131,10 @@ class Session:
 
     def _shareable(self, settings):
         entries = load_index()
+        if not settings.get("share_across_providers", False):
+            # a GPT chat (named "openai-..." or "codex-...") never sees Claude chats, and the other way round
+            mine = provider_of(self.name)
+            entries = [e for e in entries if provider_of(e.get("name", "")) == mine]
         if settings.get("share_across_projects", False):
             return entries
         return [e for e in entries if e.get("project") == self.project]
