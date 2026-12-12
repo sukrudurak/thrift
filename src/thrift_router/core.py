@@ -152,8 +152,8 @@ class Thrift:
         if backend == "claude-code" and client is not None and getattr(client, "backend", None) != "claude-code" \
                 and not demo:
             raise ValueError("The claude-code backend needs the Claude Code client; the client given would bill an API key.")
-        if getattr(client, "backend", None) == "claude-code":  # subscription accounting only for that client
-            self.backend = "claude-code"
+        if getattr(client, "backend", None) == "claude-code" or (backend == "claude-code" and demo):
+            self.backend = "claude-code"  # subscription accounting only for that client (or a demo of it)
         self.before_paid_call = None  # optional check run before every outbound model call (benchmarks: allowance)
         self.call_context = {}        # optional labels added to every call entry (benchmarks: {"context": "benchmark"})
         self.config = paths.load_config(config)
