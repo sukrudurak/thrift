@@ -164,6 +164,22 @@ def run_audit(project=".", do_measure=True, measure_model=None, cap_usd=0.10, on
                "for removal; the audit never turns anything off.")
 
     findings = _merge(findings)
+    try:  # Thrift playbook: what it would cost per question, in full and with retrieval
+        from .. import playbook
+        if playbook.enabled():
+            c = playbook.cost_estimate(playbook.folder())
+            why.append(f"**Thrift playbook:** {c['notes']} note(s). Loaded in full it would add ~{c['full_tokens']:,} "
+                       f"tokens to every question; with retrieval (the index plus a few matching notes) about "
+                       f"~{c['retrieved_tokens']:,}. Estimates at about 4 characters per token.")
+            lines = playbook.index_lines(playbook.folder())
+            if lines > playbook.INDEX_LIMIT:
+                findings.append(finding(
+                    "Playbook index over 200 lines", str(playbook.folder() / "index.md"), f"{lines} lines",
+                    "Shorten the one-line summaries or merge notes; the index is sent with every matching request.",
+                    f"~{(lines - playbook.INDEX_LIMIT) * 15:,} tokens per matching request (estimate)", 15, "none",
+                    "Thrift always sends the whole index with the notes it picks.", check=1, confidence="high"))
+    except Exception:
+        pass
     findings.sort(key=lambda f: (RISK_ORDER.get(f["risk"], 3), -f["score"]))
     from .draft import with_ids
     with_ids(findings)  # stable ids: `thrift-router benchmark draft ID` builds a benchmark from one

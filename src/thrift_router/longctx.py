@@ -162,6 +162,8 @@ def run(t, files, question, mode="auto", model="sonnet", worker="haiku", max_usd
                 raise
             say("The documents were too long for one call, so Thrift fell back to retrieval.")
             used = "retrieve"
+            from . import ledger
+            ledger.write({"kind": "op", "op_id": op.op_id, "op_kind": "read", "mode": used, "fallback": "too long"})
     if used == "retrieve":
         picked = rank(question, chunks(files))
         answer, sources = ask(main, picked), [n for n, _ in picked]

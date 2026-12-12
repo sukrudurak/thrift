@@ -354,7 +354,7 @@ thrift-router playbook status                                 # tokens per quest
 
 The playbook has `notes/`, `people/` and `projects/` folders and an `index.md` map (keep it under 200 lines). Before a request, Thrift scores your notes against it with its own keyword search and adds **only the index and the few best matches**, never the whole playbook. Every answer lists the notes it used (`📒 Playbook notes added: …`). Pages are fetched straight from their site and converted by Thrift's own reader; no search or embeddings service is involved. Benchmarks never add playbook notes, so every strategy gets the same instructions.
 
-The playbook is separate from Thrift memory, which keeps your chat history. Notes added to a request are sent to Claude with it.
+The playbook is separate from Thrift memory, which keeps your chat history. Notes added to a request are sent to Claude with it. `thrift-router --report` shows how many requests used playbook notes and what the playbook would cost per question in full against with retrieval; the audit notes the same, and flags an index over 200 lines.
 
 ## 📚 Long-context mode: a question about many files
 
@@ -369,7 +369,7 @@ Before spending anything, Thrift estimates three ways of reading and shows all t
 - **retrieve**: send only the parts that best match the question, found by Thrift's own keyword search.
 - **fanout**: cheap workers read the files in parts at the same time, then one model merges their notes.
 
-`auto` reads everything when the documents are small or when it costs little more than retrieval, because reading everything can't miss a part. Otherwise it retrieves. When the Models API reports a context limit and the documents are bigger, it fans out. If a long call is refused as too long, Thrift falls back to retrieval. Force a choice with `--mode long|retrieve|fanout`. Model names and limits come from the Models API, and only Claude models are used.
+`auto` reads everything when the documents are small or when it costs little more than retrieval, because reading everything can't miss a part. Otherwise it retrieves. When the Models API reports a context limit and the documents are bigger, it fans out. If a long call is refused as too long, Thrift falls back to retrieval. Force a choice with `--mode long|retrieve|fanout`. Model names and limits come from the Models API, and only Claude models are used. The cost report lists long-context questions by how they were read, with their calls and cost.
 
 ## 🖥️ The dashboard
 
