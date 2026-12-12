@@ -594,7 +594,7 @@ class Thrift:
             if notes_used:
                 emit(f"📒 Playbook notes added: {', '.join(notes_used)}")
         system_text = ((system + notes_text + CONFIDENCE_RULE) if system else
-                       self._system_prompt((sess.system_note() if sess else "") + notes_text))
+                       self._system_prompt((sess.system_note(prompt, cfg.get("memory")) if sess else "") + notes_text))
         ctx = {"threshold": cfg["confidence_threshold"], "run_code": cfg["run_code"],
                "expected": expected, "schema": schema}
         current, index = request, start_index
