@@ -106,11 +106,11 @@ Where each planned feature works:
   - **It mustn't waste what it saves.** Its own thinking uses cheap models, has its own small budget and step limit, and its cost appears in the report.
   - **It always asks before changing anything,** such as saving a rule or editing a file, using Thrift's existing approval step.
   - Follows all of Thrift's rules: Claude only, budget caps, "insufficient evidence" when results are too few, safe resume and Try once.
-- [ ] **17. Live test** with a real API key and a Claude subscription, with a spending cap. This checks batch timeouts, exact tariffs per model id, token counting and one Model Day run.
+- [x] **17. Live test** ✅ *Done on 12 December 2026 with a real API key and a strict $1 cap: models found with exact tariffs, free token counting works, Try once made exactly 1 request, the ClassRoar Bingo benchmark recommended plain Python (3/3 at $0; Haiku 2/3, Sonnet 2/3), safe resume repeated 0 calls and a half-price batch was collected after 1.5 minutes. Total spend $0.076. Still to test live: the subscription side and a Model Day run.*
 
 ## 📣 Launch (after the live test, with real numbers only)
 
-- [ ] **18. Launch video and posts**
+- [x] **18. Launch video and posts** ✅ *Made on 12 December 2026: a 1:42 main video (voices Isabella and Heart), a 56-second vertical short, subtitles in 9 languages and posts. Ready to publish.*
   - One main YouTube video, plus short vertical cuts for Shorts, Reels and TikTok
   - **Captions:** word-timed, burned into the short videos, plus `.srt` files for YouTube
   - **Audio:** a narrated voiceover and background music, mixed so the voice is clear
