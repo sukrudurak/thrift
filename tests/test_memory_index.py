@@ -89,10 +89,12 @@ def test_sessions_get_an_index_and_old_session_files_keep_working():
     (folder / "old.json").write_text(json.dumps({"summary": "", "messages": [
         {"role": "user", "content": "An old chat about CSV imports"}, {"role": "assistant", "content": "ok"}]}))
     session("new", "Plan the ClassRoar launch")
-    names = [e["name"] for e in memory.load_index()]
-    assert sorted(names) == ["new", "old"]
+    assert memory.list_sessions() == ["new", "old"]          # listed before it is opened
+    old = memory.Session("old")                              # opening it moves it into this project
+    assert old.messages[0]["content"].startswith("An old")
+    old.save()
+    assert sorted(e["name"] for e in memory.load_index()) == ["new", "old"]
     assert "**old**" in (paths.data_dir() / "memory-index" / "index.md").read_text()
-    assert memory.list_sessions() == ["new", "old"] and memory.Session("old").messages[0]["content"].startswith("An old")
 
 
 def test_a_request_gets_the_index_and_only_a_clearly_related_summary():

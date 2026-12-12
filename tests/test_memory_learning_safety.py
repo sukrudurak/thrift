@@ -225,3 +225,36 @@ def test_an_index_from_0_23_is_rebuilt_once_with_ids():
     (folder / "index.json").write_text(json.dumps({"offset": 0, "size": 0, "task_types": {}, "ops": {}}))
     (folder / "code.jsonl").write_text(json.dumps({"kind": "request", "op_id": "a", "status": "verified"}) + "\n")
     assert ids() == ["a"]
+
+
+# ---------------------------------------------------------------- follow-up review: project identity
+
+def test_the_same_conversation_name_in_two_projects_never_shares_history(tmp_path, monkeypatch):
+    a, b = tmp_path / "project-a", tmp_path / "project-b"
+    a.mkdir()
+    b.mkdir()
+    client = Recording()
+    t = Thrift(client=client, demo=True)
+    monkeypatch.chdir(a)
+    t.ask("Remember PROJECT-A-SECRET for later please", session="default", mode="write")
+    monkeypatch.chdir(b)
+    client.sent.clear()
+    t.ask("What did I ask you to remember?", session="default", mode="write")
+    assert client.sent and "PROJECT-A-SECRET" not in "\n".join(client.sent)
+    assert memory.Session("default", project=a).messages and not memory.Session("default", project=b).messages[:-2]
+    assert memory.session_id("default", a) != memory.session_id("default", b)
+    assert memory.list_sessions(project=a) == ["default"] and memory.list_sessions(project=tmp_path) == []
+
+
+def test_a_real_0_23_index_is_never_adopted_as_a_conversation():
+    folder = paths.data_dir() / "sessions"
+    folder.mkdir(parents=True)
+    old_index = [{"name": "x", "title": "t", "updated": 1, "messages": 2, "summary_chars": 0}]
+    (folder / "index.json").write_text(json.dumps(old_index))
+    s = memory.Session("index")
+    assert s.messages == [] and s.summary == ""
+    assert json.loads((folder / "index.json").read_text()) == old_index      # left untouched
+    s.add("hello", "hi", "write")
+    s.save()
+    assert memory.Session("index").messages[0]["content"] == "hello"
+    assert "index" in memory.list_sessions() and json.loads((folder / "index.json").read_text()) == old_index

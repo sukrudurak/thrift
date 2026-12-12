@@ -36,9 +36,11 @@ CHUNK_CHARS = 12000          # older messages are summarised in chunks this size
 KEYWORDS = 60                # words kept per conversation in the index for the related search
 
 
-def session_id(name):
-    """A stable, collision-resistant id for a conversation name."""
-    return "s-" + hashlib.sha256(str(name).encode("utf-8")).hexdigest()[:20]
+def session_id(name, project=None):
+    """A stable, collision-resistant id for a conversation: its project and its name together, so two
+    projects that both use a conversation called "default" never share a file."""
+    key = _project(project) + "\0" + str(name)
+    return "s-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
 
 
 def _legacy_safe(name):
@@ -54,45 +56,56 @@ def _index_folder():
 
 
 def _project(project=None):
+    """The canonical project folder: resolved, and case-folded where the file system ignores case."""
+    import os
     try:
-        return str(Path(project or Path.cwd()).resolve())
+        path = str(Path(project or Path.cwd()).resolve())
     except OSError:
-        return str(project or "")
+        path = str(project or "")
+    return os.path.normcase(path)
 
 
 class Session:
     def __init__(self, name, project=None):
         self.name = str(name)
-        self.id = session_id(self.name)
+        self.project = _project(project)
+        self.id = session_id(self.name, self.project)
         self.file = _folder() / f"{self.id}.json"
         self.summary, self.messages, self.last_task_type, self.related = "", [], None, None
-        self.revision, self.project = 0, None
+        self.revision = 0
         self._new = []          # messages added since this copy was read (for a safe merge)
         self._compressed = False
         self._migrate()
         if self.file.exists():
-            self._load(json.loads(paths.read_text_shared(self.file)))
-        self.project = self.project or _project(project)
+            data = json.loads(paths.read_text_shared(self.file))
+            if data.get("project") == self.project and data.get("name") == self.name:  # its owner only
+                self._load(data)
 
     def _load(self, data):
         self.summary = data.get("summary", "")
         self.messages = data.get("messages", [])
         self.last_task_type = data.get("last_task_type")
         self.revision = int(data.get("revision", 0))
-        self.project = data.get("project") or self.project
 
     def _migrate(self):
-        """Adopt sessions/NAME.json from an earlier version, once, without losing it."""
+        """Adopt sessions/NAME.json from an earlier version, once, into the project that opens it first
+        (earlier versions had no projects, so that file was shared by all of them). It is renamed, never
+        deleted. The 0.23.0 index (sessions/index.json, a list) is metadata and is never adopted."""
         if self.file.exists():
             return
         old = _folder() / f"{_legacy_safe(self.name)}.json"
-        if not old.exists():
+        if not old.exists() or old.name == "index.json":
             return
         with paths.named_lock("memory"):
             if self.file.exists() or not old.exists():
                 return
-            data = json.loads(paths.read_text_shared(old))
-            data.update({"name": self.name, "revision": 0, "migrated_from": old.name})
+            try:
+                data = json.loads(paths.read_text_shared(old))
+            except (OSError, ValueError):
+                return
+            if not _is_conversation(data):
+                return
+            data.update({"name": self.name, "project": self.project, "revision": 0, "migrated_from": old.name})
             paths.atomic_write_text(self.file, json.dumps(data, indent=2))
             paths.windows_retry(lambda: old.replace(old.with_suffix(".json.migrated")))
 
@@ -186,6 +199,28 @@ class Session:
             update_index(self, remove=True)
 
 
+def _is_conversation(data):
+    return isinstance(data, dict) and isinstance(data.get("messages", []), list) and \
+        isinstance(data.get("summary", ""), str) and ("messages" in data or "summary" in data)
+
+
+def legacy_names():
+    """Conversations from an earlier version that no project has opened yet."""
+    folder = _folder()
+    if not folder.exists():
+        return []
+    out = []
+    for p in folder.glob("*.json"):
+        if p.name.startswith("s-") or p.name == "index.json":
+            continue
+        try:
+            if _is_conversation(json.loads(paths.read_text_shared(p))):
+                out.append(p.stem)
+        except (OSError, ValueError):
+            continue
+    return sorted(out)
+
+
 def _chunks(lines, size):
     chunk, used = [], 0
     for line in lines:
@@ -226,20 +261,8 @@ def _session_files():
     return sorted(folder.glob("s-*.json")) if folder.exists() else []
 
 
-def migrate_all():
-    """Move every conversation file from an earlier version to its new id (the old index is metadata, not a chat)."""
-    folder = _folder()
-    if not folder.exists():
-        return
-    for p in folder.glob("*.json"):
-        if p.name.startswith("s-") or p.name == "index.json":
-            continue
-        Session(p.stem)
-
-
 def load_index():
     """One entry per saved conversation, newest first. Built from the session files if missing."""
-    migrate_all()
     f, _ = _index_files()
     try:
         entries = json.loads(paths.read_text_shared(f))
@@ -258,7 +281,9 @@ def rebuild_index():
                 data = json.loads(paths.read_text_shared(p))
             except (OSError, ValueError):
                 continue
-            s = Session(data.get("name") or p.stem)
+            if not isinstance(data, dict) or "name" not in data or "project" not in data:
+                continue
+            s = Session(data["name"], project=data["project"])
             entries.append(_entry(s, p.stat().st_mtime))
         _write_index(entries)
         return sorted(entries, key=lambda e: -e["updated"])
@@ -315,10 +340,13 @@ def related_session(request, exclude=None, entries=None):
     overlap = q & set(_tokens(text))
     if not (len(overlap) >= 2 and len(overlap) >= 0.4 * len(q)):
         return None
-    name = next(e["name"] for e in (entries or load_index()) if e["id"] == sid)
-    return Session(name)
+    entry = next(e for e in (entries or load_index()) if e["id"] == sid)
+    return Session(entry["name"], project=entry.get("project"))
 
 
-def list_sessions():
-    """The readable names of saved conversations."""
-    return sorted(e["name"] for e in load_index())
+def list_sessions(project=None, all_projects=False):
+    """The readable names of this project's saved conversations, plus any from an earlier version
+    that haven't been opened yet."""
+    here = _project(project)
+    names = {e["name"] for e in load_index() if all_projects or e.get("project") == here}
+    return sorted(names | set(legacy_names()))
