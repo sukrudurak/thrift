@@ -17,6 +17,7 @@ cli.py - the thrift-router command.
   thrift-router rules                      did each saved rule deliver the saving its benchmark predicted?
   thrift-router playbook init|add|ingest   your own notes, added to a request only when they match it
   thrift-router read FILES -q "..."        a question about many files: read all, retrieve or fan out
+  thrift-router model-day [--run]          new Claude model? re-run your saved workloads on it (capped)
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -543,6 +544,44 @@ def session_main(argv):
         print(f"   {sid[:8]}  {r['context_percent']:5.1f}% of context  seen {age} min ago  {r.get('cwd') or ''}{note}")
 
 
+def model_day_main(argv):
+    from . import modelday, rules
+    p = argparse.ArgumentParser(prog="thrift-router model-day",
+                                description="Model Day: when a new Claude model appears, re-run your saved workloads "
+                                            "on it and get a short verdict. Checking is free; --run is paid and capped.")
+    p.add_argument("--run", action="store_true", help="re-run your saved rules' benchmarks on newer models (paid)")
+    p.add_argument("--budget", type=float, default=2.0, help="the most a Model Day run may spend (default 2.00)")
+    p.add_argument("--model", help="test this model instead of the newest in each pinned family")
+    p.add_argument("--workflow", action="store_true", help="print a GitHub Actions workflow that runs it weekly")
+    p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
+    args = p.parse_args(argv)
+    if args.workflow:
+        print(modelday.WORKFLOW)
+        return
+    t = Thrift(demo=args.demo, refresh_models=True)
+    saved = rules.all_rules()
+    seen = modelday.check(t)
+    if seen["first_check"]:
+        print(f"🗓️ First check: {len(seen['models'])} model famil(ies) recorded. Future checks report new models.")
+    for m in seen["new"]:
+        print(f"🆕 New model since the last check: {m['id']} ({m['line']})")
+    targets = ([{"line": args.model, "id": t._chosen_rung(args.model)["model"]["id"]}] if args.model
+               else modelday.upgrades(t, saved))
+    if not targets:
+        print("Your saved rules already use the newest model in each family. Nothing to test.")
+        return
+    print("Newer models for your saved rules: " + ", ".join(m["id"] for m in targets))
+    if not args.run:
+        print(f"Run them (paid, at most ${args.budget:.2f}): thrift-router model-day --run --budget {args.budget:g}")
+        return
+    try:
+        r = modelday.run(t, saved, targets, args.budget, demo=args.demo)
+    except (BudgetExceeded, CannotEnforceBudget, ValueError) as err:
+        print(f"🛑 {err}")
+        return 1
+    print(modelday.summary(r))
+
+
 def read_main(argv):
     from . import longctx
     p = argparse.ArgumentParser(prog="thrift-router read",
@@ -771,6 +810,8 @@ def _dispatch(argv):
         return playbook_main(argv[1:])
     if argv and argv[0] == "read":
         return read_main(argv[1:])
+    if argv and argv[0] == "model-day":
+        return model_day_main(argv[1:])
     if argv and argv[0] == "handover":
         return handover_main(argv[1:])
     if argv and argv[0] == "session":
