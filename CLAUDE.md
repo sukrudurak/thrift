@@ -7,8 +7,10 @@ Python package `thrift-router` (PyPI), code in `src/thrift_router/`, tests in `t
 
 ## Principles
 
-- Thrift never relies on other providers, services or third-party tools. Build it our own way.
-- Claude models only. Model names and limits are discovered at run time, never hard-coded.
+- Thrift never relies on third-party services or tools in its own working. Build it our own way.
+- Claude first. OpenAI (API and the Codex CLI) is optional and off unless the user chooses it with
+  `--backend` or `providers --use`; it is never picked automatically and never needed for Claude features.
+- Model names and limits are discovered at run time or read from the user's price table, never hard-coded.
 - Never claim a saving without evidence. Too few results means "insufficient evidence".
 - Every paid call is reserved against a cap before it is sent. Nothing is paid for twice.
 - British English in user-facing text, plain and simple.

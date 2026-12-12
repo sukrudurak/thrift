@@ -97,10 +97,15 @@ def test_auto_selection_and_price_updates(tmp_path, monkeypatch):
     table.write_text(json.dumps(dict(version="test", models={
         "gpt-mini": dict(input=1, output=2, cache_read_multiplier=0.5)})))
     providers.import_prices(table)
+    from thrift_router.core import NoApiKey
+    with pytest.raises(NoApiKey):  # an OpenAI key alone never selects the paid OpenAI API (review H1)
+        Thrift()
+    providers.use("openai")        # an explicit, saved choice does
     t = Thrift()
     assert t.backend == "openai" and t.prices["_version"] == "test"
     assert all(t.prices["models"][mid] == price for mid, price in original.items())
     assert Thrift(demo=True).backend == "api"
+    providers.use("none")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "claude")
     assert providers.choose(None, None, None, False) == "api"
     assert Thrift(backend="openai").backend == "openai"

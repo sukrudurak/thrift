@@ -390,6 +390,17 @@ def normalise_specs(names, required=(), custom_rules=(), task_type=None, critica
     return specs
 
 
+def incomplete_result(entry):
+    """A required, failed check when the provider cut the answer off (OpenAI finish_reason other than "stop").
+    Moving up or a larger limit can help; trying the same request again with the same model usually won't."""
+    reason = (entry or {}).get("incomplete")
+    if not reason:
+        return []
+    why = ("the model used its whole token limit (reasoning tokens count towards it)" if reason == "length"
+           else f"the answer ended early ({reason})")
+    return [{"name": "complete", "status": FAILED, "reason": why, "required": True, "fixable": False}]
+
+
 def run_checks(text, specs, ctx):
     """Run every rule. Returns a list of {name, status, reason, required, fixable}."""
     results = []

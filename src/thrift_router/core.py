@@ -29,10 +29,11 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import checks, discovery, ledger, paths
 from . import files as filetools
-from .accounting import (BatchSubmissionUnknown, Budget, BudgetExceeded, CannotEnforceBudget, Operation,
+from .accounting import (BatchSubmissionUnknown, Budget, trusted_usage, BudgetExceeded, CannotEnforceBudget, Operation,
                          UnknownPrice, byte_bound, cost_upper_bound,
                          describe_cost, locked, new_id, price_usage)
 from .memory import Session
@@ -131,10 +132,11 @@ class NoApiKey(ValueError):
 
     def __init__(self):
         super().__init__(
-            "No Claude API key was found, so nothing was sent. Choose one:\n"
+            "No Claude API key was found and no provider was chosen, so nothing was sent. Choose one:\n"
             "  • set ANTHROPIC_API_KEY to use the API (paid per call)\n"
             "  • add --backend claude-code to use your Claude subscription through Claude Code\n"
-            "  • for GPT use --backend openai with OPENAI_API_KEY and tariffs, or --backend codex with ChatGPT\n"
+            "  • for GPT use --backend openai (OPENAI_API_KEY and your tariffs) or --backend codex (ChatGPT plan);\n"
+            "    save a default with: thrift-router providers --use openai\n"
             "  • add --demo to practise with simulated answers\n"
             "Free commands need no key: audit --no-measure, xray, slim, helpers, session, allowance, --report.")
 
@@ -151,16 +153,20 @@ class Thrift:
                  data_dir=None, refresh_models=False, backend=None):
         """
         backend   "api" (Claude), "openai" (GPT), "codex" (ChatGPT plan) or "claude-code".
-                  None prefers Claude and selects GPT when only OPENAI_API_KEY is configured.
+                  None uses THRIFT_BACKEND, then the provider you saved with `thrift-router providers --use`,
+                  then the Claude API. A paid provider is never picked just because its key is present.
         """
         if data_dir:
             paths.set_data_dir(data_dir)
         self.backend = "api"
         backend = backend or (os.environ.get("THRIFT_BACKEND") or None)
         from .providers import choose
-        backend = choose(backend, api_key, client, demo)
+        backend = choose(backend, api_key, client, demo, paths.load_config(config).get("default_backend"))
+        demo_note = None
         if backend in ("codex", "openai") and demo and client is None:
             backend = "api"  # always use offline fixtures for a demo
+            demo_note = ("Demo mode uses simulated Claude models: there are no simulated GPT models yet. "
+                         "Costs and answers are made up either way.")
         if backend not in (None, "api", "openai", "codex", "claude-code"):
             raise ValueError(f"Unknown backend '{backend}'. Use 'api', 'openai', 'codex' or 'claude-code'.")
         if backend == "claude-code" and client is None and not demo:
@@ -192,8 +198,10 @@ class Thrift:
             client = object()
         self.demo = demo
         self.cache_name = "models_cache.json"
+        self.ledger_name = ledger.DEMO_LEDGER if demo else ledger.LIVE_LEDGER  # where this object's entries belong
         if demo:
-            ledger.LEDGER_NAME = "demo_ledger.jsonl"
+            if not ledger.overridden():  # a --demo process: demo is its default. Inside `ledger.using()` the
+                ledger.LEDGER_NAME = ledger.DEMO_LEDGER  # caller already chose, so the default is left alone
             self.cache_name = "demo_models_cache.json"
         if client is None:
             if demo:
@@ -205,7 +213,8 @@ class Thrift:
                 import anthropic
                 client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
         self.client = client
-        self.budget = Budget(self.config, ledger)
+        self.books = ledger.Books(self.ledger_name)  # this object's own ledger, whatever other threads do
+        self.budget = Budget(self.config, self.books)
         self.prices = self.config["prices_usd_per_million_tokens"]
         if self.backend == "openai":
             self.prices = dict(self.prices, _version=self.config.get("openai_price_version", "user GPT tariffs"))
@@ -225,7 +234,7 @@ class Thrift:
             raise RuntimeError("No Sonnet, Opus or Fable model was found for this API key.")
         self.receptionist = self._rung(self.config["receptionist"])
         self.summariser = self._rung(self.config["summariser"]) or self.ladder[0]
-        self.notices = self._workload_notices()
+        self.notices = self._workload_notices() + ([demo_note] if demo_note else [])
 
     def _rung(self, settings):
         line = settings.get("line")
@@ -320,6 +329,7 @@ class Thrift:
             if model["id"] not in self.models or type(max_tokens) is not int or max_tokens <= 0:
                 raise ValueError("Use a configured OpenAI model and a positive token limit.")
             extra = {**(extra or {}), "backend": "openai"}
+            self._check_flat_tariff(model, system, messages)
         elif model["id"].startswith(("gpt-", "codex-")):
             raise ValueError("GPT models require --backend openai.")
         effort = discovery.pick_effort(model, rung.get("effort")) if rung.get("effort") else None
@@ -327,6 +337,10 @@ class Thrift:
         kwargs = dict(model=model["id"], max_tokens=max_tokens, messages=messages, system=system_blocks)
         if effort:
             kwargs["extra_body"] = {"output_config": {"effort": effort}}
+        if self.backend == "openai":
+            effort = (self.config.get("openai_reasoning_effort") or {}).get(model["id"])
+            if effort:
+                kwargs["reasoning_effort"] = effort
 
         if self.backend == "claude-code":
             return self._call_subscription(op, rung, model, effort, kwargs, system_blocks, messages, role, step,
@@ -378,9 +392,30 @@ class Thrift:
                 raise
 
         latency = int((time.monotonic() - started) * 1000)
-        text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
-        usage = {k: getattr(response.usage, k, 0) or 0 for k in
-                 ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+        text = "".join(b.text for b in (getattr(response, "content", None) or []) if getattr(b, "type", "") == "text")
+        provider_bits = {}
+        if isinstance(getattr(response, "id", None), str) and self.backend == "openai":
+            provider_bits["provider_request_id"] = response.id[:120]  # to match OpenAI's own records
+        if getattr(response, "incomplete", None):
+            # cut off (for example the token limit used up by reasoning): paid for, recorded, and treated by
+            # routing and benchmarks as a failed check, never as an error that loses the request
+            provider_bits["incomplete"] = str(response.incomplete)[:80]
+        if provider_bits:
+            extra = {**(extra or {}), **provider_bits}
+        usage = trusted_usage(getattr(response, "usage", None))
+        if usage is None:  # answered, but how much it used is unknown: never settled as free
+            with locked():
+                self.budget.settle(res_id, "unknown")
+                entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "res_id": res_id,
+                                      "role": role, "model_id": getattr(response, "model", None) or model["id"],
+                                      "model_name": short_name(model), "line": model["line"], "effort": effort,
+                                      "step": step, "task_type": task_type, "cost_usd": None,
+                                      "cost_source": "unknown: the answer had no usable usage figures "
+                                                     "(the reservation stays counted)",
+                                      "reserved_usd": amount, "outcome": "no_usage", "usage_unknown": True,
+                                      "latency_ms": latency, **(extra or {})})
+            op.add(entry)
+            return text, entry
         priced = price_usage(usage, model, self.prices)
         cost = priced["cost"]
         with locked():
@@ -403,9 +438,24 @@ class Thrift:
                                   "reserve_rate": rate_kind, "reserve_basis": basis, "latency_ms": latency,
                                   **usage, **(extra or {})})
         op.add(entry)
-        if self.backend == "openai" and not response.complete:
-            raise ValueError("OpenAI returned incomplete text. Usage recorded.")
         return text, entry
+
+    def _check_flat_tariff(self, model, system, messages):
+        """OpenAI charges a higher rate above a context size (272K input tokens on current GPT-5 models). When no
+        long_context tariff is configured for the model, an input that could be above that size is refused
+        before sending: reserving or pricing it at the ordinary rate could let real spending pass your cap.
+        The check uses the byte count, which is never smaller than the token count, so it errs on the safe side."""
+        rate = (self.prices.get("models") or {}).get(model["id"]) or {}
+        if rate.get("long_context"):
+            return
+        from .accounting import byte_bound
+        limit = int(self.config.get("openai_flat_up_to_tokens", 272_000))
+        bound = byte_bound([{"type": "text", "text": system}], messages)
+        if bound is None or bound > limit:
+            raise CannotEnforceBudget(
+                f"This input could be over {limit:,} tokens, where OpenAI charges its long-context rate, and no "
+                f"long_context tariff is configured for {model['id']}. Nothing was sent. Add long_context prices "
+                "to your prices.json (see docs/openai.md) and import it again, or send a shorter input.")
 
     TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
@@ -416,7 +466,8 @@ class Thrift:
         backend = "codex" if self.backend == "codex" else "claude-code"
         rows = [e for e in rows if e.get("kind") != "token_reserve" or e.get("backend", "claude-code") == backend]
         done = {e.get("token_res_id") for e in rows if e.get("kind") == "token_release" or
-                (e.get("kind") == "call" and e.get("backend") == backend and e.get("outcome") != "lost")}
+                (e.get("kind") == "call" and e.get("backend") == backend
+                 and e.get("outcome") not in ("lost", "no_usage") and not e.get("usage_unknown"))}
         used = sum(sum(e.get(k, 0) or 0 for k in self.TOKEN_FIELDS) for e in rows
                    if e.get("kind") == "call" and e.get("backend") == backend)
         held = sum(e.get("tokens", 0) for e in rows if e.get("kind") == "token_reserve" and e["token_res_id"] not in done)
@@ -466,10 +517,13 @@ class Thrift:
         finally:
             if timeout and isinstance(old_timeout, (int, float)):
                 self.client.timeout = old_timeout
-        text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
-        usage = {k: getattr(response.usage, k, 0) or 0 for k in
-                 ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+        text = "".join(b.text for b in (getattr(response, "content", None) or []) if getattr(b, "type", "") == "text")
+        usage = trusted_usage(getattr(response, "usage", None))
+        unknown = usage is None  # it ran, but how much allowance it used is unknown: the token hold stays counted
+        if unknown:
+            usage, extra = {}, {**(extra or {}), "outcome": "no_usage", "usage_unknown": True}
         equiv = getattr(response, "api_equivalent_usd", None)
+        equiv = equiv if isinstance(equiv, (int, float)) and not isinstance(equiv, bool) and equiv >= 0 else None
         entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "role": role,
                               "model_id": getattr(response, "model", None) or model["id"],
                               "model_name": short_name(model), "line": model["line"], "effort": effort, "step": step,
@@ -679,7 +733,14 @@ class Thrift:
         notes_text, notes_used = "", []
         if use_playbook:
             from . import playbook
-            notes_text, notes_used = playbook.context_for(prompt, cfg)
+            provider = "openai" if self.backend in ("openai", "codex") else "anthropic"
+            allowed = (cfg.get("playbook") or {}).get("providers", ["anthropic"])
+            if provider in allowed:
+                notes_text, notes_used = playbook.context_for(prompt, cfg)
+            elif (cfg.get("playbook") or {}).get("enabled"):
+                # your notes (people, projects) only go to a provider you have allowed for them
+                emit("📒 Playbook notes were not added: they are shared with OpenAI only if you add \"openai\" "
+                     "to playbook.providers in your settings.")
             if notes_used:
                 emit(f"📒 Playbook notes added: {', '.join(notes_used)}")
         system_text = ((system + notes_text + CONFIDENCE_RULE) if system else
@@ -705,7 +766,7 @@ class Thrift:
                 status = "budget_stopped"
                 break
             answer, ctx["confidence"] = checks.split_confidence(text)
-            results = checks.run_checks(answer, specs, ctx)
+            results = checks.run_checks(answer, specs, ctx) + checks.incomplete_result(entry)
             status = checks.verdict(results)
             failed_required = [r for r in results if r["required"] and r["status"] == checks.FAILED]
             failed_optional = [r for r in results if not r["required"] and r["status"] == checks.FAILED]
@@ -789,14 +850,17 @@ class Thrift:
                       cost_usd=cost, events=events, checks=results, alerts=alerts, saved_to=saved,
                       status=status, op_id=op.op_id, cost_complete=op.complete, cost_breakdown=op.by_role(),
                       cost_source=_cost_source(op),
-                      tokens=op.tokens(), models_used=sorted({c["model_id"] for c in op.calls}),
+                      tokens=None if op.usage_unknown() else op.tokens(),
+                      models_used=sorted({c["model_id"] for c in op.calls}),
                       pricing_version=self.prices.get("_version"),
                       latency_ms=int((time.monotonic() - started) * 1000),
                       try_once=try_once, next_steps=_next_steps(results) if try_once else [],
                       playbook_notes=notes_used,
                       backend=self.backend,
-                      api_equivalent_usd=(round(sum(c.get("api_equivalent_usd") or 0 for c in op.calls), 6)
-                                          if self.backend == "claude-code" else None))
+                      api_equivalent_usd=(round(sum(c["api_equivalent_usd"] for c in op.calls), 6)
+                                          if self.backend == "claude-code" and op.calls and not op.usage_unknown()
+                                          and all(c.get("api_equivalent_usd") is not None for c in op.calls)
+                                          else None))  # unknown is never shown as a smaller total
 
     def _chosen_rung(self, model):
         """The rung for a model the user chose by line ("sonnet") or id. No paid sorting."""
@@ -828,7 +892,8 @@ class Thrift:
             prompt += f"\nRequirements:\n{requirements}\n"
         prompt += f"\nPart to fix:\n{part}"
         if not (model or workload or mode):
-            model = self.ladder[0]["model"]["id"] if self.backend in ("openai", "codex") else "sonnet"
+            from .providers import default_model
+            model = self.ladder[0]["model"]["id"] if self.backend in ("openai", "codex") else default_model(self, "sonnet")
         return self.ask(prompt, mode=mode, workload=workload, model=model,
                         try_once=True, max_usd=max_usd, allow_over_budget=allow_over_budget, on_event=on_event,
                         use_learning=False)
@@ -880,6 +945,8 @@ class Thrift:
             for path in item.get("files", []):
                 blocks += filetools.file_to_blocks(path, cfg["files"]["max_mb"])
             messages = [{"role": "user", "content": blocks + [{"type": "text", "text": text}]}]
+            if self.backend == "openai":
+                self._check_flat_tariff(model, system, messages)  # before anything is uploaded
             try:
                 amount, basis, _kind = cost_upper_bound(self.client, model, system_blocks, messages,
                                                         rung["max_tokens"], batch_rates, batch=True,
@@ -891,6 +958,8 @@ class Thrift:
                     raise CannotEnforceBudget(f"Batch item {custom_id}: {err} Stopped before sending the batch.")
             params = {"model": model["id"], "max_tokens": rung["max_tokens"], "system": system_blocks,
                       "messages": messages}
+            if self.backend == "openai" and (self.config.get("openai_reasoning_effort") or {}).get(model["id"]):
+                params["reasoning_effort"] = self.config["openai_reasoning_effort"][model["id"]]
             if effort:
                 params["output_config"] = {"effort": effort}
             requests.append({"custom_id": custom_id, "params": params})
@@ -943,6 +1012,8 @@ class Thrift:
                 f"{local_ref}. Check your batches in the provider console, then run "
                 f"'thrift-router batch-resolve {local_ref} --batch-id <id>' or '... --not-accepted'.") from err
         record.update(id=batch.id, status="submitted")
+        if getattr(batch, "input_file_id", None):
+            record["input_file_id"] = batch.input_file_id  # deleted from the provider after collection
         ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id, "res_id": res_id,
                       "outcome": "accepted", "batch_id": batch.id})
         ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -964,7 +1035,7 @@ class Thrift:
         if not_accepted == bool(batch_id):
             raise ValueError("Give either a batch id or --not-accepted.")
         if not_accepted:
-            self.budget.settle(record["res_id"], "released", 0.0)
+            self.budget.settle(record["res_id"], "released", 0.0, evidence="you confirmed the batch was not accepted")
             record.update(status="not_accepted")
             ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": record["op_id"],
                           "res_id": record["res_id"], "outcome": "not accepted (confirmed by user)"})
@@ -1006,9 +1077,23 @@ class Thrift:
             return None
         entries = list(self.client.messages.batches.results(batch_id))  # network first, then lock briefly
         if self.backend == "openai":
+            final = self.client.messages.batches.retrieve(batch_id).final_status
             ids = [entry.custom_id for entry in entries]
-            if len(set(ids)) != len(ids) or set(ids) != set(record["items"]):
-                raise ValueError("Incomplete batch results. Reservation remains held.")
+            unknown = set(ids) - set(record["items"])
+            if len(set(ids)) != len(ids) or unknown:
+                raise ValueError("The batch results don't match what was sent. The reservation stays held.")
+            missing = set(record["items"]) - set(ids)
+            if missing and final == "completed":
+                raise ValueError("OpenAI says the batch completed, but some results are missing. The reservation "
+                                 "stays held; check the batch in the OpenAI dashboard.")
+            # an expired, cancelled or failed batch returns only the work it finished, and OpenAI charges only
+            # for that work: the rest were not run, so they are recorded as not charged and the hold is released
+            entries += [SimpleNamespace(custom_id=m, result=SimpleNamespace(type=f"not run, batch {final}"))
+                        for m in sorted(missing)]
+            if any(e.result.type == "succeeded" and getattr(e.result.message, "usage", None) is None
+                   for e in entries):
+                raise ValueError("A batch answer came back without usable usage figures, so its cost can't be "
+                                 "recorded. The reservation stays held.")
         out = Path(out_dir or f"thrift-batch-{batch_id[-8:]}")
         out.mkdir(parents=True, exist_ok=True)
         ctx = {"threshold": self.config["confidence_threshold"], "run_code": self.config["run_code"]}
@@ -1067,13 +1152,36 @@ class Thrift:
             latest = ledger.latest_settle(record.get("res_id"))
             already_released = latest is not None and latest.get("status") == "released"
             if record.get("res_id") and not already_released and set(record["items"]) <= recorded_now:
-                self.budget.settle(record["res_id"], "released")  # the items now carry their own costs
+                self.budget.settle(record["res_id"], "released",  # the items now carry their own costs
+                                   evidence="every batch item is recorded with its own cost")
+        if self.backend == "openai" and set(record["items"]) <= ledger.recorded_batch_items(batch_id):
+            self._delete_batch_files(record, batch_id)
         summary = ["# Batch results", "", f"Batch: {batch_id}", "",
                    "| Item | Name | Result | Problems | Cost |", "|---|---|---|---|---|"]
         summary += [f"| {r['id']} | {r['name']} | {r['status']} | {r['problems'] or '-'} | "
                     f"{describe_cost(r['cost_usd'])} |" for r in rows]
         (out / "_summary.md").write_text("\n".join(summary) + "\n", encoding="utf-8")
         return rows
+
+    def _delete_batch_files(self, record, batch_id):
+        """Prompts and answers sit in OpenAI's file storage until deleted (store=false doesn't cover batch files).
+        Once every item is recorded, Thrift deletes the input, output and error files, unless
+        openai_keep_batch_files is true. A failed deletion is reported, never hidden."""
+        if self.config.get("openai_keep_batch_files"):
+            return
+        data = self.client.messages.batches.retrieve(batch_id).data
+        files = [f for f in (record.get("input_file_id"), data.get("output_file_id"), data.get("error_file_id")) if f]
+        done, failed = [], []
+        for f in files:
+            try:
+                self.client.delete_file(f)
+                done.append(f)
+            except Exception as err:  # noqa: BLE001 - reported below and in the ledger
+                failed.append(f"{f} ({type(err).__name__})")
+        ledger.write({"kind": "provider_files_deleted", "batch_id": batch_id, "deleted": done, "failed": failed})
+        if failed:
+            self.notices.append("Some OpenAI batch files could not be deleted: " + ", ".join(failed)
+                                + ". Delete them in the OpenAI dashboard.")
 
     def batch_run(self, items, mode=None, step=None, prompt=None, out_dir=None, poll_seconds=30, on_event=None,
                   allow_over_budget=False):
@@ -1087,3 +1195,6 @@ class Thrift:
                 return batch_id, rows
             time.sleep(poll_seconds)
 
+
+# Every Thrift method records into this object's own ledger (live or demo) for the whole operation.
+ledger.pin_methods(Thrift, lambda self: getattr(self, "ledger_name", None))

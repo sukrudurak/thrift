@@ -19,3 +19,17 @@ Short records of choices that shape Thrift, newest first.
 - **Subscription benchmarks rank by API-equivalent cost (12 December 2026).** Raw tokens made Opus look cheapest in live trial 2. Claude Code reports the API-equivalent cost per run, which weighs models the way allowance does more closely than tokens. It is labelled an estimate; tokens remain the fallback.
 
 - **Nexus stage B starts with ChatGPT as a reviewer, not a builder (12 December 2026).** Asked for by the user after stage A ran live (no Nexus benchmark yet). Outside models only review or add an independent answer, so Claude stays responsible for the work and your checks still decide. Two ways in: the Codex CLI (the user's ChatGPT sign-in, API key variables removed, an empty read-only folder) and the OpenAI API (the user's key, prices given by the user because they can't be read at run time, every call reserved first). Standard library only (urllib, subprocess): no OpenAI SDK. The `--via` option name avoids the global `--backend` flag.
+
+- **The ledger choice is per thread, not a swapped global (0.27.2).** The dashboard runs demo and live jobs in one process; swapping a module global moved live entries. `ledger.using()` pins a thread's ledger; the process default is only set by a `--demo` process. Paid page actions share one lock, which Nexus workers own for the length of a run; other requests wait two seconds then get a 409 rather than hanging.
+- **Uncertain outcomes are unknown, never free, on every provider (0.27.2).** Missing or malformed usage (Claude API, Claude Code, OpenAI, Codex) is recorded as unknown and its reservation or token hold stays counted. "Nothing was sent" needs positive evidence: an HTTP refusal code, a process that couldn't start, or Codex exiting with an error before starting a turn.
+
+- **Each Thrift object, Nexus run and job owns its ledger (0.27.2, review 6).** `ledger.Books(name)` is given to each budget, and every Thrift and Nexus method, outside-model call, agent run, Model Day run, benchmark and audit runs pinned to its own ledger (`pin_methods`, `pinned_to`). A thread-local choice made per call means no job can move another's entries, in any thread. The module default only matters for code outside any job (a `--demo` report). Live paid page actions still take turns; demo ones don't need to.
+- **Settlement is final once (0.27.2).** A repeated identical settlement is a no-op; a different one raises `SettlementConflict` and the first stands. "unknown" becomes final only through `reconcile()` (a figure and its source) or with recorded evidence (batch items now carry their own costs; the user confirmed a batch wasn't accepted). Untrustworthy amounts (NaN, infinite, negative, text, bool) are never recorded as costs or reservations.
+
+## 12 December 2026 · OpenAI review fixes (0.28.0b2)
+
+- **No automatic paid provider.** An OpenAI key alone no longer selects GPT. The user chooses with `--backend` or saves a default with `providers --use`. Reason: a key in the environment is not consent to spend.
+- **Incomplete answers are kept, not thrown away.** A cut-off answer was paid for; it is recorded and fails a required "complete" check, so it can't count as equivalent.
+- **Refuse rather than under-count.** Without a long-context tariff, calls that could pass the flat-price limit are refused. Missing usage is unknown, never zero.
+- **Notes and memory stay with Claude by default.** Sending them to another provider is an explicit setting.
+- **Cross-provider savings need 10 shared inputs** and record the price table used.

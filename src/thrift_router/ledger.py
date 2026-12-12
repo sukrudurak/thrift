@@ -19,17 +19,100 @@ Entry kinds:
 
 import json
 import os
+import threading
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from . import paths
 from .accounting import locked
 
-LEDGER_NAME = "ledger.jsonl"
+LEDGER_NAME = "ledger.jsonl"   # the process default: the live ledger, or the demo ledger in a --demo process
+LIVE_LEDGER = "ledger.jsonl"
+DEMO_LEDGER = "demo_ledger.jsonl"
+_local = threading.local()     # a per-thread choice that overrides the default (the dashboard's mixed jobs)
+
+
+def current_name():
+    return getattr(_local, "name", None) or LEDGER_NAME
+
+
+def overridden():
+    return getattr(_local, "name", None) is not None
+
+
+@contextmanager
+def using(name):
+    """Every ledger read and write in this thread goes to `name` until the block ends, whatever other threads
+    do. The dashboard runs a demo benchmark this way next to a live Nexus run, so neither can move the other's
+    entries; nothing changes the process-wide default any more."""
+    previous = getattr(_local, "name", None)
+    _local.name = name
+    try:
+        yield
+    finally:
+        _local.name = previous
 
 
 def ledger_file():
-    return paths.data_dir() / LEDGER_NAME
+    return paths.data_dir() / current_name()
+
+
+class Books:
+    """One ledger, named explicitly. Every call goes to that ledger whatever any other thread or operation has
+    chosen: `Books("ledger.jsonl").write(entry)` can never land in the demo ledger. Budgets are given one."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __getattr__(self, attr):
+        import sys
+        target = getattr(sys.modules[__name__], attr)
+        if not callable(target):
+            return target
+
+        def call(*args, **kwargs):
+            with using(self.name):
+                return target(*args, **kwargs)
+        return call
+
+
+def pin_methods(cls, name_of):
+    """Every method of `cls` runs with its object's own ledger (`name_of(self)`), so all the reservations,
+    settlements and records an operation makes go to one ledger for its whole life, in any thread it runs in."""
+    import functools
+    import inspect
+    for attr, fn in list(vars(cls).items()):
+        if attr.startswith("__") or not inspect.isfunction(fn) or inspect.isgeneratorfunction(fn):
+            continue
+
+        def wrap(fn=fn):
+            @functools.wraps(fn)
+            def pinned(self, *args, **kwargs):
+                name = name_of(self)
+                if not name:
+                    return fn(self, *args, **kwargs)
+                with using(name):
+                    return fn(self, *args, **kwargs)
+            return pinned
+        setattr(cls, attr, wrap())
+    return cls
+
+
+def pinned_to(name_of):
+    """The same for a function: `name_of(*args, **kwargs)` gives the ledger name (None leaves it as it is)."""
+    import functools
+
+    def deco(fn):
+        @functools.wraps(fn)
+        def pinned(*args, **kwargs):
+            name = name_of(*args, **kwargs)
+            if not name:
+                return fn(*args, **kwargs)
+            with using(name):
+                return fn(*args, **kwargs)
+        return pinned
+    return deco
 
 
 def _now():
@@ -120,8 +203,10 @@ def _committed(entries):
             s = settled.get(e["res_id"])
             if s is None or s.get("status") == "unknown":
                 total += e["amount_usd"]          # in flight, or a lost response: keep the full upper bound
-            elif s.get("status") == "bounded":
-                total += s.get("actual_usd") or 0  # real usage priced at a configured ceiling (an upper bound)
+            elif s.get("status") in ("bounded", "reconciled"):
+                # real usage priced at a configured ceiling (an upper bound), or an unknown outcome settled later
+                # from a reliable figure (its call entry still says unknown, so the figure is counted here)
+                total += s.get("actual_usd") or 0
     return total
 
 
@@ -283,7 +368,8 @@ def report_data(prices, budget, days=7):
     total = sum(e["cost_usd"] for e in known)
     sub = [e for e in calls if e.get("backend") == "claude-code"]
     codex = [e for e in calls if e.get("backend") == "codex" and e.get("token_res_id")]
-    subscription = {"runs": len(sub), "unknown_runs": sum(1 for e in sub if e.get("outcome") == "lost"),
+    subscription = {"runs": len(sub), "unknown_runs": sum(1 for e in sub if e.get("outcome") in ("lost", "no_usage")
+                                                          or e.get("usage_unknown")),
                     "tokens": sum(sum(e.get(k, 0) or 0 for k in ("input_tokens", "output_tokens",
                                                                    "cache_creation_input_tokens",
                                                                    "cache_read_input_tokens")) for e in sub),
@@ -386,9 +472,9 @@ def _outside(calls):
         r = by.setdefault(e.get("backend") or "?", {"runs": 0, "tokens": 0, "cost": 0.0, "unknown": 0})
         r["runs"] += 1
         r["tokens"] += sum(e.get(k, 0) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens"))
-        if e.get("cost_usd") is None:
+        if e.get("cost_usd") is None or e.get("usage_unknown"):
             r["unknown"] += 1
-        else:
+        if e.get("cost_usd") is not None:
             r["cost"] = round(r["cost"] + e["cost_usd"], 6)
     return by
 
@@ -430,7 +516,8 @@ def build_report(prices, budget, days=7):
             f"{name} ${stats['cost']:.6f}" for name, stats in d["providers"].items()))
     for row in d["savings_history"][-5:]:
         lines.insert(3, f"Benchmark: {row['winner']} cost ${row['unit_usd']:.6f} less per accepted result "
-                        f"on {row['shared']} shared inputs.")
+                        f"on {row['shared']} shared inputs (prices: {row.get('price_origin', 'as configured')}, "
+                        f"{row.get('prices') or 'version unknown'}; a sample difference, not an invoice saving).")
     all_tokens = sum(m["tokens"] for m in d["by_model"].values())
     for name, m in d["by_model"].items():
         # with no money spent (subscription runs), shares follow tokens instead of showing 0% for everyone
@@ -474,9 +561,11 @@ def build_report(prices, budget, days=7):
     if sub.get("runs"):
         lines += ["", "🎟️ SUBSCRIPTION (Claude Code backend: not charged in dollars)",
                   f"  Runs: {sub['runs']}   Tokens: {sub['tokens']:,}"
-                  + (f"   Runs with unknown usage: {sub['unknown_runs']}" if sub["unknown_runs"] else ""),
-                  f"  The same tokens on the API would have cost about ${sub['api_equivalent_usd']:.4f} "
-                  "(API-equivalent, not charged).",
+                  + (f" (measured runs only)   Runs with unknown usage: {sub['unknown_runs']}"
+                     if sub["unknown_runs"] else ""),
+                  f"  The same tokens on the API would have cost "
+                  + ("at least" if sub["unknown_runs"] else "about")
+                  + f" ${sub['api_equivalent_usd']:.4f} (API-equivalent, not charged).",
                   "  These runs use your plan's allowance, which Thrift reads from Claude Code when it can."]
     outside = d.get("outside") or {}
     if outside:
