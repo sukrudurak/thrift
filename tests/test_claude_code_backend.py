@@ -257,3 +257,15 @@ def test_cli_refuses_an_unknown_backend_before_anything_is_sent(monkeypatch):
         with pytest.raises(SystemExit) as stop:
             cli.main(args)
         assert "must be 'api' or 'claude-code'" in str(stop.value)
+
+
+
+def test_backend_text_after_double_dash_is_prompt_text(monkeypatch):
+    from thrift_router import cli
+    seen = {}
+    monkeypatch.setenv("THRIFT_BACKEND", "claude-code")
+    monkeypatch.setattr(cli, "_dispatch", lambda argv: seen.setdefault("argv", argv))
+    cli.main(["--", "explain", "--backend=api", "--backend", "api"])
+    assert seen["argv"] == ["--", "explain", "--backend=api", "--backend", "api"]   # left untouched
+    import os
+    assert os.environ["THRIFT_BACKEND"] == "claude-code"                            # no switch to the paid API

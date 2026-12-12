@@ -452,7 +452,8 @@ def _utf8_output():
 def main(argv=None):
     _utf8_output()
     argv = sys.argv[1:] if argv is None else argv
-    flag = next((a for a in argv if a == "--backend" or a.startswith("--backend=")), None)
+    options = argv[:argv.index("--")] if "--" in argv else argv  # after "--" everything is prompt text
+    flag = next((a for a in options if a == "--backend" or a.startswith("--backend=")), None)
     if flag:  # works with every command: thrift-router --backend claude-code ...
         import os
         i = argv.index(flag)
