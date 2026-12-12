@@ -444,6 +444,26 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
     if baseline.get("function") and not allow_function_spend and t.budget.has_limits():
         raise CannotEnforceBudget("Your baseline is your own function, and Thrift can't cap what it spends. "
                                   "Run with --allow-function-spend if you accept that.")
+    if t.backend in ("openai", "codex") or getattr(t, "gpt_peer", None):
+        from .files import file_to_blocks
+        for item in inputs:
+            for path in item.get("files", []):
+                if any(b["type"] != "text" for b in file_to_blocks(path)):
+                    raise ValueError("GPT benchmarks support text and DOCX attachments only.")
+    requested = set()
+    for strategy in strategies:
+        if strategy == "baseline":
+            if baseline.get("model"):
+                requested.add(baseline["model"])
+        elif strategy not in ("local", "thrift"):
+            requested.update(strategy.removeprefix("rule:").split(">"))
+    if (spec.get("judge") or {}).get("enabled"):
+        requested.add(spec["judge"]["model"])
+    if t.backend in ("openai", "codex"):
+        if requested - t.models.keys():
+            raise ValueError("Use configured GPT IDs in the benchmark: " + ", ".join(t.models))
+    elif not getattr(t, "gpt_peer", None) and any(str(m).startswith(("gpt-", "codex-")) for m in requested):
+        raise ValueError("GPT models require an OpenAI backend or an explicit comparison with --providers both.")
     folder = Path(out or "thrift-benchmark")
     # the backend and demo mode are part of the run: a saved run is not resumed on a different one
     progress = Progress(folder, {**spec, "_run_on": None}, strategies + [f"backend={t.backend}", f"demo={bool(t.demo)}"],
@@ -505,7 +525,7 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
     previous_gate, previous_context = t.before_paid_call, t.call_context
     t.call_context = {**previous_context, "context": "benchmark",  # so Usage X-ray can tell these calls apart
                       "run_id": progress.run_id}                  # so held money is matched to this run only
-    if not continue_now:
+    if not continue_now and t.backend not in ("openai", "codex"):
         t.before_paid_call = allowance_gate
 
     try:
@@ -622,6 +642,11 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
               "held_usd": held, "judge_model": judge_model["id"] if judge_model else None,
               "settings": {"max_tokens": spec["max_tokens"], "required_checks": spec.get("required_checks", []),
                            "baseline": baseline}}
+    if getattr(t, "gpt_peer", None):
+        report["pricing_version"] = f"Claude {t.prices.get('_version')}, GPT {t.gpt_peer.prices['_version']}"
+    if not t.demo and t.backend in ("api", "openai") and not stopped and not paused:
+        from .providers import record_savings
+        record_savings(report, progress.run_id)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "benchmark.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     md = to_markdown(report, spec)
@@ -655,7 +680,7 @@ def summarise(rows, spec):
            if accepted and all(r.get("tokens") is not None for r in rows) else None,
            "equiv_per_accepted_usd": round(sum(r["equiv_usd"] for r in rows) / len(accepted), 6)
            if accepted and all(r.get("equiv_usd") is not None for r in rows) else None,
-           "subscription": any(r.get("backend") == "claude-code" for r in rows),
+           "subscription": any(r.get("backend") in ("claude-code", "codex") for r in rows),
            "critical_failures": [(r["input"], r["critical_failures"]) for r in rows if r.get("critical_failures")],
            "failures": [(r["input"], r["problems"]) for r in rows if r["status"] not in ("verified", "accepted_by_judge")]}
     volume = spec.get("volume_per_month")
@@ -864,7 +889,7 @@ def save_rule(name, report, spec, strategy=None, force=False):
         order = strategy[5:].split(">")
         ids = []
         for fam in order:
-            match = next((m for m in v["model_ids"] if fam in m), None) or fam
+            match = fam if fam.startswith("gpt-") else next((m for m in v["model_ids"] if fam in m), fam)
             ids.append(match)
     route = [{"model": mid, "max_tokens": spec["max_tokens"]} for mid in ids]
     # 'expected' values exist only for benchmark inputs, so they can't be required for new inputs

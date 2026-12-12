@@ -11,6 +11,9 @@ cli.py - the thrift-router command.
   thrift-router --output answer.pdf "..."     save the answer (.md .txt .html .docx .pdf .pptx .xlsx)
   thrift-router --session work "..."          remember the conversation
   thrift-router --try-once --model sonnet "..."   exactly one model request, you choose what happens next
+  thrift-router providers                 list configured API providers
+  thrift-router --backend openai "..."    use a GPT API model with configured tariffs
+  thrift-router --backend codex "..."     use your ChatGPT sign-in through Codex CLI
   thrift-router --backend claude-code "..."   use your Pro or Max subscription through Claude Code (no API key)
   thrift-router helpers --write            add Claude Code helpers on cheaper models (quick-edit, feature-work, deep-review)
   thrift-router handover                   a fresh-start handover from your latest Claude Code session (no model calls)
@@ -85,10 +88,10 @@ def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=Non
     print(result.label)
     print(f"   🧾 request id: {result.op_id} (tell Thrift if it was right: thrift-router feedback {result.op_id} good|bad)")
     calls = sum(v['calls'] for v in result.cost_breakdown.values())
-    if result.backend == "claude-code":
+    if result.backend in ("claude-code", "codex"):
         tok = sum((result.tokens or {}).values()) if isinstance(result.tokens, dict) else result.tokens
         equiv = f" · API-equivalent ${result.api_equivalent_usd:.4f}" if result.api_equivalent_usd else ""
-        print(f"   🎟️ this request: not charged (your subscription) · {calls} Claude Code run(s) · {tok} tokens{equiv}")
+        print(f"   🎟️ this request: not charged (your subscription) · {calls} {result.backend} run(s) · {tok} tokens{equiv}")
     else:
         print(f"   💷 this request: {describe_cost(result.cost_usd, result.cost_complete)} "
               f"(calculated API cost of {calls} call(s), prices {result.pricing_version})")
@@ -145,7 +148,7 @@ def read_batch_items(source):
 
 
 def chat(thrift, session_name):
-    session = Session(session_name)
+    session = Session(thrift.backend + "-" + session_name if thrift.backend in ("openai", "codex") else session_name)
     print("🪙 Thrift - spend tokens wisely" + ("  (demo mode)" if thrift.demo else ""))
     print("Ladder: " + "  →  ".join(f"{r['model']} ({r['effort']})" for r in thrift.info()["ladder"]))
     if not session.is_empty:
@@ -313,6 +316,8 @@ def benchmark_main(argv):
                    help="save a rule even when the run had insufficient evidence (not recommended)")
     p.add_argument("--allow-function-spend", action="store_true",
                    help="run a baseline function even though Thrift can't cap what it spends")
+    p.add_argument("--providers", choices=["api", "openai", "both"],
+                   help="compare direct models on the selected APIs. Both shares every input with both providers")
     _add_run_flags(p)
     args = p.parse_args(argv)
     from .benchmark import example_path, load_spec, run_benchmark, save_rule
@@ -320,7 +325,19 @@ def benchmark_main(argv):
         p.error("give --spec FILE or --example invoices")
     spec = load_spec(args.spec or example_path(args.example))
     try:
-        report, folder = run_benchmark(spec, demo=args.demo, max_usd=args.max_usd, out=args.out,
+        runner = None
+        if args.providers:
+            from .providers import comparison
+            if args.demo:
+                p.error("Provider comparison requires live API calls.")
+            runner, spec = comparison(Thrift(backend="api" if args.providers == "both" else args.providers),
+                                      spec, args.providers)
+        elif args.example and not args.demo:
+            runner = Thrift()
+            if runner.backend in ("openai", "codex"):
+                from .providers import single_example
+                spec = single_example(runner, spec)
+        report, folder = run_benchmark(spec, demo=args.demo, thrift=runner, max_usd=args.max_usd, out=args.out,
                                        allow_function_spend=args.allow_function_spend, **_run_options(args))
     except ValueError as err:
         print(f"❌ {err}")
@@ -780,6 +797,11 @@ def read_main(argv):
     p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
     args = p.parse_args(argv)
     t = Thrift(demo=args.demo)
+    if t.backend in ("openai", "codex"):
+        if args.model == "sonnet":
+            args.model = t.ladder[-1]["model"]["id"]
+        if args.worker == "haiku":
+            args.worker = t.ladder[0]["model"]["id"]
     files = longctx.load(args.files)
     if not files:
         print("No readable text files found.")
@@ -973,8 +995,8 @@ def _main(argv=None):
         else:
             value = flag.split("=", 1)[1]
             argv = argv[:i] + argv[i + 1:]
-        if value not in ("api", "claude-code"):  # a typo must never fall back to the paid API
-            sys.exit(f"thrift-router: --backend must be 'api' or 'claude-code', not '{value}'. Nothing was sent.")
+        if value not in ("api", "openai", "codex", "claude-code"):  # a typo must never fall back to the paid API
+            sys.exit(f"thrift-router: --backend must be 'api' or 'claude-code' for Claude, or 'openai' or 'codex' for GPT, not '{value}'. Nothing was sent.")
         os.environ["THRIFT_BACKEND"] = value
     from .claude_code import ClaudeCodeError
     try:
@@ -984,6 +1006,23 @@ def _main(argv=None):
 
 
 def _dispatch(argv):
+    if argv and argv[0] == "providers":
+        from .providers import available, import_prices
+        from .openai_api import Client
+        p = argparse.ArgumentParser(prog="thrift-router providers")
+        p.add_argument("--discover-openai", action="store_true")
+        p.add_argument("--import-prices")
+        args = p.parse_args(argv[1:])
+        try:
+            print("Configured API credentials:", ", ".join(k for k, v in available().items() if v) or "none")
+            if args.discover_openai:
+                print("GPT model IDs (check text compatibility):", ", ".join(Client(None).models()))
+            if args.import_prices:
+                import_prices(args.import_prices)
+                print("Updated GPT model order and tariffs.")
+        except (ValueError, OSError) as err:
+            p.error(str(err))
+        return
     if argv and argv[0] == "audit":
         return audit_main(argv[1:])
     if argv and argv[0] == "compare":

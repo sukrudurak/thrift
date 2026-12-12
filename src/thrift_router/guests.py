@@ -160,6 +160,10 @@ def _call_codex(t, op, g, base, system, prompt, timeout, runner):
         raise GuestError("The Codex CLI (the `codex` command) was not found. Install it and sign in with your ChatGPT "
                          "account, or switch the guest off.")
     env = {k: v for k, v in os.environ.items() if k not in REMOVED_ENV}  # the ChatGPT sign-in only, never a key
+    if base.get("token_res_id"):
+        env = {k: v for k, v in env.items() if k in {
+            "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot", "APPDATA", "LOCALAPPDATA", "TMP",
+            "TEMP", "TMPDIR", "LANG", "CODEX_HOME"}}
     started = time.monotonic()
     work = tempfile.mkdtemp(prefix="thrift-guest-")  # an empty, read-only place: Codex sees none of your files
     try:
@@ -179,6 +183,8 @@ def _call_codex(t, op, g, base, system, prompt, timeout, runner):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     text, usage = parse_codex(proc.stdout or "")
+    if base.get("token_res_id") and usage:
+        usage["input_tokens"] = max(0, usage["input_tokens"] - usage["cache_read_input_tokens"])
     entry_base = {**base, "call_id": new_id("call"), "model_id": g.get("model") or "codex-default",
                   "model_name": "ChatGPT (via Codex)", "backend": "codex", "cost_usd": 0.0,
                   "cost_source": "ChatGPT plan through Codex: not charged by Thrift (it uses your ChatGPT limits)",

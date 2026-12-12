@@ -1,0 +1,127 @@
+"""Provider selection is local. Never retry on another provider."""
+import copy
+import json
+import os
+import subprocess
+from pathlib import Path
+
+from . import guests, paths
+
+
+def available():
+    return {"api": bool(os.getenv("ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_AUTH_TOKEN")),
+            "openai": bool(os.getenv("OPENAI_API_KEY"))}
+
+
+def choose(backend, api_key, client, demo):
+    if backend or api_key or client is not None or demo:
+        return backend
+    keys = available()
+    return "openai" if keys["openai"] and not keys["api"] else "api"
+
+
+def check_codex():
+    exe = guests.find_codex()
+    if not exe:
+        raise ValueError("Install Codex CLI and sign in with ChatGPT.")
+    env = {k: v for k, v in os.environ.items() if k not in guests.REMOVED_ENV}
+    proc = subprocess.run([exe, "login", "status"], capture_output=True, text=True, env=env, timeout=15)
+    if proc.returncode or "logged in using chatgpt" not in (proc.stdout + proc.stderr).lower():
+        raise ValueError("Codex requires a ChatGPT sign-in. No API fallback.")
+
+
+def codex_call(t, op, model, system, messages, role, step, task_type, timeout, extra, limit, allow_over):
+    from . import ledger
+    from .accounting import BudgetExceeded, locked, new_id
+    from .openai_api import _text
+    prompt = "\n\n".join(m["role"] + ": " + _text(m["content"]) for m in messages)
+    token_id = new_id("tok")
+    cap = int(t.config.get("codex_max_tokens_per_day", 1_000_000))
+    bound = len((system + prompt).encode()) + 128
+    with locked():
+        if not allow_over and t.subscription_tokens_today() + bound > cap:
+            raise BudgetExceeded("The daily Codex token cap would be exceeded.")
+        ledger.write(dict(kind="token_reserve", backend="codex", token_res_id=token_id,
+                          op_id=op.op_id, tokens=bound + limit))
+    base = {**(extra or {}), "token_res_id": token_id, "kind": "call", "role": role, "step": step, "op_id": op.op_id,
+            "task_type": task_type, "line": model["line"], "effort": None}
+    try:
+        return guests._call_codex(t, op, {"model": None if model["id"] == "codex-default" else model["id"]},
+                                  base, system, prompt, timeout, None)
+    except guests.GuestError as exc:
+        if not exc.charged:
+            ledger.write(dict(kind="token_release", token_res_id=token_id))
+        raise ValueError(str(exc)) from exc
+
+
+def import_prices(file):
+    """Apply an ordered, user-reviewed flat tariff table without changing Claude settings."""
+    from .openai_api import configure
+    table = json.loads(Path(file).read_text(encoding="utf-8"))
+    if not isinstance(table, dict) or not isinstance(table.get("models"), dict) or not table.get("version"):
+        raise ValueError("Supply a version and a models object.")
+    with paths.named_lock("openai-prices"):
+        target = paths.user_config_file()
+        cfg = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+        cfg["openai_models"] = list(table["models"])
+        cfg["openai_price_version"] = str(table["version"])
+        cfg.setdefault("prices_usd_per_million_tokens", {}).setdefault("models", {}).update(table["models"])
+        from .openai_api import batch_prices
+        checked = paths.load_config(cfg)
+        configure(checked)
+        for mid, rate in table["models"].items():
+            if "batch" in rate:
+                batch_prices(checked["prices_usd_per_million_tokens"], mid)
+        paths.atomic_write_text(target, json.dumps(cfg, indent=2) + "\n")
+
+
+def comparison(t, spec, choice):
+    """Use the same inputs and checks for all selected API models."""
+    from .core import Thrift
+    if choice not in ("api", "openai", "both"):
+        raise ValueError("Choose api, openai or both.")
+    if t.demo or t.backend not in ("api", "openai"):
+        raise ValueError("Provider comparison needs a live API dashboard or CLI.")
+    needed = ["api", "openai"] if choice == "both" else [choice]
+    if any(k != t.backend and not available()[k] for k in needed):
+        raise ValueError("A selected API key is missing. Select just the available provider.")
+    runners = {k: t.isolated() if t.backend == k else Thrift(backend=k) for k in needed}
+    runner = runners[needed[0]]
+    ids = [r["model"]["id"] for provider in runners.values() for r in provider.ladder]
+    if choice == "both":
+        runner.gpt_peer = runners["openai"]
+        runner.models = {**runner.models, **runner.gpt_peer.models}
+    spec = copy.deepcopy(spec)
+    baseline = (spec.get("baseline") or {}).get("model")
+    baseline = runner.models.get(baseline, {}).get("id", baseline)
+    if baseline not in ids:
+        baseline = runner.ladder[-1]["model"]["id"]
+    spec.update(baseline={"model": baseline}, strategies=["baseline"] + [i for i in ids if i != baseline],
+                judge={"enabled": False}, provider_selection=choice)
+    return runner, spec
+
+
+def single_example(t, spec):
+    ids = [r["model"]["id"] for r in t.ladder]
+    return {**spec, "baseline": {"model": ids[-1]}, "strategies": ["baseline", *ids[:-1], "thrift"],
+            "judge": {"enabled": False}}
+
+
+def record_savings(report, run_id):
+    """Persist only evidence-backed unit cost differences, never projected lifetime savings."""
+    from . import ledger
+    winner = report["recommendation"].get("strategy")
+    rows = report["comparison"]
+    base, best = rows.get("baseline"), rows.get(winner)
+    if not base or not best or winner == "baseline" or report["unknown_outcomes"]:
+        return
+    if base["critical_failures"] or best["accepted"] < base["accepted"]:
+        return
+    for row in (base, best):
+        if not row["cost_per_accepted_usd"] or row["accepted_by_judge"]:
+            return
+    delta = base["cost_per_accepted_usd"] - best["cost_per_accepted_usd"]
+    if delta > 0:
+        ledger.write(dict(kind="benchmark_savings", run_id=run_id, winner=winner,
+                          baseline=base["model_ids"], shared=report["sample_size"],
+                          unit_usd=round(delta, 6), accepted=best["accepted"]))

@@ -282,6 +282,7 @@ def report_data(prices, budget, days=7):
     unknown = [e for e in calls if e.get("cost_usd") is None and e.get("backend") != "claude-code"]
     total = sum(e["cost_usd"] for e in known)
     sub = [e for e in calls if e.get("backend") == "claude-code"]
+    codex = [e for e in calls if e.get("backend") == "codex" and e.get("token_res_id")]
     subscription = {"runs": len(sub), "unknown_runs": sum(1 for e in sub if e.get("outcome") == "lost"),
                     "tokens": sum(sum(e.get(k, 0) or 0 for k in ("input_tokens", "output_tokens",
                                                                    "cache_creation_input_tokens",
@@ -341,10 +342,21 @@ def report_data(prices, budget, days=7):
             else:
                 r["cost"] += e["cost_usd"]
     reads = {m: {**r, "questions": len(r["questions"]), "cost": round(r["cost"], 6)} for m, r in reads.items()}
+    by_provider = {}
+    for call in calls:
+        gpt = (call.get("provider") == "openai" or call.get("backend") in ("openai", "codex")
+               or str(call.get("model_id")).startswith("gpt-"))
+        label = "OpenAI" if gpt else "Anthropic"
+        stats = by_provider.setdefault(label, {"cost": 0, "calls": 0, "unknown": 0})
+        stats["calls"] += 1
+        stats["cost"] = round(stats["cost"] + (call.get("cost_usd") or 0), 6)
+        stats["unknown"] += int(call.get("cost_usd") is None)
+    history = {e["run_id"]: e for e in entries if e.get("kind") == "benchmark_savings"}
     with_notes = sum(1 for r in requests if r.get("playbook_notes"))
     return {
+        "providers": by_provider, "savings_history": list(history.values()),
         "reads": reads, "requests_with_playbook_notes": with_notes,
-        "days": days, "requests": len(requests), "calls": len(calls) - len(sub), "total_cost": round(total, 6),
+        "days": days, "requests": len(requests), "calls": len(calls) - len(sub) - len(codex), "codex_runs": len(codex), "total_cost": round(total, 6),
         "subscription": subscription,
         "outside": _outside(calls),
         "provider_reported_cost": round(reported, 6), "estimated_cost": round(estimated, 6),
@@ -395,7 +407,7 @@ def _model_key(e):
 
 def build_report(prices, budget, days=7):
     d = report_data(prices, budget, days)
-    if not d["calls"] and not d["held"] and not d["subscription"]["runs"]:
+    if not d["calls"] and not d["codex_runs"] and not d["held"] and not d["subscription"]["runs"]:
         return f"No calls in the last {days} days yet."
     total = d["total_cost"]
     unknown_note = (f" + {d['unknown_cost_calls']} call(s) with unknown cost" if d["unknown_cost_calls"] else "")
@@ -411,6 +423,14 @@ def build_report(prices, budget, days=7):
                 if d["provider_reported_cost"] else ""),
              "  These are calculated amounts, not an invoice.", "",
              "💰 WHO USED THE MOST MONEY (by model)" if total else "💰 WHO USED THE MOST (by model, in tokens: nothing was charged)"]
+    if d["codex_runs"]:
+        lines.insert(3, f"ChatGPT plan runs through Codex: {d['codex_runs']}")
+    if "OpenAI" in d["providers"]:
+        lines.insert(3, "Provider totals: " + ", ".join(
+            f"{name} ${stats['cost']:.6f}" for name, stats in d["providers"].items()))
+    for row in d["savings_history"][-5:]:
+        lines.insert(3, f"Benchmark: {row['winner']} cost ${row['unit_usd']:.6f} less per accepted result "
+                        f"on {row['shared']} shared inputs.")
     all_tokens = sum(m["tokens"] for m in d["by_model"].values())
     for name, m in d["by_model"].items():
         # with no money spent (subscription runs), shares follow tokens instead of showing 0% for everyone

@@ -1,6 +1,10 @@
 # 🪙 Thrift
 
-**Which change can I make in this project to reduce my Claude costs while keeping the quality my application needs?**
+**0.28 beta · [Using Claude, GPT or both](docs/openai.md)**
+
+One provider is enough. With just an OpenAI API key, Thrift uses your configured GPT models. With a Claude key or both keys, Claude remains the default. Subscriptions use explicit `--backend claude-code` or `--backend codex`. The benchmark option `--providers both` sends every input to both APIs and shares one spending limit.
+
+**Which change can I make in this project to reduce my model costs while keeping the quality my application needs?**
 
 Thrift helps you answer that question in three steps:
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Thrift · find and test Claude savings</title>
+<title>Thrift · compare model costs</title>
 <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 <style>
@@ -145,6 +145,7 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
   <h2>Test before you switch</h2>
   <p class="lead">Runs the same inputs through your current setup and cheaper alternatives, then compares the cost per accepted result. Your current setup can win.</p>
   <div class="toolbar">
+    <label>Providers <select id="providers" class="ghost"></select></label>
     <select id="benchExample" class="ghost">
       <option value="invoices">Example: mixed invoices</option>
       <option value="invoices-hard">Example: hard invoices</option>
@@ -276,6 +277,24 @@ $("nxStart").onclick = async () => {
 async function init() {
   const {data} = await api("/api/info");
   INFO = data;
+  const names = {api:"Claude API", openai:"OpenAI API", codex:"ChatGPT via Codex", "claude-code":"Claude Code"};
+  document.querySelector("header .tag").textContent = data.demo ? "Simulated models" : names[data.backend];
+  if (["codex", "openai"].includes(data.backend)) {
+    document.querySelector('[data-tab="nexus"]').hidden = true;
+    document.querySelector('[data-tab="audit"]').hidden = true;
+    document.querySelector('[data-tab="bench"]').click();
+    $("attachBtn").title = "Attach text or Word files";
+  }
+  if (data.backend === "codex") $("chatEmpty").textContent = "Messages use your ChatGPT plan through Codex.";
+  const picker = $("providers");
+  picker.add(new Option(data.demo ? "Demo" : (names[data.backend] || "Default") + " · spec routes", ""));
+  if (!data.demo && ["api", "openai"].includes(data.backend)) {
+    const available = Object.keys(data.providers).filter(k => data.providers[k] || k === data.backend);
+    available.forEach(k => picker.add(new Option(names[k] + " · direct models", k)));
+    if (available.length === 2) picker.add(new Option("Send each input to both APIs", "both"));
+  }
+  picker.disabled = $("benchDemo").checked;
+  picker.onchange = () => { $("benchPaid").checked = false; };
   $("demo").hidden = !data.demo;
   $("auditPath").value = data.project || "";
   if (data.demo) { $("benchDemo").checked = true; $("benchDemo").disabled = true; }
@@ -337,12 +356,12 @@ $("auditRun").onclick = async () => {
 
 // ============================== BENCHMARK
 $("benchExample").onchange = () => { $("benchSpec").hidden = !!$("benchExample").value; };
-$("benchDemo").onchange = () => { $("benchPaidBox").hidden = $("benchDemo").checked; };
+$("benchDemo").onchange = () => { $("providers").disabled = $("benchDemo").checked; $("benchPaid").checked = false; $("benchPaidBox").hidden = $("benchDemo").checked; };
 
 $("benchRun").onclick = async () => {
   const btn = $("benchRun"); btn.disabled = true; btn.textContent = "Running…";
   $("benchOut").innerHTML = '<div class="empty">Running every strategy on every input<span class="dots"></span></div>';
-  const body = {example: $("benchExample").value || null, spec: $("benchSpec").value || null,
+  const body = {providers: $("providers").value, example: $("benchExample").value || null, spec: $("benchSpec").value || null,
                 demo: $("benchDemo").checked, max_usd: parseFloat($("benchMax").value || "2"), confirm_paid: $("benchPaid").checked};
   const {status, data} = await api("/api/benchmark", body);
   btn.disabled = false; btn.textContent = "Run benchmark";
@@ -409,11 +428,16 @@ async function loadSpending() {
   const models = Object.entries(d.by_model);
   const workloads = Object.entries(d.workloads || {}).filter(([n]) => !n.startsWith("__"));
   $("spendOut").innerHTML = `
+    <div class="card"><h3>Provider spending</h3>
+    ${Object.entries(d.providers || {}).map(([k,v]) => `<p><b>${esc(k)}</b> · ${money(v.cost)} · ${v.calls} calls · ${v.unknown} unknown</p>`).join("") || "No calls in this period."}
+    <h3>Benchmark savings per accepted result</h3>
+    ${(d.savings_history || []).slice(-10).reverse().map(v => `<p>${esc(v.time.slice(0,10))} · ${esc(v.baseline.join(", "))} → ${esc(v.winner)} · ${money(v.unit_usd)} less per accepted result on ${v.shared} shared inputs</p>`).join("") || "No measured improvements in this period."}
+    <p class="sub">Sample comparisons only. Actual bill savings depend on usage.</p></div>
     <div class="grid3">
       <div class="card"><h3 style="margin-top:0">Budget</h3>
         ${meter("Today", s.today, b.daily_usd)}${meter("This month", s.month, b.monthly_usd)}
         <div class="sub">Gold: confirmed. Amber: held (an upper bound, not spending). Strict limits: ${b.strict === false ? "off" : "on"}.</div>
-        <div class="sub">Fable today: ${s.fable_today} of ${b.fable_calls_per_day} calls</div></div>
+        <div class="sub" ${["openai", "codex"].includes(INFO.backend) ? "hidden" : ""}>Fable today: ${s.fable_today} of ${b.fable_calls_per_day} calls</div></div>
       <div class="card"><h3 style="margin-top:0">Last 14 days</h3><div style="font-size:26px;font-weight:700">${money(d.total_cost)}</div>
         <div class="sub">${d.requests} requests · ${d.calls} calls · ${d.tokens.toLocaleString()} tokens${d.unknown_cost_calls ? ` · ⚠️ ${d.unknown_cost_calls} unknown` : ""}</div>
         <div class="sub">${money(d.calculated_cost)} from exact tariffs${d.estimated_cost ? ` · ${money(d.estimated_cost)} estimated` : ""}${d.provider_reported_cost ? ` · ${money(d.provider_reported_cost)} reported by Claude Code` : ""} · prices ${esc(d.pricing_version)}</div>
