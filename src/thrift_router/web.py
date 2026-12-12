@@ -11,6 +11,7 @@ web server. Paid actions are labelled on the page.
 
 import base64
 import json
+import os
 import re
 import tempfile
 import threading
@@ -24,12 +25,46 @@ from .accounting import BudgetExceeded, CannotEnforceBudget
 from .files import FileError, save_answer
 from .memory import Session, list_sessions
 
-CONTENT_TYPES = {".md": "text/markdown", ".txt": "text/plain", ".html": "text/html",
-                 ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+CONTENT_TYPES = {".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+                 ".html": "text/html; charset=utf-8",
+                 ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                 ".pdf": "application/pdf",
+                 ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                 ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+MAX_BODY = 40 * 1024 * 1024      # the largest request the page may send (attachments are base64)
+MAX_FILE = 20 * 1024 * 1024      # the largest single attachment once decoded (the same as the CLI)
+MAX_FILES = 10
+MAX_TEXT = 2 * 1024 * 1024       # the largest text to export
 
 
 def _json_safe(obj):
     return json.loads(json.dumps(obj, default=str))
+
+
+from .audit.scan import PRIVATE_DIRS as PRIVATE_PARTS  # one list for the page and the scan
+
+
+def _sensitive(folder):
+    """Folders a project audit should never walk: any private folder anywhere in the path (checked
+    first, so a temporary folder doesn't excuse it), the whole home folder, drive roots and system
+    folders. Names are compared without case, as Windows and macOS do."""
+    folder = Path(folder)
+    temp = Path(tempfile.gettempdir()).resolve()
+    in_temp = folder == temp or temp in folder.parents
+    # inside the temporary folder only the part below it counts (Windows keeps it under AppData)
+    parts = folder.relative_to(temp).parts if in_temp else folder.parts
+    if any(part.casefold() in PRIVATE_PARTS for part in parts):
+        return True
+    home = Path.home().resolve()
+    if folder == home or folder.parent == folder:
+        return True
+    if in_temp:  # an ordinary temporary folder (macOS keeps them under /private)
+        return False
+    norm = os.path.normcase(str(folder))
+    system = ("/etc", "/usr", "/bin", "/sbin", "/var", "/system", "/private", "c:\\windows", "c:\\program files",
+              "c:\\program files (x86)")
+    return any(norm == os.path.normcase(x) or norm.startswith(os.path.normcase(x).rstrip("\\/") + os.sep)
+               for x in system)
 
 
 def make_handler(thrift, port, project_dir=None):
@@ -92,10 +127,21 @@ def make_handler(thrift, port, project_dir=None):
             # the custom header stops other websites from sending requests here
             if not self._host_ok() or self.headers.get("X-Thrift") != "1":
                 return self._send(403, {"error": "forbidden"})
-            length = int(self.headers.get("Content-Length", 0))
+            raw_length = self.headers.get("Content-Length")
+            try:
+                length = int(raw_length if raw_length is not None else 0)
+            except ValueError:
+                return self._send(400, {"error": "bad Content-Length"})
+            if length < 0:
+                return self._send(400, {"error": "bad Content-Length"})
+            if length > MAX_BODY:  # refused before anything is read into memory
+                self.close_connection = True
+                return self._send(413, {"error": f"The request is larger than {MAX_BODY // 1048576} MB."})
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return self._send(400, {"error": "bad JSON"})
+            if not isinstance(body, dict):
                 return self._send(400, {"error": "bad JSON"})
             path = urlparse(self.path).path
             if path == "/api/ask":
@@ -116,12 +162,26 @@ def make_handler(thrift, port, project_dir=None):
             return self._send(404, {"error": "not found"})
 
         def _ask(self, body):
+            files_in = body.get("files") or []
+            if not isinstance(files_in, list) or len(files_in) > MAX_FILES:
+                return self._send(400, {"error": f"Attach at most {MAX_FILES} files."})
+            decoded = []
+            for f in files_in:
+                if not isinstance(f, dict) or not isinstance(f.get("data"), str) or not isinstance(f.get("name"), str):
+                    return self._send(400, {"error": "Each file needs a name and its data."})
+                if len(f["data"]) > MAX_FILE * 4 // 3 + 4:  # checked before decoding
+                    return self._send(413, {"error": f"{Path(f['name']).name} is bigger than {MAX_FILE // 1048576} MB."})
+                try:
+                    data = base64.b64decode(f["data"], validate=True)
+                except (ValueError, TypeError):
+                    return self._send(400, {"error": f"{Path(f['name']).name} was not sent correctly (bad base64)."})
+                decoded.append((Path(f["name"]).name or "file", data))
             with tempfile.TemporaryDirectory() as folder, lock:
                 paths_in = []
-                for f in body.get("files", []):
-                    name = Path(f["name"]).name or "file"
-                    target = Path(folder) / name
-                    target.write_bytes(base64.b64decode(f["data"]))
+                for i, (name, data) in enumerate(decoded):
+                    target = Path(folder) / f"{i}" / name
+                    target.parent.mkdir()
+                    target.write_bytes(data)
                     paths_in.append(str(target))
                 try:
                     result = thrift.ask(body.get("prompt", ""), mode=body.get("mode") or None,
@@ -140,9 +200,18 @@ def make_handler(thrift, port, project_dir=None):
 
         def _audit(self, body):
             from .audit.report import run_audit, write_report
-            folder = Path(body.get("project") or project_dir).expanduser()
+            folder = Path(body.get("project") or project_dir).expanduser().resolve()
             if not folder.is_dir():
                 return self._send(400, {"error": f"Folder not found: {folder}"})
+            root = Path(project_dir)
+            inside = folder == root or root in folder.parents  # the project you opened the page for is always allowed
+            if not inside and not body.get("confirm_outside"):
+                return self._send(409, {"error": f"{folder} is outside the project this page was opened for "
+                                                 f"({root}). Confirm to scan it anyway.", "confirm": True})
+            private_inside = inside and any(p.casefold() in PRIVATE_PARTS for p in folder.relative_to(root).parts)
+            if private_inside or (not inside and _sensitive(folder)):
+                return self._send(400, {"error": f"{folder} looks like a system or private folder, so it isn't scanned. "
+                                                 "Open the dashboard from your project folder instead."})
             with lock:
                 try:
                     data = run_audit(folder, do_measure=bool(body.get("measure")), on_event=lambda m: None)
@@ -210,9 +279,11 @@ def make_handler(thrift, port, project_dir=None):
             return self._send(200, {"saved": str(file), "name": name, "route": [r["model"] for r in rule["route"]]})
 
         def _export(self, body):
-            fmt = body.get("format", "md")
+            fmt = str(body.get("format", "md"))
             if f".{fmt}" not in CONTENT_TYPES:
                 return self._send(400, {"error": "unknown format"})
+            if not isinstance(body.get("text", ""), str) or len(body.get("text", "")) > MAX_TEXT:
+                return self._send(413, {"error": "The text to export is too large."})
             with tempfile.TemporaryDirectory() as folder:
                 target = Path(folder) / f"thrift-answer.{fmt}"
                 try:

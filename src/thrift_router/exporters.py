@@ -194,9 +194,22 @@ def _col(n):
 
 
 def to_xlsx(md, path, title="Thrift answer"):
-    tables = [d for k, d in blocks(md) if k == "table" and d]
+    parsed = blocks(md)
+    tables = [d for k, d in parsed if k == "table" and d]
+    names = [f"Table {i}" for i in range(1, len(tables) + 1)]
     if not tables:  # no table: one line of the answer per row
         tables = [[["Answer"]] + [[ln] for ln in (clean(x) for x in md.splitlines()) if ln.strip()]]
+        names = ["Answer"]
+    else:  # the text around the tables goes on its own sheet, so nothing is left out
+        text = []
+        for k, d in parsed:
+            if k == "table":
+                continue
+            value = d[1] if k == "heading" else d
+            text += [[ln] for ln in str(value).splitlines() if ln.strip()]
+        if text:
+            tables.append([["Text"]] + text)
+            names.append("Text")
     sheets = []
     for rows in tables:
         xml_rows = []
@@ -233,7 +246,7 @@ def to_xlsx(md, path, title="Thrift answer"):
                               ("rId2", PKG_CORE, "docProps/core.xml")]),
         "xl/workbook.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             f'<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{R}"><sheets>'
-            + "".join(f'<sheet name="Table {i}" sheetId="{i}" r:id="rId{i}"/>' for i in range(1, len(sheets) + 1))
+            + "".join(f'<sheet name="{_x(names[i - 1])}" sheetId="{i}" r:id="rId{i}"/>' for i in range(1, len(sheets) + 1))
             + "</sheets></workbook>",
         "xl/_rels/workbook.xml.rels": _rels([(f"rId{i}", R + "/worksheet", f"worksheets/sheet{i}.xml")
                                              for i in range(1, len(sheets) + 1)]
@@ -292,8 +305,59 @@ def _slide(title, paras, first=False):
             f'</a:xfrm></p:grpSpPr>{shapes}{bar}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>')
 
 
+SLIDE_ITEMS = 7        # most paragraphs on one slide
+SLIDE_CHARS = 900      # most text on one slide; more goes on a continuation slide
+PIECE_CHARS = 420      # a longer paragraph is split at a word boundary (nothing is dropped)
+CODE_LINES = 14        # a longer code block continues on the next slide
+
+
+def _pieces(text, size=PIECE_CHARS):
+    """Split a long paragraph at word boundaries. Every character is kept."""
+    if len(text) <= size:
+        return [text]
+    out, cur = [], ""
+    for word in text.split(" "):
+        while len(word) > size:  # one very long word (a URL): split it
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.append(word[:size])
+            word = word[size:]
+        if cur and len(cur) + 1 + len(word) > size:
+            out.append(cur)
+            cur = word
+        else:
+            cur = f"{cur} {word}" if cur else word
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _code_pieces(code):
+    lines = code.split("\n")
+    out = []
+    for i in range(0, max(len(lines), 1), CODE_LINES):
+        part = "\n".join(lines[i:i + CODE_LINES])
+        out += [p for p in _pieces(part, SLIDE_CHARS)] if len(part) > SLIDE_CHARS else [part]
+    return out
+
+
+def _pack(paras):
+    """Group items into slides by count and amount of text, keeping their order."""
+    slides, cur, used = [], [], 0
+    for text, bullet in paras:
+        if cur and (len(cur) >= SLIDE_ITEMS or used + len(text) > SLIDE_CHARS):
+            slides.append(cur)
+            cur, used = [], 0
+        cur.append((text, bullet))
+        used += len(text)
+    slides.append(cur)
+    return slides
+
+
 def slides_from(md, title):
-    """[(title, [(text, is_bullet)])]: a title slide, then one slide per heading (long ones split)."""
+    """[(title, [(text, is_bullet)])]: a title slide, then one slide per heading. Long sections,
+    paragraphs and code continue on further slides; no content is cut."""
     out, cur = [], None
     intro = []
     for kind, data in blocks(md):
@@ -301,27 +365,29 @@ def slides_from(md, title):
             cur = (data[1], [])
             out.append(cur)
             continue
+        items = []
         if kind == "heading":
-            item = (data[1], False)
+            items = [(p, False) for p in _pieces(data[1])]
         elif kind == "table":
-            item = None
             for row in data:
-                (cur[1] if cur else intro).append((" · ".join(row), True))
+                items += [(p, True) for p in _pieces(" · ".join(row))]
         elif kind == "code":
-            item = (data[:300], False)
+            items = [(p, False) for p in _code_pieces(data)]
         else:
-            item = (data, kind in ("bullet", "number"))
-        if item:
-            (cur[1] if cur else intro).append(item)
-    first = (title, [(t, False) for t, _ in intro[:2]])
-    if not out and intro:
-        out = [("Summary", intro)]
-    elif intro[2:]:
-        out.insert(0, ("Summary", intro[2:]))
+            items = [(p, kind in ("bullet", "number")) for p in _pieces(data)]
+        (cur[1] if cur else intro).extend(items)
+    take = 0
+    while take < min(2, len(intro)) and sum(len(t) for t, _ in intro[:take + 1]) <= 400:
+        take += 1
+    first = (title, [(t, False) for t, _ in intro[:take]])
+    if not out and intro[take:]:
+        out = [("Summary", intro[take:])]
+    elif intro[take:]:
+        out.insert(0, ("Summary", intro[take:]))
     split = []
     for t, paras in out:
-        for n in range(0, max(len(paras), 1), 7):
-            split.append((t + (" (continued)" if n else ""), [(p[:220], b) for p, b in paras[n:n + 7]]))
+        for n, group in enumerate(_pack(paras)):
+            split.append((t + (" (continued)" if n else ""), group))
     return [first] + split
 
 

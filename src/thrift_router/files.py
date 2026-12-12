@@ -25,10 +25,32 @@ class FileError(Exception):
 
 # ------------------------------------------------------------------ input
 
+DOCX_MAX_XML = 25 * 1024 * 1024   # the document text may unpack to at most this
+DOCX_MAX_RATIO = 200               # a ZIP member that grows more than this when unpacked is refused
+
+
 def docx_to_text(path):
-    """Read the text of a Word file without any extra package."""
-    with zipfile.ZipFile(path) as z:
-        xml = z.read("word/document.xml").decode("utf-8", errors="ignore")
+    """Read the text of a Word file without any extra package, within safe size limits."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            try:
+                info = z.getinfo("word/document.xml")
+            except KeyError:
+                raise FileError(f"{Path(path).name} is not a Word document (no word/document.xml)")
+            if info.file_size > DOCX_MAX_XML:
+                raise FileError(f"{Path(path).name} unpacks to {info.file_size // 1048576} MB of text, more than "
+                                f"the {DOCX_MAX_XML // 1048576} MB limit")
+            if info.compress_size and info.file_size / info.compress_size > DOCX_MAX_RATIO:
+                raise FileError(f"{Path(path).name} is compressed suspiciously tightly (a possible ZIP bomb)")
+            with z.open(info) as fh:  # read no more than the limit, whatever the header says
+                raw = fh.read(DOCX_MAX_XML + 1)
+            if len(raw) > DOCX_MAX_XML:
+                raise FileError(f"{Path(path).name} unpacks to more than {DOCX_MAX_XML // 1048576} MB of text")
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, OSError, ValueError, NotImplementedError) as err:
+        raise FileError(f"{Path(path).name} could not be read as a Word document ({type(err).__name__})") from err
+    xml = raw.decode("utf-8", errors="ignore")
+    if "<w:document" not in xml and "<w:body" not in xml:
+        raise FileError(f"{Path(path).name} is not a valid Word document")
     paragraphs = []
     for para in re.findall(r"<w:p[ >].*?</w:p>", xml, re.DOTALL):
         text = "".join(re.findall(r"<w:t[^>]*>(.*?)</w:t>", para, re.DOTALL))

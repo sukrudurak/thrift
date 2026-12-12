@@ -220,7 +220,9 @@ const riskPill = r => `<span class="pill ${r === "none" ? "p-none" : r === "low"
 $("auditRun").onclick = async () => {
   const btn = $("auditRun"); btn.disabled = true; btn.textContent = "Auditing…";
   $("auditOut").innerHTML = '<div class="empty">Reading files<span class="dots"></span></div>';
-  const {status, data} = await api("/api/audit", {project: $("auditPath").value, measure: $("auditMeasure").checked});
+  let req = {project: $("auditPath").value, measure: $("auditMeasure").checked};
+  let {status, data} = await api("/api/audit", req);
+  if (status === 409 && data.confirm && confirm(data.error)) ({status, data} = await api("/api/audit", {...req, confirm_outside: true}));
   btn.disabled = false; btn.textContent = "Run free audit";
   if (status !== 200) { $("auditOut").innerHTML = `<div class="banner b-bad">❌ ${esc(data.error)}</div>`; return; }
   const f = data.findings;
@@ -387,7 +389,7 @@ function addAnswer(r) {
     ${(r.events || []).length ? `<ul class="events">${r.events.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
     <div class="body">${md(r.answer)}</div>
     <div class="foot"><span>💷 ${money(r.cost_usd)}${r.cost_complete === false ? " + unknown" : ""} · ${esc(r.status)}</span><span class="grow"></span>
-      <button data-act="copy">Copy</button><button data-act="md">.md</button><button data-act="html">.html</button><button data-act="docx">.docx</button></div></div>`;
+      <button data-act="copy">Copy</button><button data-act="md">.md</button><button data-act="txt">.txt</button><button data-act="html">.html</button><button data-act="docx">.docx</button><button data-act="pdf">.pdf</button><button data-act="pptx">.pptx</button><button data-act="xlsx">.xlsx</button></div></div>`;
   d.querySelector(".foot").onclick = async e => { const act = e.target.dataset.act; if (!act) return;
     if (act === "copy") return navigator.clipboard.writeText(r.answer);
     const res = await api("/api/export", {text: r.answer, format: act});

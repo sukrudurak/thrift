@@ -448,6 +448,8 @@ Add `--output FILE` to a request (or to `thrift-router read`) and the answer is 
 
 Thrift writes all of these itself, with no extra packages and no outside service, from the simple Markdown that answers usually contain. PDFs use the standard PDF fonts, so characters outside Western European ones become `?` (Word, PowerPoint and Excel keep every character).
 
+- Nothing is cut: long paragraphs and code continue on further slides, and text around Excel tables goes on a "Text" sheet. The dashboard offers all seven formats.
+
 ## 🖥️ Other ways to use it
 
 ```bash

@@ -14,6 +14,15 @@ from . import est_tokens, finding
 
 SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "env", "__pycache__", "dist", "build", ".next",
              "vendor", "target", ".cache", "site-packages", ".tox", ".mypy_cache", "coverage", ".idea"}
+# private folders are never read, wherever they sit (names compared without case)
+PRIVATE_DIRS = {".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config", "appdata", "library", ".claude",
+                ".docker", ".netrc", ".password-store", "keychains"}
+
+
+def skipped(parts):
+    return any(p in SKIP_DIRS or p.casefold() in PRIVATE_DIRS for p in parts)
+
+
 CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".php", ".rb", ".go", ".rs", ".java",
             ".cs", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".kt", ".swift"}
 
@@ -38,15 +47,37 @@ SIMPLE_WORDS = r"classif|translat|summar|format|extract|valid|check|tag|label|ti
                r"score|categor|sentiment|keyword|rename|spell|grammar|route|sort"
 
 
+def readable(project_root, path):
+    """True when a file may be read: its real location (links followed) is inside the project and
+    no folder on the way there is private or skipped. A link pointing outside the project, or into a
+    private folder, is refused whatever it is called."""
+    try:
+        real = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False  # a broken or looping link
+    if real != project_root and project_root not in real.parents:
+        return False
+    return not skipped(real.relative_to(project_root).parts)
+
+
+def _walk(project, pattern="*"):
+    """Files under the project, without following linked folders, each checked with readable()."""
+    project = Path(project)
+    root = project.resolve()
+    for path in project.rglob(pattern):
+        if skipped(path.relative_to(project).parts):
+            continue
+        if path.is_file() and readable(root, path):
+            yield path
+
+
 def list_files(project, limit=6000):
     project = Path(project)
     files = []
-    for path in project.rglob("*"):
+    for path in _walk(project):
         if len(files) >= limit:
             break
-        if any(part in SKIP_DIRS for part in path.relative_to(project).parts):
-            continue
-        if path.is_file() and (path.suffix.lower() in CODE_EXT or path.name in ("Makefile", "Dockerfile")) \
+        if (path.suffix.lower() in CODE_EXT or path.name in ("Makefile", "Dockerfile")) \
                 and path.stat().st_size < 1_000_000:
             files.append(path)
     return files
@@ -210,8 +241,8 @@ def spend_from_logs(project, limit_mb=20):
     """Look for log files with token counts (JSON lines) and add them up per step and model."""
     project = Path(project)
     totals, files_used, budget = {}, [], limit_mb * 1024 * 1024
-    for path in list(project.rglob("*.jsonl")) + list(project.rglob("*.log")) + list(project.rglob("*.ndjson")):
-        if any(p in SKIP_DIRS for p in path.relative_to(project).parts) or path.stat().st_size > budget:
+    for path in list(_walk(project, "*.jsonl")) + list(_walk(project, "*.log")) + list(_walk(project, "*.ndjson")):
+        if path.stat().st_size > budget:
             continue
         budget -= path.stat().st_size
         used = False
