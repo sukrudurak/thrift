@@ -66,6 +66,8 @@ After Claude Code was installed and signed in to the Ultra plan, the subscriptio
 | On Windows the prompt went to `claude -p` in the local code page (cp1252), not UTF-8. The ClassRoar template line `# ClassRoar · Quiz Bingo…` and answers with `’` reached the model garbled, so its copy of the comment line was "changed". This is the likely cause of 0/3 | High for Windows subscription users (wrong results) | `subprocess.run(..., encoding="utf-8", errors="replace")` | `test_prompts_and_replies_are_utf8_on_every_system` |
 | On subscription runs the report ranked models by money, so every model showed 0% | Low | Shares follow tokens when nothing was charged | `test_subscription_report_ranks_models_by_tokens_not_zero_dollars` |
 
+**Confirmed live with 0.26.1 (15:03):** the same benchmark on the subscription now gives Haiku 2/3 and Sonnet 2/3, the same as the earlier API run. Each remaining failure is a real model mistake: an unquoted comma in one answer, which ClassRoar's importer would also reject. Plain Python stays 3/3 at $0, so the recommendation is still "local". Across three trial runs: 21 subscription runs, 108,033 tokens, nothing charged. The report now ranks models by tokens (Haiku 56%).
+
 ## First live trial (Windows, 12 December 2026, after release)
 
 Thrift 0.25.0 was run on Sukru's own computer against 51 real Claude Code sessions. Part 1 (offline: Usage X-ray, Setup Slimmer, helpers, session and allowance readings, a Nexus demo) worked. Part 2 (the subscription backend) was skipped because the `claude` command isn't on that computer's PATH. Four problems were found and fixed:
