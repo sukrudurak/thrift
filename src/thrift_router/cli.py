@@ -150,6 +150,9 @@ def chat(thrift, session_name):
     print("Ladder: " + "  →  ".join(f"{r['model']} ({r['effort']})" for r in thrift.info()["ladder"]))
     if not session.is_empty:
         print(f"Continuing conversation '{session_name}'. Type /clear to start fresh.")
+    elif session.legacy:
+        print(f"An older conversation called '{session_name}' (from before projects) was not opened. To bring it "
+              f"into this project, run: thrift-router memory adopt {session_name}")
     print("Type /help for commands.\n")
     attached, last = [], None
     while True:
@@ -569,6 +572,32 @@ def agent_main(argv):
     print(agent.summary(out))
 
 
+def memory_main(argv):
+    from . import memory
+    p = argparse.ArgumentParser(prog="thrift-router memory",
+                                description="Saved conversations. Each belongs to one project folder.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list", help="this project's conversations")
+    sub.add_parser("legacy", help="older conversations (from before projects) waiting to be adopted")
+    a = sub.add_parser("adopt", help="bring an older conversation into this project")
+    a.add_argument("name")
+    a.add_argument("--project", help="the project folder (default: this folder)")
+    args = p.parse_args(argv)
+    if args.cmd == "list":
+        print("\n".join(memory.list_sessions()) or "No saved conversations in this project.")
+    elif args.cmd == "legacy":
+        names = memory.legacy_names()
+        print("\n".join(names) if names else "No older conversations are waiting.")
+    else:
+        try:
+            s = memory.adopt(args.name, args.project)
+        except ValueError as err:
+            print(f"🛑 {err}")
+            return 1
+        print(f"'{s.name}' now belongs to {s.project} ({len(s.messages)} messages).")
+    return 0
+
+
 def nexus_main(argv):
     from . import nexus
     from .benchmark import load_spec
@@ -910,6 +939,8 @@ def _dispatch(argv):
         return model_day_main(argv[1:])
     if argv and argv[0] == "agent":
         return agent_main(argv[1:])
+    if argv and argv[0] == "memory":
+        return memory_main(argv[1:])
     if argv and argv[0] == "nexus":
         return nexus_main(argv[1:])
     if argv and argv[0] == "handover":

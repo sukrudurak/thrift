@@ -20,8 +20,9 @@ Safety between processes: saving a conversation happens under a lock, with a rev
 If another process saved the same conversation since this one read it, the new messages are
 added to what is on disk instead of overwriting it.
 
-Older files keep working: sessions/NAME.json from earlier versions is moved to the new name the
-first time that conversation is opened.
+Older files: sessions/NAME.json from earlier versions had no project, so Thrift never gives one to a
+project by itself. `thrift-router memory legacy` lists them and `thrift-router memory adopt NAME`
+brings one into the current project (the old file is renamed, never deleted).
 """
 
 import hashlib
@@ -75,7 +76,9 @@ class Session:
         self.revision = 0
         self._new = []          # messages added since this copy was read (for a safe merge)
         self._compressed = False
-        self._migrate()
+        # an older conversation of this name is never opened automatically: earlier versions had no
+        # projects, so it could belong to any of them. adopt() brings it in when you say so.
+        self.legacy = None if self.file.exists() else self._legacy_file()
         if self.file.exists():
             data = json.loads(paths.read_text_shared(self.file))
             if data.get("project") == self.project and data.get("name") == self.name:  # its owner only
@@ -87,27 +90,15 @@ class Session:
         self.last_task_type = data.get("last_task_type")
         self.revision = int(data.get("revision", 0))
 
-    def _migrate(self):
-        """Adopt sessions/NAME.json from an earlier version, once, into the project that opens it first
-        (earlier versions had no projects, so that file was shared by all of them). It is renamed, never
-        deleted. The 0.23.0 index (sessions/index.json, a list) is metadata and is never adopted."""
-        if self.file.exists():
-            return
+    def _legacy_file(self):
+        """sessions/NAME.json from an earlier version, if one with this name is waiting to be adopted."""
         old = _folder() / f"{_legacy_safe(self.name)}.json"
-        if not old.exists() or old.name == "index.json":
-            return
-        with paths.named_lock("memory"):
-            if self.file.exists() or not old.exists():
-                return
-            try:
-                data = json.loads(paths.read_text_shared(old))
-            except (OSError, ValueError):
-                return
-            if not _is_conversation(data):
-                return
-            data.update({"name": self.name, "project": self.project, "revision": 0, "migrated_from": old.name})
-            paths.atomic_write_text(self.file, json.dumps(data, indent=2))
-            paths.windows_retry(lambda: old.replace(old.with_suffix(".json.migrated")))
+        if old.name == "index.json" or not old.exists():
+            return None
+        try:
+            return old if _is_conversation(json.loads(paths.read_text_shared(old))) else None
+        except (OSError, ValueError):
+            return None
 
     @property
     def is_empty(self):
@@ -202,6 +193,27 @@ class Session:
 def _is_conversation(data):
     return isinstance(data, dict) and isinstance(data.get("messages", []), list) and \
         isinstance(data.get("summary", ""), str) and ("messages" in data or "summary" in data)
+
+
+def adopt(name, project=None):
+    """Bring an older conversation into a project, because you asked. It is renamed, never deleted.
+    Refused when this project already has a conversation of that name with messages."""
+    target = Session(name, project=project)
+    with paths.named_lock("memory"):
+        old = target._legacy_file()
+        if old is None:
+            raise ValueError(f"No older conversation called '{name}' is waiting to be adopted.")
+        if target.file.exists() and not Session(name, project=project).is_empty:
+            raise ValueError(f"This project already has a conversation called '{name}'. Clear it first or "
+                             "use another project.")
+        data = json.loads(paths.read_text_shared(old))
+        data.update({"name": target.name, "project": target.project, "revision": 0, "migrated_from": old.name,
+                     "adopted": True})
+        paths.atomic_write_text(target.file, json.dumps(data, indent=2))
+        paths.windows_retry(lambda: old.replace(old.with_suffix(".json.migrated")))
+        adopted = Session(name, project=project)
+        update_index(adopted)
+        return adopted
 
 
 def legacy_names():
@@ -345,8 +357,7 @@ def related_session(request, exclude=None, entries=None):
 
 
 def list_sessions(project=None, all_projects=False):
-    """The readable names of this project's saved conversations, plus any from an earlier version
-    that haven't been opened yet."""
+    """The readable names of this project's saved conversations. Older conversations that no project
+    has adopted are listed separately by legacy_names()."""
     here = _project(project)
-    names = {e["name"] for e in load_index() if all_projects or e.get("project") == here}
-    return sorted(names | set(legacy_names()))
+    return sorted({e["name"] for e in load_index() if all_projects or e.get("project") == here})

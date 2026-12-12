@@ -89,10 +89,10 @@ def test_sessions_get_an_index_and_old_session_files_keep_working():
     (folder / "old.json").write_text(json.dumps({"summary": "", "messages": [
         {"role": "user", "content": "An old chat about CSV imports"}, {"role": "assistant", "content": "ok"}]}))
     session("new", "Plan the ClassRoar launch")
-    assert memory.list_sessions() == ["new", "old"]          # listed before it is opened
-    old = memory.Session("old")                              # opening it moves it into this project
+    assert memory.list_sessions() == ["new"] and memory.legacy_names() == ["old"]
+    assert memory.Session("old").messages == [] and memory.Session("old").legacy   # never opened by itself
+    old = memory.adopt("old")                                                      # only when you say so
     assert old.messages[0]["content"].startswith("An old")
-    old.save()
     assert sorted(e["name"] for e in memory.load_index()) == ["new", "old"]
     assert "**old**" in (paths.data_dir() / "memory-index" / "index.md").read_text()
 

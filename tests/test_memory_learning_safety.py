@@ -68,15 +68,17 @@ def test_sharing_is_opt_in_and_stays_inside_the_project_unless_widened(tmp_path)
     assert "csv-there" in wide
 
 
-def test_old_session_files_are_moved_once_and_keep_their_messages():
+def test_old_session_files_are_adopted_only_when_asked_and_keep_their_messages():
     folder = paths.data_dir() / "sessions"
     folder.mkdir(parents=True)
     (folder / "my_chat.json").write_text(json.dumps({"summary": "old summary", "messages": [
         {"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]}))
     (folder / "index.json").write_text("[]")  # the 0.23.0 index: metadata, not a conversation
-    s = memory.Session("my_chat")
+    assert memory.Session("my_chat").messages == []          # not adopted just by opening it
+    s = memory.adopt("my_chat")
     assert s.summary == "old summary" and len(s.messages) == 2
     assert (folder / "my_chat.json.migrated").exists() and "index.json" not in memory.list_sessions()
+    assert memory.legacy_names() == []
 
 
 # ---------------------------------------------------------------- M13 concurrent saves
@@ -258,3 +260,43 @@ def test_a_real_0_23_index_is_never_adopted_as_a_conversation():
     s.save()
     assert memory.Session("index").messages[0]["content"] == "hello"
     assert "index" in memory.list_sessions() and json.loads((folder / "index.json").read_text()) == old_index
+
+
+# ---------------------------------------------------------------- third review: no automatic ownership
+
+def test_an_older_conversation_never_reaches_a_project_that_did_not_adopt_it(tmp_path, monkeypatch):
+    folder = paths.data_dir() / "sessions"
+    folder.mkdir(parents=True)
+    (folder / "default.json").write_text(json.dumps({"summary": "LEGACY-SECRET summary", "messages": [
+        {"role": "user", "content": "LEGACY-SECRET question"}, {"role": "assistant", "content": "ok"}]}))
+    proj = tmp_path / "p"
+    proj.mkdir()
+    monkeypatch.chdir(proj)
+    client = Recording()
+    t = Thrift(client=client, demo=True)
+    t.ask("Hello there, what do you know?", session="default", mode="write")
+    assert client.sent and "LEGACY-SECRET" not in "\n".join(client.sent)
+    assert (folder / "default.json").exists()                        # still waiting, untouched
+
+
+def test_adopting_refuses_to_overwrite_a_project_conversation(tmp_path):
+    folder = paths.data_dir() / "sessions"
+    folder.mkdir(parents=True)
+    (folder / "notes.json").write_text(json.dumps({"summary": "", "messages": [
+        {"role": "user", "content": "old"}, {"role": "assistant", "content": "x"}]}))
+    chat("notes", "new work here")
+    with pytest.raises(ValueError, match="already has"):
+        memory.adopt("notes")
+    with pytest.raises(ValueError, match="No older"):
+        memory.adopt("missing")
+
+
+def test_the_memory_command_lists_and_adopts(capsys):
+    from thrift_router import cli
+    folder = paths.data_dir() / "sessions"
+    folder.mkdir(parents=True)
+    (folder / "old.json").write_text(json.dumps({"summary": "s", "messages": []}))
+    cli.main(["memory", "legacy"])
+    assert "old" in capsys.readouterr().out
+    assert cli.main(["memory", "adopt", "old"]) == 0
+    assert "now belongs to" in capsys.readouterr().out
