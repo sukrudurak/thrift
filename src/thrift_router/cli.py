@@ -8,7 +8,7 @@ cli.py - the thrift-router command.
   thrift-router "your request"                one request
   thrift-router --mode code "a CSV parser"    use a mode
   thrift-router -f report.pdf "Summarise"     attach files (PDF, Word, images, code)
-  thrift-router --save answer.docx "..."      save the answer (.md .txt .html .docx)
+  thrift-router --output answer.pdf "..."     save the answer (.md .txt .html .docx .pdf .pptx .xlsx)
   thrift-router --session work "..."          remember the conversation
   thrift-router --try-once --model sonnet "..."   exactly one model request, you choose what happens next
   thrift-router --backend claude-code "..."   use your Pro or Max subscription through Claude Code (no API key)
@@ -51,7 +51,7 @@ from .memory import Session, list_sessions
 HELP = """Commands:
   /MODE <text>      use a mode, e.g. /code, /debug, /review, /write, /summarise, /plan
   /file <path>      attach a file to your next message (repeat for more files)
-  /save <path>      save the last answer (.md .txt .html .docx)
+  /save <path>      save the last answer (.md .txt .html .docx .pdf .pptx .xlsx)
   /clear            forget this conversation
   /report           money and token report for the last 7 days
   /models           show the models Thrift found
@@ -618,6 +618,7 @@ def read_main(argv):
     p.add_argument("--worker", default="haiku", help="the model that reads parts in fan-out (default haiku)")
     p.add_argument("--max-usd", type=float, default=1.0, help="hard limit for this question (default 1.00)")
     p.add_argument("--plan", action="store_true", help="only show the estimates; no model calls")
+    p.add_argument("--output", help="also save the answer: .md .txt .html .docx .pdf .pptx or .xlsx")
     p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
     args = p.parse_args(argv)
     t = Thrift(demo=args.demo)
@@ -635,6 +636,9 @@ def read_main(argv):
         print(f"🛑 {err}")
         return 1
     print("\n" + r["answer"])
+    if args.output:
+        from .files import save_answer
+        print(f"   💾 saved to {save_answer(r['answer'], args.output)}")
     cost = f"${r['cost_usd']:.4f}" if r["cost_complete"] else f"at least ${r['cost_usd']:.4f}"
     print(f"\n   {r['calls']} call(s), {cost}. Read: {', '.join(r['sources'][:8])}"
           + (" …" if len(r["sources"]) > 8 else ""))
@@ -869,7 +873,8 @@ def _dispatch(argv):
     p.add_argument("request", nargs="*", help="a request to answer once (start with /MODE to use a mode)")
     p.add_argument("-m", "--mode", help="write, code, debug, review, summarise, plan or your own")
     p.add_argument("-f", "--file", action="append", default=[], help="attach a file (repeat for more)")
-    p.add_argument("-s", "--save", help="save the answer: .md .txt .html or .docx")
+    p.add_argument("-s", "--save", "--output", dest="save",
+                   help="save the answer as a file: .md .txt .html .docx .pdf .pptx or .xlsx")
     p.add_argument("--session", help="remember the conversation under this name")
     p.add_argument("-w", "--workload", help="use a saved routing rule (no paid sorting)")
     p.add_argument("--try-once", action="store_true",

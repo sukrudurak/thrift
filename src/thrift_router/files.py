@@ -4,8 +4,8 @@ files.py - reading files into a request and saving answers as files.
 Input:  PDF and images are sent to Claude as they are (Claude can read them).
         Word (.docx) files are turned into text. Code and text files are
         sent as text with their file name.
-Output: .md, .txt, .html and .docx. HTML and Word need the optional extras:
-        pip install "thrift-router[files]"
+Output: .md, .txt, .html, .docx, .pdf, .pptx and .xlsx, all written by Thrift's own code
+        (see exporters.py): no extra packages and no outside service.
 """
 
 import base64
@@ -70,11 +70,36 @@ def file_to_blocks(path, max_mb=20):
 # ------------------------------------------------------------------ output
 
 def markdown_to_html(text, title="Thrift answer"):
-    try:
-        import markdown
-        body = markdown.markdown(text, extensions=["fenced_code", "tables"])
-    except ImportError:
-        body = f"<pre>{html.escape(text)}</pre>"
+    """A standalone HTML page from the answer's Markdown, with Thrift's own reader (no extra package)."""
+    from .exporters import blocks
+    e = html.escape
+    out, in_list = [], None
+    for kind, data in blocks(text):
+        want = "ul" if kind == "bullet" else "ol" if kind == "number" else None
+        if in_list and want != in_list:
+            out.append(f"</{in_list}>")
+            in_list = None
+        if want and not in_list:
+            out.append(f"<{want}>")
+            in_list = want
+        if kind == "heading":
+            out.append(f"<h{data[0]}>{e(data[1])}</h{data[0]}>")
+        elif kind == "bullet":
+            out.append(f"<li>{e(data)}</li>")
+        elif kind == "number":
+            item = re.sub(r"^\d+[.)]\s+", "", data)
+            out.append(f"<li>{e(item)}</li>")
+        elif kind == "code":
+            out.append(f"<pre><code>{e(data)}</code></pre>")
+        elif kind == "table":
+            rows = "".join("<tr>" + "".join(f"<{'th' if n == 0 else 'td'}>{e(c)}</{'th' if n == 0 else 'td'}>"
+                                            for c in r) + "</tr>" for n, r in enumerate(data))
+            out.append(f"<table>{rows}</table>")
+        else:
+            out.append(f"<p>{e(data)}</p>")
+    if in_list:
+        out.append(f"</{in_list}>")
+    body = "\n".join(out)
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(title)}</title>
@@ -88,45 +113,6 @@ table{{border-collapse:collapse}}td,th{{border:1px solid #d0d7de;padding:.4rem .
 </body></html>"""
 
 
-def markdown_to_docx(text, path):
-    try:
-        from docx import Document
-        from docx.shared import Pt
-    except ImportError:
-        raise FileError('Saving Word files needs an extra package: pip install "thrift-router[files]"')
-    doc = Document()
-    in_code, code_lines = False, []
-    for line in text.splitlines():
-        if line.startswith("```"):
-            if in_code:
-                para = doc.add_paragraph()
-                run = para.add_run("\n".join(code_lines))
-                run.font.name, run.font.size = "Consolas", Pt(9.5)
-                code_lines = []
-            in_code = not in_code
-            continue
-        if in_code:
-            code_lines.append(line)
-            continue
-        heading = re.match(r"^(#{1,6})\s+(.*)", line)
-        if heading:
-            doc.add_heading(heading.group(2), level=min(len(heading.group(1)), 4))
-        elif re.match(r"^\s*[-*]\s+", line):
-            _add_rich(doc.add_paragraph(style="List Bullet"), re.sub(r"^\s*[-*]\s+", "", line))
-        elif re.match(r"^\s*\d+[.)]\s+", line):
-            _add_rich(doc.add_paragraph(style="List Number"), re.sub(r"^\s*\d+[.)]\s+", "", line))
-        elif line.strip():
-            _add_rich(doc.add_paragraph(), line)
-    doc.save(path)
-
-
-def _add_rich(paragraph, text):
-    """Add text and turn **bold** parts into bold runs."""
-    for i, part in enumerate(re.split(r"\*\*(.+?)\*\*", text)):
-        if part:
-            paragraph.add_run(part).bold = (i % 2 == 1)
-
-
 def save_answer(text, path):
     """Save an answer. The file type comes from the file name."""
     path = Path(path).expanduser()
@@ -136,8 +122,9 @@ def save_answer(text, path):
         path.write_text(text, encoding="utf-8")
     elif suffix in (".html", ".htm"):
         path.write_text(markdown_to_html(text, path.stem), encoding="utf-8")
-    elif suffix == ".docx":
-        markdown_to_docx(text, path)
+    elif suffix in (".docx", ".pdf", ".pptx", ".xlsx"):
+        from .exporters import export
+        export(text, path, path.stem.replace("-", " ").replace("_", " "))
     else:
-        raise FileError(f"Can't save as {suffix}. Use .md, .txt, .html or .docx")
+        raise FileError(f"Can't save as {suffix}. Use .md, .txt, .html, .docx, .pdf, .pptx or .xlsx")
     return str(path)
