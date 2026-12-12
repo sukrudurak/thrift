@@ -587,6 +587,7 @@ def nexus_main(argv):
     r.add_argument("--check", action="append", default=[], help="a check that must pass (repeat for more)")
     r.add_argument("--requirements", default="", help="requirements every model is given")
     r.add_argument("--part", action="append", default=[], help="for parallel: one independent part (repeat)")
+    r.add_argument("--max-parts", type=int, default=nexus.LIMITS["max_parts"], help="most parts for parallel (default 5)")
     r.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
     for name in ("status", "report", "pause", "stop"):
         x = sub.add_parser(name, help=f"{name} a run (default: the newest)")
@@ -605,7 +606,7 @@ def nexus_main(argv):
         if args.cmd == "run":
             t = Thrift(demo=args.demo)
             limits = {"max_usd": args.max_usd, "max_rounds": args.rounds, "max_models": args.max_models,
-                      "max_seconds": int(args.minutes * 60),
+                      "max_seconds": int(args.minutes * 60), "max_parts": args.max_parts,
                       "models": [m.strip() for m in args.models.split(",")] if args.models else None}
             w = nexus.run(t, args.goal, args.mode, limits=limits, check_names=args.check, required=args.check,
                           requirements=args.requirements, parts=args.part)
@@ -627,7 +628,7 @@ def nexus_main(argv):
                 nexus.control(w["run_id"], args.cmd)
                 print(f"{w['run_id']} will {args.cmd} before its next call.")
                 return 0
-    except (BudgetExceeded, CannotEnforceBudget, ValueError) as err:
+    except (BudgetExceeded, CannotEnforceBudget, ValueError, nexus.Busy) as err:
         print(f"🛑 {err}")
         return 1
     print(nexus.summary(w))

@@ -108,8 +108,13 @@ def test_debate_stops_when_the_critic_has_nothing_left():
     assert len(c.seen) == 2 and w["decisions"][-1]["choice"] == "debate"
 
 
-def test_recovery_moves_an_unfinished_task_to_the_next_model():
-    t, c = make(lambda line, p: RuntimeError("overloaded") if line == "sonnet" else GOOD)
+class Refused(Exception):
+    """Like the SDK's status errors: the provider answered with an error, so nothing was charged."""
+    status_code = 529
+
+
+def test_recovery_moves_a_refused_task_to_the_next_model():
+    t, c = make(lambda line, p: Refused("overloaded") if line == "sonnet" else GOOD)
     w = go(t, "recovery")
     task = w["tasks"][0]
     assert task["status"] == "done" and task["model"] != "sonnet" and task["failures"][0]["model"] == "sonnet"
@@ -178,7 +183,7 @@ def test_benchmark_needs_enough_cases_before_any_claim():
     assert out["verdict"] == "insufficient evidence"
     rows = [{"id": i, "solo": {"verdict": "failed" if i < 3 else "verified", "cost_usd": 0.01, "calls": 1, "seconds": 1},
              "nexus": {"verdict": "verified", "cost_usd": 0.03, "calls": 3, "seconds": 2}} for i in range(6)]
-    assert nexus.compare(rows, "review")["verdict"] == "review helps"
+    assert nexus.compare(rows, "review")["verdict"] == "better quality at higher cost"
 
 
 def test_benchmark_runs_both_on_the_same_inputs_in_demo():
