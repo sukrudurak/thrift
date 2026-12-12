@@ -239,6 +239,26 @@ It lists what Claude Code loads for the project (CLAUDE.md files, MCP servers, s
 
 It is offline, makes no model calls and changes nothing. "No use observed" is treated as limited evidence, not proof, and no percentage saving is claimed from file sizes. For a measured before-and-after, `thrift-router audit` makes 4 tiny capped `claude -p` calls (add `--no-measure` to skip them).
 
+### 🧰 Cheaper helpers: hand simple work to cheaper models
+
+```bash
+thrift-router helpers            # preview for this project
+thrift-router helpers --write    # create the files
+thrift-router helpers --remove   # undo
+```
+
+It adds three Claude Code subagents, each on its own model, so simple work doesn't run on your most expensive model:
+
+| Helper | Model | For |
+|---|---|---|
+| `quick-edit` | Haiku | a typo, a rename, a one-function fix, formatting |
+| `feature-work` | Sonnet | ordinary features and bug fixes |
+| `deep-review` | Opus | careful, read-only review of risky changes |
+
+Ask for one by name ("use quick-edit to fix the typo in README"), or let Claude Code pick one when the task matches its description. Works on a Pro or Max subscription with no API key. Helper runs share your allowance; smaller models usually use less of it for the same work.
+
+Add `--user` to install them for all your projects. Existing files are never overwritten, and `--remove` deletes only the files Thrift wrote that you haven't edited. Offline, no model calls.
+
 ### 🧮 The local Python route: sometimes the cheapest model is no model
 
 A job with clear rules does not need AI. For ClassRoar question banks:
