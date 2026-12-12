@@ -76,20 +76,32 @@ def load_readings():
         return {}
 
 
-def save_reading(rate_limits, source="claude-code-statusline", now=None):
-    """Save the windows found in a status-line `rate_limits` object, each with the time it was seen."""
+def save_reading(rate_limits, source="claude-code-statusline", now=None, complete=None):
+    """Save the windows found in a status-line `rate_limits` object, each with the time it was seen.
+    complete: these are all the windows the account has (as in a real status-line reading)."""
     now = now or time.time()
     data = load_readings()
+    complete = source != "simulated" if complete is None else complete
+    seen, history = [], data.get("history") or {}
     for window in WINDOWS:
         w = (rate_limits or {}).get(window)
         if isinstance(w, dict) and w.get("used_percentage") is not None:
             data[window] = {"used_percentage": float(w["used_percentage"]),
                             "resets_at": w.get("resets_at"), "observed_at": now, "source": source}
+            seen.append(window)
+            points = [p for p in history.get(window, []) if p[2] == w.get("resets_at")]
+            if not points or now - points[-1][0] >= 60:
+                points.append([now, float(w["used_percentage"]), w.get("resets_at")])
+            history[window] = points[-300:]
+    data["history"] = history
+    if complete and seen:
+        data["reported"] = {"windows": seen, "observed_at": now}
     paths.atomic_write_text(readings_path(), json.dumps(data, indent=2))
     return data
 
 
-def simulate(five_hour_used=None, weekly_used=None, resets_in_minutes=60, weekly_resets_in_hours=72, now=None):
+def simulate(five_hour_used=None, weekly_used=None, resets_in_minutes=60, weekly_resets_in_hours=72, now=None,
+             only_these=False):
     """Write simulated readings (for testing the pause rule without a subscription). Clearly labelled."""
     now = now or time.time()
     limits = {}
@@ -97,7 +109,7 @@ def simulate(five_hour_used=None, weekly_used=None, resets_in_minutes=60, weekly
         limits["five_hour"] = {"used_percentage": five_hour_used, "resets_at": now + resets_in_minutes * 60}
     if weekly_used is not None:
         limits["seven_day"] = {"used_percentage": weekly_used, "resets_at": now + weekly_resets_in_hours * 3600}
-    return save_reading(limits, source="simulated", now=now)
+    return save_reading(limits, source="simulated", now=now, complete=only_these)
 
 
 def clear_readings():
@@ -118,6 +130,9 @@ class Decision:
             name = WINDOWS[window]
             if info["state"] == "unknown":
                 lines.append(f"{name}: unknown ({info['why']}).")
+                continue
+            if info["state"] == "not reported":
+                lines.append(f"{name}: not reported for your plan, so it doesn't pause anything.")
                 continue
             line = f"{name}: {info['remaining']:.0f}% remaining."
             if info.get("resets_at"):
@@ -146,6 +161,14 @@ def check(config, now=None, readings=None):
         keep = s[KEEP_KEYS[window]]
         r = data.get(window)
         info = {"keep": keep}
+        reported = data.get("reported") or {}
+        fresh = now - float(reported.get("observed_at", 0)) <= stale_after
+        if fresh and reported.get("windows") and window not in reported["windows"]:
+            # Claude Code's latest reading had other windows but not this one: it isn't part of your plan
+            # (Ultra has no five-hour window) or it has just reset. Either way it isn't a limit right now.
+            info.update(state="not reported", why="Claude Code doesn't report this window for your plan right now")
+            decision.windows[window] = info
+            continue
         if not r:
             info.update(state="unknown", why="no reading yet: open Claude Code and send a message")
         elif r.get("resets_at") and now >= float(r["resets_at"]):
@@ -200,11 +223,22 @@ try:
         except PermissionError:
             time.sleep(0.025)
     now = time.time()
+    seen = []
+    history = data.get("history") or {{}}
     for window in ("five_hour", "seven_day"):
         w = limits.get(window)
         if isinstance(w, dict) and w.get("used_percentage") is not None:
             data[window] = {{"used_percentage": float(w["used_percentage"]), "resets_at": w.get("resets_at"),
                             "observed_at": now, "source": "claude-code-statusline"}}
+            seen.append(window)
+            points = [p for p in history.get(window, []) if p[2] == w.get("resets_at")]  # this period only
+            if not points or now - points[-1][0] >= 60:  # at most one point a minute
+                points.append([now, float(w["used_percentage"]), w.get("resets_at")])
+            history[window] = points[-300:]
+    if limits:
+        data["history"] = history
+        # which windows Claude Code reports for this account (Ultra, for example, may have no five-hour window)
+        data["reported"] = {{"windows": seen, "observed_at": now}}
     cw = payload.get("context_window") or {{}}
     sid = payload.get("session_id")
     pct = cw.get("used_percentage")
@@ -334,3 +368,104 @@ def remove():
     saved.unlink()
     wrapper_path().unlink(missing_ok=True)
     return True
+
+
+# ---------------------------------------------------------------- 6d. allowance forecast
+
+MIN_POINTS = 3
+MIN_SPAN = {"five_hour": 10 * 60, "seven_day": 60 * 60}      # seconds of readings needed before forecasting
+RECENT = {"five_hour": 60 * 60, "seven_day": 12 * 3600}       # the pace is taken from this recent stretch
+
+
+def forecast(config=None, now=None, readings=None):
+    """When each window would run out (or reach what you keep) at your recent pace. An estimate:
+    it only sees the pace so far, and use on other Claude surfaces counts too. Zero model calls."""
+    s = settings(config or paths.load_config())
+    now = now or time.time()
+    data = load_readings() if readings is None else readings
+    stale_after = float(s["stale_after_minutes"]) * 60
+    reported = data.get("reported") or {}
+    out = {}
+    for window in WINDOWS:
+        r = data.get(window)
+        keep = s[KEEP_KEYS[window]]
+        fresh_report = now - float(reported.get("observed_at", 0)) <= stale_after
+        if fresh_report and reported.get("windows") and window not in reported["windows"]:
+            out[window] = {"state": "not reported", "why": "Claude Code doesn't report this window for your plan"}
+            continue
+        if not r:
+            out[window] = {"state": "insufficient data", "why": "no readings yet"}
+            continue
+        if r.get("resets_at") and now >= float(r["resets_at"]):
+            out[window] = {"state": "insufficient data", "why": "the window has reset since the last reading"}
+            continue
+        if now - float(r.get("observed_at", 0)) > stale_after:
+            out[window] = {"state": "insufficient data",
+                           "why": f"the last reading is {int((now - float(r['observed_at'])) // 60)} minutes old"}
+            continue
+        points = [p for p in (data.get("history") or {}).get(window, [])
+                  if p[2] == r.get("resets_at") and p[0] >= now - RECENT[window]]
+        used = float(r["used_percentage"])
+        info = {"used": used, "keep": keep, "resets_at": r.get("resets_at"), "source": r.get("source"),
+                "points": len(points)}
+        if len(points) < MIN_POINTS or points[-1][0] - points[0][0] < MIN_SPAN[window]:
+            info.update(state="insufficient data", why="not enough readings yet to see your pace")
+            out[window] = info
+            continue
+        rate = _slope(points)  # percentage points per second
+        info["pace_per_hour"] = round(rate * 3600, 2)
+        if rate <= 0:
+            info.update(state="steady", why="no increase in your recent readings")
+            out[window] = info
+            continue
+        for label, limit in (("runs_out_at", 100.0), ("reaches_keep_at", 100.0 - float(keep) if keep else None)):
+            if limit is not None:
+                info[label] = now + max(0.0, limit - used) / rate if used < limit else now
+        resets = float(r["resets_at"]) if r.get("resets_at") else None
+        info["state"] = "runs out before reset" if resets and info["runs_out_at"] < resets else "lasts until reset"
+        out[window] = info
+    return out
+
+
+def _slope(points):
+    """Least-squares slope of used% over time."""
+    n = len(points)
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    mx, my = sum(xs) / n, sum(ys) / n
+    den = sum((x - mx) ** 2 for x in xs)
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den if den else 0.0
+
+
+def _when(ts):
+    t = datetime.fromtimestamp(ts)
+    return t.strftime("%H:%M") if t.date() == datetime.now().date() else t.strftime("%a %d %b, %H:%M")
+
+
+def forecast_text(f):
+    lines = ["🔮 Allowance forecast (an estimate at your recent pace; use in chat, desktop and other terminals "
+             "counts too)"]
+    for window, info in f.items():
+        name = WINDOWS[window]
+        if info["state"] == "not reported":
+            lines.append(f"   {name}: not reported for your plan.")
+            continue
+        if info["state"] == "insufficient data":
+            used = f" {info['used']:.0f}% used." if "used" in info else ""
+            lines.append(f"   {name}:{used} Insufficient data ({info['why']}).")
+            continue
+        sim = " (simulated readings)" if info.get("source") == "simulated" else ""
+        head = f"   {name}: {info['used']:.0f}% used, about {info['pace_per_hour']:g} points an hour{sim}."
+        if info["state"] == "steady":
+            lines.append(f"   {name}: {info['used']:.0f}% used, no increase recently{sim}.")
+            continue
+        lines.append(head)
+        reset = f" Resets {_when(info['resets_at'])}." if info.get("resets_at") else ""
+        if info["state"] == "runs out before reset":
+            lines.append(f"      At this pace it runs out around {_when(info['runs_out_at'])}.{reset}")
+        else:
+            lines.append(f"      At this pace it lasts until it resets.{reset}")
+        if info.get("reaches_keep_at") and info.get("resets_at") and info["reaches_keep_at"] < float(info["resets_at"]):
+            lines.append(f"      It reaches the {info['keep']:.0f}% you keep around {_when(info['reaches_keep_at'])}; "
+                         "optional Thrift work pauses then.")
+    return "\n".join(lines)

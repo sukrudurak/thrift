@@ -346,6 +346,9 @@ def allowance_main(argv):
     sm.add_argument("--weekly-used", type=float)
     sm.add_argument("--resets-in", type=float, default=60, help="minutes until the five-hour window resets")
     sm.add_argument("--clear", action="store_true", help="delete all saved readings")
+    sm.add_argument("--only-these", action="store_true",
+                    help="the windows given are all your plan has (for example Ultra: weekly only)")
+    sub.add_parser("forecast", help="when each window would run out at your recent pace (an estimate)")
     args = p.parse_args(argv)
     if args.action == "keep":
         section = allowance.keep(args.five_hour, args.weekly, args.off)
@@ -372,16 +375,21 @@ def allowance_main(argv):
             allowance.clear_readings()
             print("🧹 Readings cleared.")
         else:
-            allowance.simulate(args.five_hour_used, args.weekly_used, args.resets_in)
+            allowance.simulate(args.five_hour_used, args.weekly_used, args.resets_in, only_these=args.only_these)
             print("🧪 SIMULATED readings saved.")
     if args.action in ("status", "keep", "simulate"):
         cfg = paths.load_config()
         d = allowance.check(cfg)
         if not d.enabled:
-            print("ℹ️ Allowance pausing is off. Turn it on with: thrift-router allowance keep --five-hour 25 --weekly 10")
+            print("ℹ️ Allowance pausing is off. Turn it on with: thrift-router allowance keep --weekly 10 "
+                  "(add --five-hour 25 if your plan has a five-hour window)")
+            if args.action == "status":
+                print(allowance.forecast_text(allowance.forecast(cfg)))
             return
         print(d.message())
         print("⏸️ Optional Thrift work would pause now." if d.pause else "▶️ Optional Thrift work can run.")
+    if args.action in ("status", "forecast"):
+        print(allowance.forecast_text(allowance.forecast(paths.load_config())))
 
 
 def xray_main(argv):

@@ -62,7 +62,7 @@ Where each planned feature works:
     - In a non-interactive workflow, it returns the result and the failure details without waiting or making another call.
     - Works with the subscription backend (item 5) and with an API key.
   - **6c. Long-session warning and handover for Claude Code.** *(Built 12 December 2026: `thrift-router session` and `thrift-router handover`; not yet tried in a real session.)* Uses the context signals that are available. Warnings can be dismissed, and the existing session is left intact.
-  - **6d. Allowance forecast.** Uses the timestamped readings from 6a and their reset times. Projections are labelled as estimates, allow for activity on other Claude surfaces and show "insufficient data" when readings are sparse or out of date.
+  - **6d. Allowance forecast.** *(Built 12 December 2026: `thrift-router allowance forecast`. Plans without a five-hour window, such as Ultra, are recognised and never pause on it.)* Uses the timestamped readings from 6a and their reset times. Projections are labelled as estimates, allow for activity on other Claude surfaces and show "insufficient data" when readings are sparse or out of date.
   - **Cheaper helpers:** see item 4.
   - **One-week pilot** with a subscription user, once the subscription backend (item 5) works. Record whether optional jobs paused correctly, whether resumed jobs repeated any calls and whether targeted repairs kept the rest of the work. Main question: *"Did you finish more of the work you cared about before reaching your limit?"*
 

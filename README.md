@@ -176,7 +176,10 @@ thrift-router --try-once --mode code "A function that checks a postcode"
 thrift-router allowance keep --five-hour 25 --weekly 10   # keep 25% and 10% for your own work
 thrift-router allowance setup                             # save Claude Code's usage readings (keeps your status line)
 thrift-router allowance status
+thrift-router allowance forecast                          # when each window would run out at your recent pace
 ```
+
+On a plan with no five-hour window (Ultra, for example), Claude Code reports only the weekly one. Thrift notices that and never waits for a five-hour reading that won't come: keep just `--weekly 10`.
 
 Claude Code shows subscribers their five-hour and weekly usage in its status line. `setup` adds a small reader **around** your own status line (never instead of it), so each reading is saved with the time it was seen. Before optional Thrift work sends its next call, Thrift checks both windows with **zero model calls**:
 
@@ -187,7 +190,14 @@ Claude Code shows subscribers their five-hour and weekly usage in its status lin
 
 Then choose `--resume --wait-for-allowance` (both windows are checked again first) or `--resume --continue-now` (this run only). A missing or old reading counts as **unknown**, and optional work stays paused.
 
-**What it can promise:** this is a pause rule for work Thrift controls. Calls already running, and anything you do in another terminal, in Claude chat or on your phone, still use the same allowance. Live use needs the Claude Code backend (see the roadmap); you can try the rule today with `thrift-router allowance simulate`.
+**Forecast:** from the timestamped readings, Thrift estimates when each window would run out, or reach what you keep, at your recent pace:
+
+> Weekly allowance: 62% used, about 1.8 points an hour.
+>    At this pace it runs out around Mon 14 Dec, 09:10. Resets Tue 15 Dec, 06:00.
+
+It is labelled as an estimate, it counts use on other Claude surfaces too, and it says "insufficient data" when the readings are too few or too old.
+
+**What it can promise:** this is a pause rule for work Thrift controls. Calls already running, and anything you do in another terminal, in Claude chat or on your phone, still use the same allowance. You can try the rule without a subscription using `thrift-router allowance simulate` (add `--only-these` to act like a plan without a five-hour window).
 
 ### ↩️ Safe resume: nothing is paid for twice
 
