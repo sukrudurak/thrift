@@ -353,3 +353,60 @@ def test_a_stale_copy_loaded_before_the_lock_does_not_run_a_finished_task_again(
     nexus.resume(t, run.w["run_id"], say=quiet)     # the first process finishes the task
     w = nexus.Run(t, "task", workspace=stale, say=quiet).start()
     assert w["status"] == "done" and len(c.seen) == 1
+
+
+# ---------------------------------------------------------------- third review: historical spend is added, not compared
+
+def legacy_run(t, run_id, spent, max_usd=1.0):
+    run = nexus.Run(t, "task", "solo", limits={"max_usd": max_usd}, run_id=run_id, say=quiet)
+    legacy = {k: v for k, v in run.w.items() if k not in ("op_ids", "models_attempted", "op_spend", "unrecovered_usd")}
+    legacy.update({"spent_usd": spent, "status": "paused"})
+    paths.atomic_write_text(run.dir / "workspace.json", json.dumps(legacy))
+    return run
+
+
+def test_new_spending_is_added_to_an_unrecovered_baseline():
+    t, c = make(lambda line, p: GOOD)
+    legacy_run(t, "nx-aaaaaa0001", 0.30)              # $0.30 spent on 0.24.0, nothing left in the ledger
+    w = nexus.resume(t, "nx-aaaaaa0001", say=quiet)
+    assert w["status"] == "done" and len(c.seen) == 1
+    new = nexus.ledger_spend(w["op_ids"])
+    assert new > 0 and w["spent_usd"] == pytest.approx(0.30 + new)   # added, not max(0.30, new)
+
+
+def test_partly_recovered_history_is_not_counted_twice():
+    t, c = make(lambda line, p: GOOD)
+    op = t._start_op("nexus", cap_usd=1.0, run_id="nx-aaaaaa0002", mode="solo")
+    ledger.write({"kind": "reserve", "res_id": "res_p", "op_id": op.op_id, "amount_usd": 0.20, "basis": "t"})
+    ledger.write({"kind": "settle", "res_id": "res_p", "status": "unknown"})
+    legacy_run(t, "nx-aaaaaa0002", 0.50)              # recorded $0.50; the ledger still shows $0.20 of it
+    w = nexus.load("nx-aaaaaa0002")
+    r = nexus.Run(t, w["goal"], workspace=w, say=quiet)
+    assert r.w["unrecovered_usd"] == pytest.approx(0.30) and r.spent() == pytest.approx(0.50)
+    w = nexus.resume(t, "nx-aaaaaa0002", say=quiet)
+    assert w["spent_usd"] == pytest.approx(0.50 + nexus.ledger_spend(w["op_ids"][1:]))
+
+
+def test_a_trimmed_or_replaced_ledger_never_lowers_the_count_across_resumes():
+    t, c = make(lambda line, p: GOOD)
+    run = nexus.Run(t, "task", "solo", limits={"max_usd": 1.0}, say=quiet)
+    run.save()
+    w = nexus.resume(t, run.w["run_id"], say=quiet)
+    first = w["spent_usd"]
+    assert first > 0
+    ledger.ledger_file().write_text("")               # the old entries are gone (expired, rotated or replaced)
+    for _ in range(3):
+        w2 = nexus.Run(t, w["goal"], workspace=nexus.load(run.w["run_id"]), say=quiet)
+        assert w2.spent() == pytest.approx(first)
+
+
+def test_old_entries_outside_the_32_day_window_still_count(monkeypatch):
+    from datetime import timedelta
+    t, c = make(lambda line, p: GOOD)
+    op = t._start_op("nexus", cap_usd=1.0, run_id="nx-aaaaaa0003", mode="solo")
+    real_now = ledger._now
+    monkeypatch.setattr(ledger, "_now", lambda: real_now() - timedelta(days=60))
+    ledger.write({"kind": "reserve", "res_id": "res_o", "op_id": op.op_id, "amount_usd": 0.4, "basis": "t"})
+    ledger.write({"kind": "settle", "res_id": "res_o", "status": "unknown"})
+    monkeypatch.setattr(ledger, "_now", real_now)
+    assert nexus.ledger_spend([op.op_id]) == pytest.approx(0.4)

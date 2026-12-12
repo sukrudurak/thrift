@@ -268,10 +268,16 @@ def release(run_id, me):
 
 
 def _upgrade(w):
-    """Fill in what a 0.24.0 workspace lacks. Its spending is recovered before anything runs."""
+    """Fill in what a 0.24.0 workspace lacks. Its spending is recovered before anything runs: what the
+    ledger still shows is counted per operation, and whatever the old run recorded beyond that is kept
+    as a separate baseline that later spending is added to (never compared with)."""
     if "op_ids" not in w:
         w["op_ids"] = legacy_op_ids(w["run_id"])
-        w["legacy_spent_usd"] = float(w.get("spent_usd") or 0)
+        recovered = ledger_spend_by_op(w["op_ids"])
+        w["op_spend"] = recovered
+        w["unrecovered_usd"] = round(max(0.0, float(w.get("spent_usd") or 0) - sum(recovered.values())), 6)
+    w.setdefault("op_spend", {})
+    w.setdefault("unrecovered_usd", float(w.pop("legacy_spent_usd", 0) or 0))
     w.setdefault("models_attempted", sorted({x["model"] for x in w.get("tasks", []) if x.get("model")}))
     return w
 
@@ -282,9 +288,16 @@ def legacy_op_ids(run_id):
             and e.get("op_id")]
 
 
+def ledger_spend_by_op(op_ids):
+    """Known costs plus held reservations for each operation, from the whole ledger (not a 32-day window)."""
+    wanted = set(op_ids)
+    rows = [e for e in ledger._raw() if e.get("op_id") in wanted]
+    return {op: round(ledger._committed([e for e in rows if e.get("op_id") == op]), 6) for op in op_ids}
+
+
 def ledger_spend(op_ids):
     """Known costs plus held reservations (in flight or unknown outcome) for every attempt of a run."""
-    return round(sum(ledger.op_committed(op) for op in op_ids), 6)
+    return round(sum(ledger_spend_by_op(op_ids).values()), 6)
 
 
 # ------------------------------------------------------------------ the run
@@ -326,10 +339,14 @@ class Run:
         paths.atomic_write_text(self.dir / "workspace.json", json.dumps(self.w, indent=2))
 
     def spent(self):
-        """Money spent or held by every attempt of this run. It never goes down: the ledger is read for
-        the last 32 days, so the largest figure seen before (and a 0.24.0 run's own record) is kept."""
-        return round(max(ledger_spend(self.w["op_ids"]) if self.w["op_ids"] else 0.0,
-                         float(self.w.get("legacy_spent_usd") or 0), float(self.w.get("spent_usd") or 0)), 6)
+        """Money spent or held by every attempt of this run: each operation's largest figure ever seen
+        (so a replaced or trimmed ledger can't make it smaller), plus a 0.24.0 run's unrecovered baseline.
+        Each operation is counted once, so nothing is counted twice."""
+        current = ledger_spend_by_op(self.w["op_ids"]) if self.w["op_ids"] else {}
+        snap = self.w.setdefault("op_spend", {})
+        for op in self.w["op_ids"]:
+            snap[op] = round(max(float(snap.get(op, 0) or 0), current.get(op, 0.0)), 6)
+        return round(sum(snap[op] for op in self.w["op_ids"]) + float(self.w.get("unrecovered_usd") or 0), 6)
 
     def decide(self, choice, why):
         self.w["decisions"].append({"at": _now(), "choice": choice, "why": why})
