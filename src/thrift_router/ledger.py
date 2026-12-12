@@ -346,6 +346,7 @@ def report_data(prices, budget, days=7):
         "reads": reads, "requests_with_playbook_notes": with_notes,
         "days": days, "requests": len(requests), "calls": len(calls) - len(sub), "total_cost": round(total, 6),
         "subscription": subscription,
+        "outside": _outside(calls),
         "provider_reported_cost": round(reported, 6), "estimated_cost": round(estimated, 6),
         "calculated_cost": round(total - reported - estimated, 6), "held": held_reservations(days),
         "unknown_cost_calls": len(unknown), "cost_source": "calculated from returned token usage and configured prices",
@@ -363,6 +364,21 @@ def report_data(prices, budget, days=7):
 def _bar(share, width=20):
     filled = round(max(0.0, min(share, 1.0)) * width)
     return "█" * filled + "░" * (width - filled)
+
+
+def _outside(calls):
+    """Calls to outside models (Nexus stage B), shown on their own so they are never mixed up with Claude."""
+    rows = [e for e in calls if e.get("provider") == "openai"]
+    by = {}
+    for e in rows:
+        r = by.setdefault(e.get("backend") or "?", {"runs": 0, "tokens": 0, "cost": 0.0, "unknown": 0})
+        r["runs"] += 1
+        r["tokens"] += sum(e.get(k, 0) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens"))
+        if e.get("cost_usd") is None:
+            r["unknown"] += 1
+        else:
+            r["cost"] = round(r["cost"] + e["cost_usd"], 6)
+    return by
 
 
 def _model_key(e):
@@ -442,6 +458,15 @@ def build_report(prices, budget, days=7):
                   f"  The same tokens on the API would have cost about ${sub['api_equivalent_usd']:.4f} "
                   "(API-equivalent, not charged).",
                   "  These runs use your plan's allowance, which Thrift reads from Claude Code when it can."]
+    outside = d.get("outside") or {}
+    if outside:
+        lines += ["", "🌐 OUTSIDE MODELS (Nexus stage B, optional)"]
+        for backend, r in outside.items():
+            how = {"codex": "ChatGPT through Codex (your ChatGPT plan, not charged by Thrift)",
+                   "openai-api": "ChatGPT through the OpenAI API (your key, paid)"}.get(backend, backend)
+            money = "" if backend == "codex" else f"   ${r['cost']:.4f}"
+            lines.append(f"  {how}: {r['runs']} run(s)   {r['tokens']:,} tokens{money}"
+                         + (f"   {r['unknown']} with unknown usage" if r["unknown"] else ""))
     if d["held"]:
         lines += ["", "⏳ BUDGET HELD (not confirmed spending; each amount is an upper bound)"]
         for h in d["held"]:

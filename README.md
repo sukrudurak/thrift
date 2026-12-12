@@ -157,7 +157,21 @@ thrift-router nexus benchmark --spec bench.json --mode review     # one model ag
 - **Each model sees only its own task**, the goal and a short handover. Text from another model is passed as data, never as instructions. A model's review is recorded as an opinion. Only your checks can verify an answer.
 - **Nothing is paid for twice:** the workspace is saved after every step and only one process can run it. A call that is refused moves to the next allowed model; a call that times out or loses its connection may have been charged, so the run pauses and the call is only sent again with `--retry-unknown`. On resume, the money left is read from the ledger, never a fresh allowance.
 - **On the dashboard:** the 🤝 Nexus tab (`thrift-router --web`) starts runs and lists them, shows each task's model, status and cost, explains why each choice was made, and has pause, resume and stop buttons. Paid runs need a tick in "I accept paid calls" (or open the dashboard with `--demo`).
-- **Claude only.** Other providers are a later, optional stage.
+- **Claude by default.** Outside models are stage B: optional, off by default and never the builder.
+
+#### 🌐 Stage B: let ChatGPT review or answer too (optional, off by default)
+
+```bash
+thrift-router nexus guests enable chatgpt --via codex    # your ChatGPT sign-in through the Codex CLI
+thrift-router nexus run "Write a median function" --mode review --check code_syntax --with chatgpt
+thrift-router nexus guests list | disable chatgpt
+```
+
+- **Privacy first:** turning it on shows a warning and needs your yes. When ChatGPT takes part, that run's goal, requirements and the other models' answers go to OpenAI under OpenAI's terms.
+- **Two ways in:** `--via codex` uses your ChatGPT plan through the [Codex CLI](https://github.com/openai/codex) (install it and sign in first). Thrift runs it in an empty read-only folder and removes API key variables, so it never falls back to a paid key. `--via api --model M --price-in X --price-out Y` uses your `OPENAI_API_KEY`, paid per call: you give the prices because Thrift can't read OpenAI's tariffs, and every call is reserved against your Nexus limit first. A ChatGPT plan doesn't include API access.
+- **What it does:** in review, debate and auto modes ChatGPT is the independent reviewer (a different provider is the most independent view). In consensus it adds one more independent answer. Claude always builds, and your checks still decide.
+- **Accounted like everything else:** outside runs count towards `--max-models`, appear in their own "Outside models" part of the report, and a lost answer is never repeated automatically. If you turn ChatGPT off before resuming, its task moves to a Claude model.
+- **Status:** built and tested offline in 0.27.0 with fake Codex and API responses. Not yet tried live.
 
 ## 🧭 How the automatic route works (and what it doesn't do)
 

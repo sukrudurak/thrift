@@ -18,7 +18,9 @@ is not proof), debate (strictly limited rounds) and recovery (when a model fails
 task moves to the next allowed model).
 
 Rules:
-- Claude models only (stage A). Other providers are a later, opt-in stage.
+- Claude models by default (stage A). Stage B lets an outside model (ChatGPT) join as an extra
+  reviewer or an extra independent answer, only when you have turned it on, accepted the privacy
+  warning and asked for it with --with chatgpt. Claude stays the builder. See guests.py.
 - Limits you set: money (or tokens on the subscription), rounds, number of models and time.
   Every call is reserved against the money limit before it is sent, as everywhere in Thrift.
 - Each model gets only what its task needs: the goal, its own task and a short handover. Text
@@ -45,7 +47,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from . import checks, ledger, paths
+from . import checks, guests, ledger, paths
 from .accounting import BudgetExceeded, CannotEnforceBudget
 
 MODES = ("auto", "solo", "relay", "review", "parallel", "consensus", "debate", "recovery")
@@ -279,6 +281,7 @@ def _upgrade(w):
     w.setdefault("op_spend", {})
     w.setdefault("unrecovered_usd", float(w.pop("legacy_spent_usd", 0) or 0))
     w.setdefault("models_attempted", sorted({x["model"] for x in w.get("tasks", []) if x.get("model")}))
+    w.setdefault("guests", [])
     return w
 
 
@@ -303,7 +306,7 @@ def ledger_spend(op_ids):
 
 class Run:
     def __init__(self, t, goal, mode="auto", limits=None, check_names=(), required=(), requirements="",
-                 parts=None, run_id=None, workspace=None, say=print):
+                 parts=None, run_id=None, workspace=None, say=print, with_guests=()):
         self.t, self.say = t, say
         self.lock = None
         if workspace:
@@ -317,12 +320,19 @@ class Run:
                 raise ValueError("No allowed Claude model was found for this account.")
             if lim["max_models"] < 1:
                 raise ValueError("max_models must be at least 1.")
+            with_guests = list(dict.fromkeys(with_guests or ()))
+            for g in with_guests:
+                if g not in guests.GUESTS:
+                    raise ValueError(f"Unknown outside model '{g}'. Known: {', '.join(guests.GUESTS)}.")
+                if not guests.enabled(g, t.config):
+                    raise ValueError(f"{guests.GUESTS[g]['label']} is off. Turn it on first (you will see a privacy "
+                                     f"warning): thrift-router nexus guests enable {g} --via codex")
             self.w = {"run_id": run_id or "nx-" + uuid.uuid4().hex[:10], "goal": goal, "mode": mode,
                       "requirements": requirements, "parts": validate_parts(parts, lim["max_parts"]), "limits": lim,
                       "allowed": allowed, "checks": list(check_names), "required": list(required),
                       "status": "new", "started_at": _now(), "tasks": [], "decisions": [], "handovers": [],
                       "events": [], "op_ids": [], "models_attempted": [], "spent_usd": 0.0, "seconds": 0.0,
-                      "result": None, "backend": getattr(t, "backend", "api")}
+                      "result": None, "backend": getattr(t, "backend", "api"), "guests": with_guests}
         _upgrade(self.w)
         self.dir = folder() / self.w["run_id"]
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -393,7 +403,7 @@ class Run:
         order = [line] + [ln for ln in reversed(self.w["allowed"]) if ln != line] if self.recovery else [line]
         last_error = None
         for ln in order:
-            if ln not in self.w["allowed"]:
+            if ln not in self.w["allowed"] and ln not in self.w["guests"]:
                 continue
             attempted = self.w["models_attempted"]
             if ln not in attempted and len(attempted) >= self.w["limits"]["max_models"]:
@@ -410,9 +420,34 @@ class Run:
             before = len(self.op.calls)
             remaining = self.w["limits"]["max_seconds"] - self.elapsed()
             try:
-                text, call = self.t._call(self.op, self.t._chosen_rung(ln), self.w["limits"]["max_tokens"],
-                                          system or self._system(role), [{"role": "user", "content": prompt}],
-                                          "nexus-" + role, 1, "nexus", timeout=max(1.0, remaining))
+                if ln in self.w["guests"]:
+                    text, call = guests.call(self.t, self.op, ln, system or self._system(role), prompt,
+                                             self.w["limits"]["max_tokens"], "nexus-" + role,
+                                             timeout=max(1.0, remaining))
+                else:
+                    text, call = self.t._call(self.op, self.t._chosen_rung(ln), self.w["limits"]["max_tokens"],
+                                              system or self._system(role), [{"role": "user", "content": prompt}],
+                                              "nexus-" + role, 1, "nexus", timeout=max(1.0, remaining))
+            except guests.GuestError as err:
+                last_error = str(err)[:300]
+                entry.setdefault("failures", []).append({"model": ln, "error": last_error})
+                if err.lost:
+                    entry["status"] = "outcome_unknown"
+                    self.event(f"{task_id}: outcome unknown on {ln}")
+                    raise Stopped("paused", f"task {task_id} on {ln} ended without an answer ({err}). It may have "
+                                            "been processed, so it is not repeated automatically. Resume with "
+                                            "--retry-unknown to send it again.")
+                if err.charged:
+                    entry["status"] = "failed_charged"
+                    self.save()
+                    raise Stopped("failed", f"task {task_id} on {ln} failed after it was processed ({err}); "
+                                            "it isn't repeated automatically")
+                entry["status"] = "failed"
+                self.event(f"{task_id} could not be sent to {ln} ({err}); nothing was used")
+                if self.recovery and ln != order[-1]:
+                    self.decide("recovery", f"{task_id} moves from {ln} to the next allowed model "
+                                            "(nothing was sent or used)")
+                continue
             except (BudgetExceeded, CannotEnforceBudget) as err:
                 entry["status"] = "not sent"
                 self.save()
@@ -523,7 +558,13 @@ class Run:
         return answer
 
     def other_model(self, builder, role):
-        """A model other than the builder for an independent review, or None with the reason recorded."""
+        """A model other than the builder for an independent review, or None with the reason recorded.
+        An outside model you asked for (stage B) reviews first: a different provider is the most independent view."""
+        if self.w["guests"] and role in ("review", "check"):
+            guest = self.w["guests"][0]
+            self.decide("outside review", f"{guests.GUESTS[guest]['label']} reviews {builder}'s work because you "
+                                          "asked for it with --with; its review is an opinion, not proof")
+            return guest
         reviewer = self.role_line(role, avoid=builder)
         if reviewer is None:
             self.decide("no independent review", f"only {builder} is allowed, so no independent review was possible; "
@@ -574,10 +615,12 @@ class Run:
         return "\n\n".join(f"## {p}\n\n{o}" for p, o in zip(parts, outputs))
 
     def consensus(self):
-        lines = list(reversed(self.w["allowed"]))[: max(1, min(3, self.w["limits"]["max_models"]))]
+        room = self.w["limits"]["max_models"] - len(self.w["guests"])  # outside models count towards the limit
+        lines = list(reversed(self.w["allowed"]))[: max(1, min(3, room))]
         if len(lines) < 2:
             self.decide("no consensus", "only one model is allowed, so answers could not be compared")
             return self.solo(lines[0])
+        lines = lines + [g for g in self.w["guests"] if g not in lines]
         answers = {ln: self.ask(f"answer-{ln}", "build", ln, self.build_prompt(), title=f"answer by {ln}")
                    for ln in lines}
         groups = {}
@@ -686,6 +729,8 @@ class Run:
         self.save()
         self.say(f"🤝 Nexus {self.w['run_id']} · mode {mode} · limit ${self.w['limits']['max_usd']:.2f} "
                  f"(${earlier:.4f} already spent or held)")
+        for g in self.w["guests"]:
+            self.say(f"🌐 {guests.describe(g, self.t.config)}. {guests.PRIVACY}")
         try:
             runner = {"solo": lambda: self.solo(self.role_line("build")), "recovery": lambda: self.solo(self.role_line("build")),
                       "relay": self.relay, "review": self.review, "parallel": self.parallel,

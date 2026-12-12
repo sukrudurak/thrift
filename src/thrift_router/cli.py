@@ -623,7 +623,22 @@ def nexus_main(argv):
     r.add_argument("--requirements", default="", help="requirements every model is given")
     r.add_argument("--part", action="append", default=[], help="for parallel: one independent part (repeat)")
     r.add_argument("--max-parts", type=int, default=nexus.LIMITS["max_parts"], help="most parts for parallel (default 5)")
+    r.add_argument("--with", dest="with_guests", action="append", default=[], choices=sorted(nexus.guests.GUESTS),
+                   help="stage B: let an outside model you turned on (chatgpt) review or answer too")
     r.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
+    g = sub.add_parser("guests", help="stage B: outside models (off by default)")
+    gs = g.add_subparsers(dest="action", required=True)
+    gs.add_parser("list", help="which outside models are on")
+    ge = gs.add_parser("enable", help="turn an outside model on (shows a privacy warning)")
+    ge.add_argument("name", choices=sorted(nexus.guests.GUESTS))
+    ge.add_argument("--via", dest="via", required=True, choices=["codex", "api"],
+                    help="codex: your ChatGPT sign-in through the Codex CLI; api: your OPENAI_API_KEY, paid per call")
+    ge.add_argument("--model", help="the model (required with --backend api)")
+    ge.add_argument("--price-in", type=float, help="api: dollars per million input tokens")
+    ge.add_argument("--price-out", type=float, help="api: dollars per million output tokens")
+    ge.add_argument("--yes", action="store_true", help="accept the privacy warning without asking")
+    gd = gs.add_parser("disable", help="turn an outside model off")
+    gd.add_argument("name", choices=sorted(nexus.guests.GUESTS))
     for name in ("status", "report", "pause", "stop"):
         x = sub.add_parser(name, help=f"{name} a run (default: the newest)")
         x.add_argument("run_id", nargs="?")
@@ -637,6 +652,8 @@ def nexus_main(argv):
     b.add_argument("--max-usd", type=float, default=2.0)
     b.add_argument("--demo", action="store_true")
     args = p.parse_args(argv)
+    if args.cmd == "guests":
+        return _guests_cmd(args)
     try:
         if args.cmd == "run":
             t = Thrift(demo=args.demo)
@@ -644,7 +661,7 @@ def nexus_main(argv):
                       "max_seconds": int(args.minutes * 60), "max_parts": args.max_parts,
                       "models": [m.strip() for m in args.models.split(",")] if args.models else None}
             w = nexus.run(t, args.goal, args.mode, limits=limits, check_names=args.check, required=args.check,
-                          requirements=args.requirements, parts=args.part)
+                          requirements=args.requirements, parts=args.part, with_guests=args.with_guests)
         elif args.cmd == "resume":
             w = nexus.resume(Thrift(demo=args.demo), args.run_id, args.retry_unknown)
         elif args.cmd == "benchmark":
@@ -669,6 +686,38 @@ def nexus_main(argv):
     print(nexus.summary(w))
     if args.cmd == "report" and w.get("result"):
         print("\n" + w["result"]["answer"])
+    return 0
+
+
+def _guests_cmd(args):
+    from . import guests
+    if args.action == "list":
+        for name in guests.GUESTS:
+            print("🌐 " + guests.describe(name))
+        print("   Outside models are optional and off by default. Turn one on with: "
+              "thrift-router nexus guests enable chatgpt --via codex")
+        return 0
+    if args.action == "disable":
+        guests.disable(args.name)
+        print(f"✅ {guests.GUESTS[args.name]['label']} is off. Nexus runs use Claude models only.")
+        return 0
+    print("⚠️  " + guests.PRIVACY)
+    if args.via == "codex":
+        print("   Backend: your ChatGPT sign-in through the Codex CLI. It uses your ChatGPT plan's limits; Thrift "
+              "removes API key variables from the run, so it never falls back to a paid key.")
+    else:
+        print("   Backend: the OpenAI API with your OPENAI_API_KEY, paid per call at the prices you give. A ChatGPT plan "
+              "doesn't include API access.")
+    if not args.yes and (not sys.stdin.isatty() or input("Turn it on? (y/n) ").strip().lower() != "y"):
+        print("Nothing changed.")
+        return 1
+    try:
+        guests.enable(args.name, args.via, args.model, args.price_in, args.price_out)
+    except ValueError as err:
+        print(f"❌ {err}")
+        return 1
+    print(f"✅ {guests.describe(args.name)}. Use it in a run with: thrift-router nexus run \"...\" --mode review "
+          f"--with {args.name}")
     return 0
 
 
