@@ -107,7 +107,8 @@ def _specs(spec, item):
             required.append("json_schema")
     if item.get("expected") is not None and "expected" not in required:
         required.append("expected")
-    return checks.normalise_specs(names, required)
+    critical = [c for c in spec.get("critical_checks", []) if c != "expected" or item.get("expected") is not None]
+    return checks.normalise_specs(names, required, critical=critical)
 
 
 # ------------------------------------------------------------------ runners
@@ -237,6 +238,7 @@ class Runner:
         tokens = (sum(c.get(k, 0) or 0 for c in calls for k in fields)
                   if calls and all("input_tokens" in c or c.get("tokens") == 0 for c in calls) else None)
         return {"tokens": tokens, "backend": next((c.get("backend") for c in calls if c.get("backend")), None),
+                "critical_failures": checks.critical_failures(results),
                 "status": "verified" if v == "verified" else ("failed" if v == "failed" else "inconclusive"),
                 "answer": answer, "cost_usd": round(sum(known), 6) if known else None,
                 "cost_complete": all(c.get("cost_usd") is not None for c in calls), "latency_ms": latency,
@@ -470,7 +472,8 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
             route = [runner.resolve(x) for x in strategy[5:].split(">")]
             t.config.setdefault("workloads", {})["__benchmark__"] = {
                 "route": [{"model": m["id"], "line": m["line"], "max_tokens": spec["max_tokens"]} for m in route],
-                "required_checks": spec.get("required_checks", []), "checks": spec.get("checks", [])}
+                "required_checks": spec.get("required_checks", []), "checks": spec.get("checks", []),
+                "critical_checks": [c for c in spec.get("critical_checks", []) if c != "expected"]}
             return runner.route(item, workload="__benchmark__")
         return runner.direct(runner.resolve(strategy), item, {"max_tokens": spec["max_tokens"]}, strategy)
 
@@ -638,6 +641,7 @@ def summarise(rows, spec):
            "tokens_per_accepted": (sum(r.get("tokens") or 0 for r in rows) // len(accepted))
            if accepted and all(r.get("tokens") is not None for r in rows) else None,
            "subscription": any(r.get("backend") == "claude-code" for r in rows),
+           "critical_failures": [(r["input"], r["critical_failures"]) for r in rows if r.get("critical_failures")],
            "failures": [(r["input"], r["problems"]) for r in rows if r["status"] not in ("verified", "accepted_by_judge")]}
     volume = spec.get("volume_per_month")
     if volume and attempted and total is not None and not unknown:
@@ -677,6 +681,9 @@ def shared_comparison(results, strategies, planned_ids, spec, stopped=None):
             why += " (the run stopped before finishing it)"
         excluded.append({"input": i, "reason": why})
     comparison = {s: summarise([r for r in results.get(s, []) if r["input"] in shared], spec) for s in strategies}
+    for s in strategies:  # a critical failure on ANY input disqualifies, shared or not
+        comparison[s]["critical_failures"] = [(r["input"], r["critical_failures"]) for r in results.get(s, [])
+                                              if r.get("critical_failures")]
     minimum = int(spec.get("min_shared_cases", DEFAULT_MIN_SHARED_CASES))
     evidence = {"planned": len(planned_ids), "shared": len(shared_ids), "excluded": len(excluded),
                 "excluded_inputs": excluded, "min_shared_cases": minimum, "shared_inputs": shared_ids}
@@ -694,7 +701,21 @@ def shared_comparison(results, strategies, planned_ids, spec, stopped=None):
 
 def recommend(summary, strategies):
     """Pick the cheapest cost per accepted result among strategies that accept as many inputs as the best one."""
-    candidates = {s: v for s, v in summary.items() if v["attempted"] and v["accepted"]}
+    disqualified = {s: v["critical_failures"] for s, v in summary.items() if v.get("critical_failures")}
+    candidates = {s: v for s, v in summary.items() if v["attempted"] and v["accepted"] and s not in disqualified}
+    note = ""
+    if disqualified:
+        note = " Not considered: " + "; ".join(
+            f"{s} failed a critical check ({', '.join(sorted({c for _, cs in f for c in cs}))}) on {len(f)} input(s)"
+            for s, f in disqualified.items()) + "."
+    rec = _recommend(summary, candidates)
+    rec["why"] += note
+    if disqualified:
+        rec["disqualified"] = sorted(disqualified)
+    return rec
+
+
+def _recommend(summary, candidates):
     if not candidates:
         return {"strategy": None, "why": "No strategy produced a verified result, so no recommendation can be made."}
     best_rate = max(v["accepted"] / v["attempted"] for v in candidates.values())
@@ -756,6 +777,11 @@ def to_markdown(r, spec):
     L += ["| Strategy | Attempted | Accepted | Failed | Inconclusive | Workload cost | Cost per accepted | "
           "Time ms (mean / max) | Model ids |", "|---|---|---|---|---|---|---|---|---|"]
     L += ["| " + " | ".join(x.replace("|", "\\|") for x in row) + " |" for row in rows]
+    critical = {s: v["critical_failures"] for s, v in (r.get("comparison") or r["strategies"]).items()
+                if v.get("critical_failures")}
+    if critical:
+        L += ["", "⛔ **Critical checks failed** (these strategies can't be recommended or saved as a rule):"]
+        L += [f"- {s}: " + "; ".join(f"{i} ({', '.join(c)})" for i, c in f) for s, f in critical.items()]
     if any(v.get("accepted_by_judge") for v in r["strategies"].values()):
         L += ["", "Accepted counts include answers accepted only by the model judge: " + ", ".join(
             f"{s} {v['accepted_by_judge']}" for s, v in r["strategies"].items() if v.get("accepted_by_judge"))
@@ -813,7 +839,10 @@ def save_rule(name, report, spec, strategy=None, force=False):
             ids.append(match)
     route = [{"model": mid, "max_tokens": spec["max_tokens"]} for mid in ids]
     # 'expected' values exist only for benchmark inputs, so they can't be required for new inputs
+    if v.get("critical_failures"):
+        raise ValueError(f"{strategy} failed a critical check in this benchmark, so it can't be saved as a rule.")
     rule = {"route": route, "required_checks": [c for c in spec.get("required_checks", []) if c != "expected"],
+            "critical_checks": [c for c in spec.get("critical_checks", []) if c != "expected"],
             "checks": spec.get("checks", []), "instructions": spec.get("instructions", ""),
             "system": spec.get("system"), "schema": spec.get("schema"),
             "validated": {"benchmark": report["name"], "date": report["time"], "strategy": strategy,

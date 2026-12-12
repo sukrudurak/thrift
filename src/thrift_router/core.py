@@ -527,7 +527,7 @@ class Thrift:
             file_names.append(str(path).replace("\\", "/").split("/")[-1])
 
         # 1. where to start, and the route
-        learned_note = ""
+        learned_note, critical = "", []
         if try_once and not workload and not mode and not model:
             raise ValueError("Try once needs a saved workload, a mode or a model (for example model='sonnet'), "
                              "so no allowance is spent on choosing one.")
@@ -547,6 +547,7 @@ class Thrift:
             request = (rule.get("instructions", "") + "\n\n" + prompt).strip()
             names = rule.get("checks", [])
             required = list(rule.get("required_checks", []))
+            critical = list(rule.get("critical_checks", []))
             schema = schema if schema is not None else rule.get("schema")
             system = system or rule.get("system")
             start_index = 0
@@ -579,7 +580,7 @@ class Thrift:
         if schema is not None:
             names.append({"type": "json_schema", "name": "json_schema", "value": schema})
             required.append("json_schema")
-        specs = checks.normalise_specs(names, required, cfg.get("custom_checks", []), task_type)
+        specs = checks.normalise_specs(names, required, cfg.get("custom_checks", []), task_type, critical=critical)
         start_step = route[start_index]["step"]
 
         # 2 and 3. answer, check, retry or move up
