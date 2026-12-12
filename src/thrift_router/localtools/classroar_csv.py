@@ -118,6 +118,10 @@ def check(bank):
         except ValueError:
             add(n, row, f"the correct cell '{correct}' is not answer numbers")
             continue
+        repeated = sorted({k for k in keys if keys.count(k) > 1})
+        if repeated:
+            add(n, row, f"correct answer number {repeated[0]} is listed more than once")
+        keys = sorted(set(keys))  # a key like "1,1" names one answer, not two
         out_of_range = [k for k in keys if not 1 <= k <= len(answers)]
         if out_of_range:
             add(n, row, f"correct answer number {out_of_range[0]} has no answer")
@@ -133,8 +137,12 @@ def check(bank):
             add(n, row, "an ordering question lists the steps in the right order and leaves correct blank")
         if kind in ("text", "number") and correct:
             add(n, row, f"a {kind} question keeps its accepted answers in the answer columns and leaves correct blank")
-        if kind == "number" and answers and not re.fullmatch(r"-?\d+(\.\d+)?", answers[0].strip()):
-            add(n, row, f"the number answer '{answers[0]}' is not a number")
+        if kind in ("text", "number") and not any(a.strip() for a in answers):
+            add(n, row, f"a {kind} question needs at least one accepted answer")
+        if kind == "number":
+            for a in answers:
+                if a.strip() and not re.fullmatch(r"-?\d+(\.\d+)?", a.strip()):
+                    add(n, row, f"the number answer '{a}' is not a number")
     bank.problems = problems
     return problems
 

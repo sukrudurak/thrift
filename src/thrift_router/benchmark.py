@@ -31,6 +31,7 @@ from pathlib import Path
 
 from . import checks
 from . import allowance
+from . import ledger
 from .accounting import BudgetExceeded, CannotEnforceBudget, Operation, describe_cost
 from .core import Thrift, short_name
 
@@ -281,7 +282,8 @@ class Progress:
         clean = {k: v for k, v in spec.items() if not k.startswith("_")}
         self.fingerprint = hashlib.sha256(json.dumps([clean, strategies], sort_keys=True, default=str)
                                           .encode()).hexdigest()[:16]
-        self.done, self.unknown = {}, set()
+        self.done, self.unknown, self.answered = {}, set(), {}
+        self.partial_spend, self.judge_spend, self.started_at = 0.0, 0.0, None
         if self.file.exists() and not (resume or fresh):
             raise ValueError(f"A saved run is in {self.file.parent}. Use --resume to continue it without repeating "
                              "calls, or --fresh to start again.")
@@ -290,7 +292,7 @@ class Progress:
         if self.file.exists():
             self._load()
         else:
-            self._write({"event": "start", "fingerprint": self.fingerprint})
+            self._write({"event": "start", "fingerprint": self.fingerprint, "at": ledger._now().isoformat(timespec="seconds")})
 
     def _load(self):
         sent = set()
@@ -302,20 +304,35 @@ class Progress:
             if e.get("event") == "start" and e.get("fingerprint") != self.fingerprint:
                 raise ValueError("This saved run used a different benchmark file or strategies. "
                                  "Use --fresh to start again, or a different --out folder.")
+            if e.get("event") == "start" and e.get("at") and not self.started_at:
+                self.started_at = e["at"]
             key = (e.get("input"), e.get("strategy"))
             if e.get("event") == "sent":
                 sent.add(key)
             elif e.get("event") == "not_sent":
                 sent.discard(key)
+            elif e.get("event") == "partial_spend":  # paid calls made before the attempt stopped
+                self.partial_spend += e.get("cost_usd") or 0.0
+            elif e.get("event") == "answered":       # answer saved; only the judge may be unfinished
+                self.answered[key] = e["row"]
+                sent.discard(key)
+            elif e.get("event") == "judge_spend":
+                self.judge_spend += e.get("cost_usd") or 0.0
             elif e.get("event") == "done":
                 self.done[key] = e["row"]
+                self.answered.pop(key, None)
                 sent.discard(key)
         self.unknown = sent
 
     def _write(self, entry):
         self.file.parent.mkdir(parents=True, exist_ok=True)
-        with self.file.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, default=str) + "\n")
+        with self.file.open("a+b") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell():  # a half-written line from a crash must not swallow this event
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    f.write(b"\n")
+            f.write((json.dumps(entry, default=str) + "\n").encode("utf-8"))
             f.flush()
             os.fsync(f.fileno())
 
@@ -330,8 +347,40 @@ class Progress:
     def not_sent(self, input_id, strategy):
         self._write({"event": "not_sent", "input": input_id, "strategy": strategy})
 
+    def partial(self, input_id, strategy, cost):
+        """Some paid calls were made, then the attempt stopped: the attempt stays unknown, its cost counts."""
+        self._write({"event": "partial_spend", "input": input_id, "strategy": strategy, "cost_usd": cost})
+        self.partial_spend += cost
+
+    def answered_row(self, input_id, strategy, row):
+        self._write({"event": "answered", "input": input_id, "strategy": strategy, "row": row})
+
+    def judged(self, input_id, strategy, cost):
+        self._write({"event": "judge_spend", "input": input_id, "strategy": strategy, "cost_usd": cost})
+
     def previous_spend(self):
-        return round(sum(r["cost_usd"] for r in self.done.values() if r.get("cost_usd") is not None), 6)
+        rows = list(self.done.values()) + list(self.answered.values())
+        return round(sum(r["cost_usd"] for r in rows if r.get("cost_usd") is not None)
+                     + self.partial_spend + self.judge_spend, 6)
+
+    def held_since_start(self):
+        """Money still held (in flight, lost, unknown) from calls made since this saved run began.
+        It may have been charged, so it counts against the limit until it is resolved."""
+        if not self.started_at or not self.unknown:
+            return 0.0
+        return round(sum(h["amount_usd"] for h in ledger.held_reservations() if h["time"] >= self.started_at), 6)
+
+
+class AllowancePause(Exception):
+    """Raised before a call when the allowance you asked to keep would be used."""
+
+    def __init__(self, decision):
+        super().__init__("paused to keep the allowance you asked for")
+        self.decision = decision
+
+
+def _spent_in_attempt(runner, before):
+    return max(0.0, runner.spent() - before)
 
 
 def unknown_row(input_id):
@@ -368,7 +417,8 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
     progress = Progress(folder, {**spec, "_run_on": None}, strategies + [f"backend={t.backend}", f"demo={bool(t.demo)}"],
                         resume=resume, fresh=fresh)
     earlier = progress.previous_spend()
-    runner = Runner(t, spec, max(0.0, max_usd - earlier), allow_function_spend)
+    held = progress.held_since_start()  # unknown outcomes may have been charged: their upper bound still counts
+    runner = Runner(t, spec, max(0.0, max_usd - earlier - held), allow_function_spend)
     if progress.done:
         on_event(f"↩️ Resuming: {len(progress.done)} attempt(s) already done are reused, not repeated "
                  f"(${earlier:.4f} spent earlier counts towards the ${max_usd:.2f} limit).")
@@ -377,7 +427,9 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
         on_event(f"❓ {len(progress.unknown)} attempt(s) were sent before Thrift stopped and have no saved result: "
                  f"{what}. They may have been charged. "
                  + ("They will be repeated, as you asked." if retry_unknown else
-                    "They are not repeated; use --retry-unknown if you want to repeat them."))
+                    "They are not repeated; use --retry-unknown if you want to repeat them.")
+                 + (f" Up to ${held:.4f} is still held for calls whose outcome is unknown, so it counts towards "
+                    f"the ${max_usd:.2f} limit until it is resolved." if held else ""))
 
     differences = []
     if baseline.get("model"):
@@ -386,6 +438,39 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
                            "pre- and post-processing, retries and other calls were not run.")
     on_event(f"⚖️ {len(inputs)} input(s) × {len(strategies)} strategy(ies). Every call is reserved against "
              f"the ${max_usd:.2f} limit before it is made." + ("  [DEMO: simulated responses]" if t.demo else ""))
+
+    def run_strategy(strategy, item):
+        if strategy == "baseline":
+            return runner.function(item) if baseline.get("function") else \
+                runner.direct(runner.resolve(baseline["model"]), item, baseline, "baseline")
+        if strategy == "thrift":
+            return runner.route(item)
+        if strategy == "local":
+            return runner.local(item)
+        if strategy.startswith("rule:"):
+            route = [runner.resolve(x) for x in strategy[5:].split(">")]
+            t.config.setdefault("workloads", {})["__benchmark__"] = {
+                "route": [{"model": m["id"], "line": m["line"], "max_tokens": spec["max_tokens"]} for m in route],
+                "required_checks": spec.get("required_checks", []), "checks": spec.get("checks", [])}
+            return runner.route(item, workload="__benchmark__")
+        return runner.direct(runner.resolve(strategy), item, {"max_tokens": spec["max_tokens"]}, strategy)
+
+    def allowance_gate():
+        """Checked before every outbound call (sorting, retries, moving up, judging), not once per attempt."""
+        decision = allowance.check(t.config)
+        waited = 0.0
+        while decision.pause and wait_for_allowance and waited < max_wait_hours * 3600:
+            on_event("⏸️ Waiting for allowance:\n" + decision.message())
+            time.sleep(poll_seconds)
+            waited += poll_seconds
+            decision = allowance.check(t.config)  # both windows are checked again
+        if decision.pause:
+            raise AllowancePause(decision)
+
+    previous_gate, previous_context = t.before_paid_call, t.call_context
+    t.call_context = {**previous_context, "context": "benchmark"}  # so Usage X-ray can tell these calls apart
+    if not continue_now:
+        t.before_paid_call = allowance_gate
 
     results = {s: [] for s in strategies}
     judge_model = runner.resolve(spec["judge"]["model"]) if (spec.get("judge") or {}).get("enabled") else None
@@ -402,43 +487,33 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
             if key in progress.unknown and not retry_unknown:
                 results[strategy].append(unknown_row(item["id"]))
                 continue
-            if not continue_now:
-                decision = allowance.check(t.config)
-                waited = 0.0
-                while decision.pause and wait_for_allowance and waited < max_wait_hours * 3600:
-                    on_event("⏸️ Waiting for allowance:\n" + decision.message())
-                    time.sleep(poll_seconds)
-                    waited += poll_seconds
-                    decision = allowance.check(t.config)  # both windows are checked again
-                if decision.pause:
-                    done = len(progress.done)
-                    paused = decision.message(f"Your benchmark is paused after {done} of {total} attempts. "
-                                              "Your results are saved.")
-                    stopped = "paused to keep the allowance you asked for"
+            if key in progress.answered:  # the answer was saved; only judging was unfinished
+                row = progress.answered[key]
+            else:
+                reserved_before, spent_before = ledger.RESERVATIONS_WRITTEN, runner.spent()
+                recorded_before = ledger.CALL_COST_WRITTEN
+                progress.sent(*key)
+                try:
+                    row = run_strategy(strategy, item)
+                except (BudgetExceeded, CannotEnforceBudget, AllowancePause) as err:
+                    if ledger.RESERVATIONS_WRITTEN == reserved_before:
+                        progress.not_sent(*key)  # refused before any request was sent
+                    else:  # some paid calls were made first: keep their cost; the attempt stays unknown
+                        cost = max(_spent_in_attempt(runner, spent_before), ledger.CALL_COST_WRITTEN - recorded_before)
+                        runner.thrift_spend += max(0.0, cost - _spent_in_attempt(runner, spent_before))
+                        progress.partial(*key, round(cost, 6))
+                        progress.unknown.add(key)
+                    if isinstance(err, AllowancePause):
+                        paused = err.decision.message(f"Your benchmark is paused after {len(progress.done)} of "
+                                                      f"{total} attempts. Your results are saved.")
+                        stopped = "paused to keep the allowance you asked for"
+                    else:
+                        stopped = f"Stopped at input {i} ({strategy}): {err}"
                     break
-            progress.sent(*key)
-            try:
-                if strategy == "baseline":
-                    row = runner.function(item) if baseline.get("function") else \
-                        runner.direct(runner.resolve(baseline["model"]), item, baseline, "baseline")
-                elif strategy == "thrift":
-                    row = runner.route(item)
-                elif strategy == "local":
-                    row = runner.local(item)
-                elif strategy.startswith("rule:"):
-                    route = [runner.resolve(x) for x in strategy[5:].split(">")]
-                    t.config.setdefault("workloads", {})["__benchmark__"] = {
-                        "route": [{"model": m["id"], "line": m["line"], "max_tokens": spec["max_tokens"]} for m in route],
-                        "required_checks": spec.get("required_checks", []), "checks": spec.get("checks", [])}
-                    row = runner.route(item, workload="__benchmark__")
-                else:
-                    row = runner.direct(runner.resolve(strategy), item, {"max_tokens": spec["max_tokens"]}, strategy)
-            except (BudgetExceeded, CannotEnforceBudget) as err:
-                progress.not_sent(*key)  # the budget refused the call before it was sent
-                stopped = f"Stopped at input {i} ({strategy}): {err}"
-                break
-            row["input"] = item["id"]
-            if judge_model and row["status"] == "inconclusive":
+                row["input"] = item["id"]
+                progress.answered_row(*key, row)  # saved before any paid judge call
+            if judge_model and row["status"] == "inconclusive" and strategy != "local":
+                judge_before = runner.ops["judge"].cost_known
                 try:
                     verdict, reason = runner.judge(item, row["answer"], judge_model)
                     row["judge"] = f"{verdict}: {reason}"
@@ -449,8 +524,19 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
                         row["problems"] = f"judge: {reason}"
                 except (BudgetExceeded, CannotEnforceBudget) as err:
                     row["judge"] = f"not judged: {err}"
+                except AllowancePause as err:
+                    row["judge"] = "not judged: paused to keep your allowance"
+                    paused = err.decision.message(f"Your benchmark is paused after {len(progress.done) + 1} of "
+                                                  f"{total} attempts. Your results are saved.")
+                    stopped = "paused to keep the allowance you asked for"
+                finally:
+                    cost = round(runner.ops["judge"].cost_known - judge_before, 6)
+                    if cost:
+                        progress.judged(*key, cost)
             progress.finished(*key, row)
             results[strategy].append(row)
+            if stopped:
+                break
         if stopped:
             on_event("⏸️ Paused to keep the allowance you asked for. Your results are saved." if paused
                      else ("🛑 " + stopped))
@@ -458,6 +544,7 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
         on_event(f"   {i}/{len(inputs)} inputs done (${runner.spent() + earlier:.4f} spent so far"
                  + (f", including ${earlier:.4f} from before the resume)" if earlier else ")"))
 
+    t.before_paid_call, t.call_context = previous_gate, previous_context
     t.config.get("workloads", {}).pop("__benchmark__", None)  # the temporary rule route is not a saved rule
     summary = {s: summarise(rows, spec) for s, rows in results.items()}
     comparison, evidence, rec = shared_comparison(results, strategies, [i["id"] for i in inputs], spec, stopped)
@@ -468,7 +555,8 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
               "unknown_outcomes": sorted(f"{i} ({s})" for i, s in progress.unknown),
               "earlier_spend_usd": earlier,
               "pricing_version": t.prices.get("_version"),
-              "judge_cost_usd": runner.ops["judge"].cost_known, "judge_model": judge_model["id"] if judge_model else None,
+              "judge_cost_usd": round(runner.ops["judge"].cost_known + progress.judge_spend, 6),
+              "held_usd": held, "judge_model": judge_model["id"] if judge_model else None,
               "settings": {"max_tokens": spec["max_tokens"], "required_checks": spec.get("required_checks", []),
                            "baseline": baseline}}
     folder.mkdir(parents=True, exist_ok=True)

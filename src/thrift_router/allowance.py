@@ -85,11 +85,7 @@ def save_reading(rate_limits, source="claude-code-statusline", now=None):
         if isinstance(w, dict) and w.get("used_percentage") is not None:
             data[window] = {"used_percentage": float(w["used_percentage"]),
                             "resets_at": w.get("resets_at"), "observed_at": now, "source": source}
-    f = readings_path()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, f)
+    paths.atomic_write_text(readings_path(), json.dumps(data, indent=2))
     return data
 
 
@@ -180,7 +176,7 @@ WRAPPER = '''#!/usr/bin/env python3
 # Thrift allowance reader (made by `thrift-router allowance setup`).
 # Saves Claude Code's rate-limit reading with the time it was seen, then runs your own
 # status line exactly as before. Remove it with `thrift-router allowance remove`.
-import json, os, subprocess, sys, time
+import json, os, subprocess, sys, tempfile, time
 READINGS = {readings!r}
 ORIGINAL = {original!r}
 raw = sys.stdin.read()
@@ -197,8 +193,8 @@ try:
             data[window] = {{"used_percentage": float(w["used_percentage"]), "resets_at": w.get("resets_at"),
                             "observed_at": now, "source": "claude-code-statusline"}}
     os.makedirs(os.path.dirname(READINGS), exist_ok=True)
-    tmp = READINGS + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    fd, tmp = tempfile.mkstemp(prefix="readings.", suffix=".tmp", dir=os.path.dirname(READINGS))
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f)
     os.replace(tmp, READINGS)
 except Exception:

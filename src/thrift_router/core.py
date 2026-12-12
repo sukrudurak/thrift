@@ -153,6 +153,8 @@ class Thrift:
             raise ValueError("The claude-code backend needs the Claude Code client; the client given would bill an API key.")
         if getattr(client, "backend", None) == "claude-code":  # subscription accounting only for that client
             self.backend = "claude-code"
+        self.before_paid_call = None  # optional check run before every outbound model call (benchmarks: allowance)
+        self.call_context = {}        # optional labels added to every call entry (benchmarks: {"context": "benchmark"})
         self.config = paths.load_config(config)
         self.demo = demo
         self.cache_name = "models_cache.json"
@@ -245,6 +247,10 @@ class Thrift:
         the cost bound uses the byte count (no count_tokens request) and there is no second
         attempt without the effort setting.
         """
+        if self.before_paid_call:
+            self.before_paid_call()  # may raise to stop before anything is sent
+        if self.call_context:
+            extra = {**self.call_context, **(extra or {})}
         model = rung["model"]
         effort = discovery.pick_effort(model, rung.get("effort")) if rung.get("effort") else None
         system_blocks = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
