@@ -34,8 +34,19 @@ def configure(config, subscription=False):
             if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (
                     value > 1 if key == "cache_read_multiplier" else value == 0):
                 raise ValueError(f"Configure a valid {key} tariff for {mid}.")
-        if rate.get("long_context"):
-            raise ValueError("Only flat OpenAI text tariffs are supported.")
+        tier = rate.get("long_context")
+        if tier is not None:
+            # OpenAI charges more above a context size (for example 272K input tokens for gpt-5.5)
+            above = tier.get("above_input_tokens") if isinstance(tier, dict) else None
+            if type(above) is not int or above <= 0:
+                raise ValueError(f"Give long_context.above_input_tokens for {mid} as a whole number of tokens.")
+            for key in ("input", "output"):
+                value = tier.get(key)
+                if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                    raise ValueError(f"Configure a valid long_context {key} tariff for {mid}.")
+            if "cache_read_multiplier" in tier and not (type(tier["cache_read_multiplier"]) in (int, float)
+                                                       and 0 <= tier["cache_read_multiplier"] <= 1):
+                raise ValueError(f"Configure a valid long_context cache_read_multiplier for {mid}.")
     config["ladder"] = [dict(step=i, line=mid, effort=None, max_tokens=limit)
                         for i, mid in enumerate(ids, 1)]
     for role in ("receptionist", "summariser"):

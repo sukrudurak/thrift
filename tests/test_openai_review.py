@@ -246,7 +246,6 @@ def test_h6_codex_runs_hermetically(env, monkeypatch):
     assert {"--ephemeral", "--ignore-user-config", "--ignore-rules"} <= set(cmd)
 
 
-@pytest.mark.xfail(strict=True, reason="H7: inputs above the long-context threshold are reserved at flat rates")
 def test_h7_long_context_input_cannot_be_reserved_at_the_flat_rate(env, openai_http):
     env.setenv("OPENAI_API_KEY", "fake")
     t = Thrift(backend="openai", config=gpt_config())

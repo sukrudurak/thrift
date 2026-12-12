@@ -329,6 +329,7 @@ class Thrift:
             if model["id"] not in self.models or type(max_tokens) is not int or max_tokens <= 0:
                 raise ValueError("Use a configured OpenAI model and a positive token limit.")
             extra = {**(extra or {}), "backend": "openai"}
+            self._check_flat_tariff(model, system, messages)
         elif model["id"].startswith(("gpt-", "codex-")):
             raise ValueError("GPT models require --backend openai.")
         effort = discovery.pick_effort(model, rung.get("effort")) if rung.get("effort") else None
@@ -434,6 +435,23 @@ class Thrift:
                                   **usage, **(extra or {})})
         op.add(entry)
         return text, entry
+
+    def _check_flat_tariff(self, model, system, messages):
+        """OpenAI charges a higher rate above a context size (272K input tokens on current GPT-5 models). When no
+        long_context tariff is configured for the model, an input that could be above that size is refused
+        before sending: reserving or pricing it at the ordinary rate could let real spending pass your cap.
+        The check uses the byte count, which is never smaller than the token count, so it errs on the safe side."""
+        rate = (self.prices.get("models") or {}).get(model["id"]) or {}
+        if rate.get("long_context"):
+            return
+        from .accounting import byte_bound
+        limit = int(self.config.get("openai_flat_up_to_tokens", 272_000))
+        bound = byte_bound([{"type": "text", "text": system}], messages)
+        if bound is None or bound > limit:
+            raise CannotEnforceBudget(
+                f"This input could be over {limit:,} tokens, where OpenAI charges its long-context rate, and no "
+                f"long_context tariff is configured for {model['id']}. Nothing was sent. Add long_context prices "
+                "to your prices.json (see docs/openai.md) and import it again, or send a shorter input.")
 
     TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
@@ -915,6 +933,8 @@ class Thrift:
             for path in item.get("files", []):
                 blocks += filetools.file_to_blocks(path, cfg["files"]["max_mb"])
             messages = [{"role": "user", "content": blocks + [{"type": "text", "text": text}]}]
+            if self.backend == "openai":
+                self._check_flat_tariff(model, system, messages)  # before anything is uploaded
             try:
                 amount, basis, _kind = cost_upper_bound(self.client, model, system_blocks, messages,
                                                         rung["max_tokens"], batch_rates, batch=True,
