@@ -124,15 +124,87 @@ def test_two_processes_cannot_run_the_same_workspace(data_dir):
     assert len(sent) == 1                                           # the task was sent exactly once
 
 
-def test_a_stale_lock_from_a_dead_process_is_taken_over(data_dir):
+def test_a_lock_file_left_behind_by_an_ended_process_does_not_block(data_dir):
     t, c = make(lambda line, p: GOOD)
     run = nexus.Run(t, "task", "solo", say=quiet)
     run.save()
-    lock = nexus._lock_path(run.w["run_id"])
-    paths.atomic_write_text(lock, json.dumps({"pid": 999999, "host": __import__("socket").gethostname(),
-                                              "beat": time.time(), "token": "x"}))
+    nexus._lock_path(run.w["run_id"]).write_text("")   # left behind, but no process holds it
+    paths.atomic_write_text(run.dir / "run.owner", json.dumps({"pid": 999999}))
     w = nexus.resume(t, run.w["run_id"], say=quiet)
-    assert w["status"] == "done" and not lock.exists()
+    assert w["status"] == "done"
+
+
+def _hold(home, run_id, seconds, ready):
+    paths.set_data_dir(home)
+    held = nexus.acquire(run_id)  # noqa: F841  (kept open, as a running Nexus keeps it)
+    ready.set()
+    time.sleep(seconds)          # a long provider call: no saves, no heartbeat
+
+
+def _contend(home, run_id, start, out):
+    paths.set_data_dir(home)
+    start.wait(30)
+    try:
+        held = nexus.acquire(run_id)  # noqa: F841
+        out.put("got it")
+        time.sleep(1.5)           # keep it while the others try
+    except nexus.Busy:
+        out.put("busy")
+
+
+def test_a_live_holder_keeps_the_lock_however_long_it_runs_and_only_one_takes_over_after(data_dir):
+    t, _ = make(lambda line, p: GOOD)
+    run = nexus.Run(t, "task", "solo", say=quiet)
+    run.save()
+    rid = run.w["run_id"]
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Event()
+    holder = ctx.Process(target=_hold, args=(data_dir, rid, 60, ready))
+    holder.start()
+    assert ready.wait(30)
+    with pytest.raises(nexus.Busy):        # no lease to expire: a live process is never displaced
+        nexus.acquire(rid)
+    assert nexus.lock_holder(rid)["pid"] == holder.pid
+    holder.terminate()                     # the process ends (a crash): the system frees the lock
+    holder.join(30)
+    start, out = ctx.Event(), ctx.Queue()
+    procs = [ctx.Process(target=_contend, args=(data_dir, rid, start, out)) for _ in range(4)]
+    for p in procs:
+        p.start()
+    time.sleep(1.0)
+    start.set()                            # four processes try to take it over at the same moment
+    for p in procs:
+        p.join(60)
+    results = sorted(out.get(timeout=5) for _ in procs)
+    assert results.count("got it") == 1 and results.count("busy") == 3
+
+
+def test_a_resume_from_0_24_keeps_what_was_already_spent():
+    t, c = make(lambda line, p: GOOD)
+    run = nexus.Run(t, "task", "solo", limits={"max_usd": 1.0}, say=quiet)
+    legacy = {k: v for k, v in run.w.items() if k not in ("op_ids", "models_attempted")}
+    legacy.update({"spent_usd": 0.999, "status": "paused"})          # $0.999 of $1 spent before upgrading
+    paths.atomic_write_text(run.dir / "workspace.json", json.dumps(legacy))
+    w = nexus.resume(t, run.w["run_id"], say=quiet)
+    assert w["status"] == "paused" and "limited to" in w["stop_reason"] and c.seen == []
+    for _ in range(2):                                                # resuming again never resets it
+        w = nexus.resume(t, run.w["run_id"], say=quiet)
+        assert w["spent_usd"] >= 0.999 and c.seen == []
+
+
+def test_a_resume_from_0_24_finds_its_earlier_calls_in_the_ledger():
+    t, c = make(lambda line, p: GOOD)
+    op = t._start_op("nexus", cap_usd=1.0, run_id="nx-0123456789", mode="solo")   # what 0.24.0 wrote
+    ledger.write({"kind": "reserve", "res_id": "res_x", "op_id": op.op_id, "amount_usd": 0.7, "basis": "t"})
+    ledger.write({"kind": "settle", "res_id": "res_x", "status": "unknown"})
+    assert nexus.legacy_op_ids("nx-0123456789") == [op.op_id]
+    run = nexus.Run(t, "task", "solo", limits={"max_usd": 1.0}, run_id="nx-0123456789", say=quiet)
+    legacy = {k: v for k, v in run.w.items() if k not in ("op_ids", "models_attempted")}
+    legacy.update({"spent_usd": 0.0, "status": "paused"})
+    paths.atomic_write_text(run.dir / "workspace.json", json.dumps(legacy))
+    w = nexus.load("nx-0123456789")
+    r = nexus.Run(t, w["goal"], workspace=w, say=quiet)
+    assert r.spent() >= 0.7
 
 
 def test_pause_still_works_while_another_process_holds_the_lock():
