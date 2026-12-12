@@ -271,3 +271,27 @@ def test_a_temporary_folder_under_appdata_is_judged_by_its_own_part(monkeypatch,
     assert not web._sensitive((temp / "proj").resolve())
     assert web._sensitive((temp / "x" / ".ssh").resolve())
     assert web._sensitive((tmp_path / "Users" / "me" / "AppData" / "Roaming").resolve())
+
+
+# ---------------------------------------------------------------- third review: private folders inside the project
+
+def test_a_private_folder_inside_the_project_is_refused(server, tmp_path):
+    base, _ = server
+    for name in (".ssh", ".AWS"):
+        private = tmp_path / "sub" / name                    # tmp_path is the dashboard's project
+        private.mkdir(parents=True)
+        (private / "a.py").write_text("print(1)\n")
+        status, data = call(base, "/api/audit", {"project": str(private)})
+        assert status == 400, name
+    status, _ = call(base, "/api/audit", {"project": str(tmp_path / "sub")})
+    assert status == 200                                     # an ordinary folder in the project still works
+
+
+def test_the_scan_never_reads_private_folders_inside_a_project(tmp_path):
+    from thrift_router.audit import scan
+    (tmp_path / "app.py").write_text("import anthropic\n")
+    for name in (".ssh", ".Aws", "AppData"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "secret.py").write_text("import anthropic\nKEY = 'PRIVATE-MARKER'\n")
+    found = [str(p) for p in scan.list_files(tmp_path)]
+    assert any(f.endswith("app.py") for f in found) and not any("secret" in f for f in found)

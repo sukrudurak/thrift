@@ -41,8 +41,7 @@ def _json_safe(obj):
     return json.loads(json.dumps(obj, default=str))
 
 
-PRIVATE_PARTS = {".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config", "appdata", "library", ".claude",
-                 ".docker", ".netrc", ".password-store", "keychains"}
+from .audit.scan import PRIVATE_DIRS as PRIVATE_PARTS  # one list for the page and the scan
 
 
 def _sensitive(folder):
@@ -208,7 +207,8 @@ def make_handler(thrift, port, project_dir=None):
             if not inside and not body.get("confirm_outside"):
                 return self._send(409, {"error": f"{folder} is outside the project this page was opened for "
                                                  f"({root}). Confirm to scan it anyway.", "confirm": True})
-            if not inside and _sensitive(folder):
+            private_inside = inside and any(p.casefold() in PRIVATE_PARTS for p in folder.relative_to(root).parts)
+            if private_inside or (not inside and _sensitive(folder)):
                 return self._send(400, {"error": f"{folder} looks like a system or private folder, so it isn't scanned. "
                                                  "Open the dashboard from your project folder instead."})
             with lock:
