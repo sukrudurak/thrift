@@ -130,8 +130,11 @@ class ClaudeCodeClient:
         env = {k: v for k, v in os.environ.items() if k not in BILLING_ENV}  # subscription sign-in only
         with tempfile.TemporaryDirectory() as empty:  # no project settings, hooks or CLAUDE.md
             try:
+                # UTF-8 both ways: on Windows the default would be the local code page (cp1252), which
+                # turns characters like · and ’ into mojibake before Claude even sees the prompt
                 done = subprocess.run(self.command(model, system, effort), input=prompt, capture_output=True,
-                                      text=True, timeout=self.timeout, cwd=empty, env=env)
+                                      text=True, encoding="utf-8", errors="replace", timeout=self.timeout,
+                                      cwd=empty, env=env)
             except subprocess.TimeoutExpired as err:
                 raise TimeoutError(f"claude -p did not answer within {self.timeout} seconds") from err
         return parse(done.stdout, done.stderr, done.returncode, model)

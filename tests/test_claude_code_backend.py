@@ -269,3 +269,30 @@ def test_backend_text_after_double_dash_is_prompt_text(monkeypatch):
     assert seen["argv"] == ["--", "explain", "--backend=api", "--backend", "api"]   # left untouched
     import os
     assert os.environ["THRIFT_BACKEND"] == "claude-code"                            # no switch to the paid API
+
+
+def test_prompts_and_replies_are_utf8_on_every_system(monkeypatch):
+    """Found in the first live run on Windows: without encoding="utf-8" the prompt went to `claude -p`
+    in the local code page, so "·" and "’" in a ClassRoar template reached the model as mojibake."""
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw)
+        class Done:
+            returncode, stderr = 0, ""
+            stdout = json.dumps({"type": "result", "is_error": False, "result": "ClassRoar · it’s fine",
+                                 "usage": {"input_tokens": 1, "output_tokens": 1}})
+        return Done()
+    monkeypatch.setattr("thrift_router.claude_code.subprocess.run", fake_run)
+    monkeypatch.setattr("thrift_router.claude_code.api_key_setting", lambda: None)
+    c = ClaudeCodeClient(cli="claude")
+    r = c._run("haiku", None, "# ClassRoar · Quiz Bingo – it’s here", None)
+    assert seen["encoding"] == "utf-8" and seen["input"] == "# ClassRoar · Quiz Bingo – it’s here"
+    assert r.content[0].text == "ClassRoar · it’s fine"
+
+
+def test_subscription_report_ranks_models_by_tokens_not_zero_dollars():
+    t, fake = make()
+    t.ask("Explain caching in one paragraph", model="haiku", try_once=True)
+    text = t.report(1)
+    assert "in tokens: nothing was charged" in text and "100.0%" in text
