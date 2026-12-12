@@ -485,7 +485,7 @@ class Thrift:
         workload           optional: a saved routing rule (pinned models, no paid sorting)
         files              optional list of file paths (PDF, Word, images, code, text)
         session            optional session name: Thrift remembers the conversation
-        save_as            optional file path: .md, .txt, .html or .docx
+        save_as            optional file path: .md, .txt, .html, .docx, .pdf, .pptx or .xlsx
         required_checks    names of checks that must pass for the answer to count as verified
                            (replaces the mode's or task type's default required checks)
         checks_list        extra checks to run (names or rule dictionaries)

@@ -417,12 +417,27 @@ The page only listens on your own computer. Paid actions are labelled, and a liv
 
 ![Thrift dashboard: audit tab](https://raw.githubusercontent.com/sukrudurak/thrift/main/docs/dashboard-audit.png)
 
+## 📄 Answers as documents
+
+Add `--output FILE` to a request (or to `thrift-router read`) and the answer is saved in the format the file name asks for:
+
+| Format | What you get |
+|---|---|
+| `.docx` | Word: headings, bullets, numbered steps, tables and code |
+| `.pptx` | PowerPoint: a title slide, then one slide per heading (long ones split) |
+| `.xlsx` | Excel: every table as its own sheet, numbers kept as numbers |
+| `.pdf` | A4 pages with headings, wrapped text and page numbers |
+| `.html`, `.md`, `.txt` | a web page or plain text |
+
+Thrift writes all of these itself, with no extra packages and no outside service, from the simple Markdown that answers usually contain. PDFs use the standard PDF fonts, so characters outside Western European ones become `?` (Word, PowerPoint and Excel keep every character).
+
 ## 🖥️ Other ways to use it
 
 ```bash
 thrift-router                        # chat with memory (paid)
 thrift-router -m code "a CSV to JSON converter"
-thrift-router -f report.pdf -s summary.docx "Summarise this"
+thrift-router -f report.pdf --output summary.docx "Summarise this"
+thrift-router --output plan.pptx "Plan a ClassRoar launch"   # also .pdf, .xlsx, .html, .md
 thrift-router --batch prompts.txt    # Batch API, half price, budget reserved up front, never retried
 thrift-router --report               # free: offline spending report
 ```
