@@ -16,6 +16,7 @@ import re
 import tempfile
 import threading
 import webbrowser
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
@@ -75,8 +76,15 @@ def _nexus_brief(w, state):
             "started_at": w.get("started_at"), "running": bool(live.get("thread") and live["thread"].is_alive())}
 
 
+PAID_WAIT = 2.0  # seconds a request waits for another paid action on this page before it is told to try later
+
+
+class _Busy(Exception):
+    pass
+
+
 def make_handler(thrift, port, project_dir=None):
-    lock = threading.Lock()  # one paid action at a time from this page
+    lock = threading.Lock()  # one paid action at a time from this page, Nexus runs included
     state = {"benchmark": None, "spec": None, "nexus": {}}  # nexus: run_id -> {"thread", "lines"}
     project_dir = str(Path(project_dir or Path.cwd()).resolve())
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
@@ -91,6 +99,31 @@ def make_handler(thrift, port, project_dir=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        @contextmanager
+        def _paid(self, ledger_name=None):
+            """Hold the page's paid-action lock (shared with Nexus runs) and pin this thread's ledger. Waits
+            briefly, then refuses: a long Nexus run must never leave a request hanging."""
+            from . import ledger
+            name = ledger_name or thrift.ledger_name
+            if name == ledger.DEMO_LEDGER and not thrift.demo:
+                # a practice run on a live page spends nothing and writes only the demo ledger, so it needs no
+                # turn: it can run beside a live job without touching that job's records
+                with ledger.using(name):
+                    yield
+                return
+            if not lock.acquire(timeout=PAID_WAIT):
+                raise _Busy()
+            try:
+                with ledger.using(name):
+                    yield
+            finally:
+                lock.release()
+
+        def _busy(self):
+            return self._send(409, {"error": "Another paid action is running on this page (for example a Nexus "
+                                             "run). Wait for it to finish, or pause it, then try again.",
+                                    "busy": True})
 
         def _send(self, status, body, content_type="application/json", extra=None):
             data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -120,7 +153,7 @@ def make_handler(thrift, port, project_dir=None):
                 from . import ledger
                 data = thrift.report_data(int(query.get("days", ["7"])[0]))
                 return self._send(200, _json_safe({**data, "workloads": thrift.workloads, "notices": thrift.notices,
-                                                   "held": ledger.held_reservations()}))
+                                                   "held": thrift.books.held_reservations()}))
             if url.path == "/api/nexus":
                 from . import nexus
                 return self._send(200, _json_safe({"runs": [_nexus_brief(w, state) for w in nexus.runs()[:30]],
@@ -204,26 +237,33 @@ def make_handler(thrift, port, project_dir=None):
                 except (ValueError, TypeError):
                     return self._send(400, {"error": f"{Path(f['name']).name} was not sent correctly (bad base64)."})
                 decoded.append((Path(f["name"]).name or "file", data))
-            with tempfile.TemporaryDirectory() as folder, lock:
-                paths_in = []
-                for i, (name, data) in enumerate(decoded):
-                    target = Path(folder) / f"{i}" / name
-                    target.parent.mkdir()
-                    target.write_bytes(data)
-                    paths_in.append(str(target))
-                try:
-                    result = thrift.ask(body.get("prompt", ""), mode=body.get("mode") or None,
-                                        files=paths_in,
-                                        session=chat_session(body["session"]) if body.get("session") else None,
-                                        allow_over_budget=bool(body.get("allow_over_budget")))
-                except CannotEnforceBudget as err:
-                    return self._send(402, {"error": str(err), "budget": False})
-                except BudgetExceeded as err:
-                    return self._send(402, {"error": str(err), "budget": True})
-                except (FileError, ValueError) as err:
-                    return self._send(400, {"error": str(err)})
-                except Exception as err:  # show API problems on the page
-                    return self._send(500, {"error": f"{type(err).__name__}: {err}"})
+            try:
+                with tempfile.TemporaryDirectory() as folder, self._paid():
+                    return self._ask_in(folder, decoded, body)
+            except _Busy:
+                return self._busy()
+
+        def _ask_in(self, folder, decoded, body):
+            """Saves the attached files in `folder` and asks. Called with the paid-action lock held."""
+            paths_in = []
+            for i, (name, data) in enumerate(decoded):
+                target = Path(folder) / f"{i}" / name
+                target.parent.mkdir()
+                target.write_bytes(data)
+                paths_in.append(str(target))
+            try:
+                result = thrift.ask(body.get("prompt", ""), mode=body.get("mode") or None,
+                                    files=paths_in,
+                                    session=chat_session(body["session"]) if body.get("session") else None,
+                                    allow_over_budget=bool(body.get("allow_over_budget")))
+            except CannotEnforceBudget as err:
+                return self._send(402, {"error": str(err), "budget": False})
+            except BudgetExceeded as err:
+                return self._send(402, {"error": str(err), "budget": True})
+            except (FileError, ValueError) as err:
+                return self._send(400, {"error": str(err)})
+            except Exception as err:  # show API problems on the page
+                return self._send(500, {"error": f"{type(err).__name__}: {err}"})
             return self._send(200, result.to_dict())
 
         def _audit(self, body):
@@ -240,13 +280,16 @@ def make_handler(thrift, port, project_dir=None):
             if private_inside or (not inside and _sensitive(folder)):
                 return self._send(400, {"error": f"{folder} looks like a system or private folder, so it isn't scanned. "
                                                  "Open the dashboard from your project folder instead."})
-            with lock:
-                try:
-                    data = run_audit(folder, do_measure=bool(body.get("measure")), on_event=lambda m: None)
-                except (BudgetExceeded, CannotEnforceBudget, SystemExit) as err:
-                    return self._send(402, {"error": str(err)})
-                run_dir, previous = write_report(data)
-                state["audit"] = data
+            try:
+                with self._paid():
+                    try:
+                        data = run_audit(folder, do_measure=bool(body.get("measure")), on_event=lambda m: None)
+                    except (BudgetExceeded, CannotEnforceBudget, SystemExit) as err:
+                        return self._send(402, {"error": str(err)})
+                    run_dir, previous = write_report(data)
+                    state["audit"] = data
+            except _Busy:
+                return self._busy()
             return self._send(200, _json_safe({
                 "findings": data["findings"], "answers": data["answers"], "plan": data["plan"],
                 "calls": len(data["calls"]), "setup": data["setup"]["ranked"], "why": data["why"],
@@ -277,20 +320,22 @@ def make_handler(thrift, port, project_dir=None):
             demo = thrift.demo or bool(body.get("demo", True))
             runner = thrift if demo == thrift.demo else None
             from . import ledger
-            with lock, tempfile.TemporaryDirectory() as out:
-                ledger_name = ledger.LEDGER_NAME  # a demo run must not switch a live dashboard to the demo ledger
-                try:
-                    selection = body.get("providers")
-                    if selection and not demo:
-                        runner, spec = comparison(thrift, spec, selection)
-                    elif not demo and body.get("example") and thrift.backend in ("openai", "codex"):
-                        spec = single_example(thrift, spec)
-                    report, _ = run_benchmark(spec, demo=demo, thrift=runner, max_usd=float(body.get("max_usd", 2)),
-                                              out=out, on_event=lambda m: None)
-                except (BudgetExceeded, CannotEnforceBudget, ValueError, OSError, FileError) as err:
-                    return self._send(402, {"error": str(err)})
-                finally:
-                    ledger.LEDGER_NAME = ledger_name
+            try:
+                # a demo run writes to the demo ledger in this thread only: a live run elsewhere is never moved
+                with self._paid(ledger.DEMO_LEDGER if demo else ledger.LIVE_LEDGER), \
+                        tempfile.TemporaryDirectory() as out:
+                    try:
+                        selection = body.get("providers")
+                        if selection and not demo:
+                            runner, spec = comparison(thrift, spec, selection)
+                        elif not demo and body.get("example") and thrift.backend in ("openai", "codex"):
+                            spec = single_example(thrift, spec)
+                        report, _ = run_benchmark(spec, demo=demo, thrift=runner, max_usd=float(body.get("max_usd", 2)),
+                                                  out=out, on_event=lambda m: None)
+                    except (BudgetExceeded, CannotEnforceBudget, ValueError, OSError, FileError) as err:
+                        return self._send(402, {"error": str(err)})
+            except _Busy:
+                return self._busy()
             state["benchmark"], state["spec"] = report, spec
             slim = {k: v for k, v in report.items() if k != "rows"}
             slim["rows"] = {s: [{k: r.get(k) for k in ("input", "status", "cost_usd", "problems", "path", "judge")}
@@ -326,8 +371,22 @@ def make_handler(thrift, port, project_dir=None):
                 return self._send(402, {"error": "Nexus makes paid calls (within your limit). Tick \"I accept paid "
                                                  "calls\" or open the dashboard with --demo to practise for free.",
                                         "paid": True})
-            if any(v.get("thread") and v["thread"].is_alive() for v in state["nexus"].values()):
-                return self._send(409, {"error": "A Nexus run is already going from this page. Wait for it, or pause it."})
+            # admission is atomic: the page's paid-action lock is taken here and handed to the worker, which
+            # releases it however the run ends. Pause and stop never need it, so they can't deadlock.
+            if not lock.acquire(blocking=False):
+                return self._send(409, {"error": "A Nexus run or another paid action is already going from this page. "
+                                                 "Wait for it, or pause it.", "busy": True})
+            handed = False
+            try:
+                handed = self._nexus_admitted(action, body)
+                return handed
+            finally:
+                if handed is not True:
+                    lock.release()
+
+        def _nexus_admitted(self, action, body):
+            """Runs with the page lock held. Returns True only when a worker took over the lock."""
+            from . import ledger, nexus
             lines = []
             mine = thrift.isolated()  # its own per-run state: a benchmark or question on this page can't change it
             try:
@@ -351,22 +410,27 @@ def make_handler(thrift, port, project_dir=None):
                                                          "backend; resume it on the same one."})
                     run = nexus.Run(mine, w["goal"], workspace=w, say=lines.append)
             except (ValueError, TypeError) as err:
-                return self._send(400, {"error": str(err)})
+                self._send(400, {"error": str(err)})
+                return False
             if action == "start":
                 run.save()  # a new workspace. A resumed one is only written by start(), under the run's lock, so a
                 # run still going in another window or process is never overwritten
 
             def work():
                 try:
-                    run.start()
+                    with ledger.using(mine.ledger_name):
+                        run.start()
                 except nexus.Busy as err:
                     lines.append(f"🔒 {err}")
                 except Exception as err:  # shown on the page, never a silent failure
                     lines.append(f"❌ {type(err).__name__}: {err}")
+                finally:
+                    lock.release()  # however the run ends: done, paused, stopped, failed or busy
             thread = threading.Thread(target=work, daemon=True)
             state["nexus"][run.w["run_id"]] = {"thread": thread, "lines": lines}
-            thread.start()
-            return self._send(200, {"id": run.w["run_id"]})
+            thread.start()  # from here the worker owns the lock
+            self._send(200, {"id": run.w["run_id"]})
+            return True
 
         def _export(self, body):
             fmt = str(body.get("format", "md"))

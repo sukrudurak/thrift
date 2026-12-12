@@ -112,7 +112,9 @@ def test_full_route_benchmark_includes_sorting_retries_and_escalation(tmp_path):
     spec = load_spec(example_path("invoices-hard"))
     spec["strategies"] = ["thrift", "rule:haiku>sonnet"]
     report, _ = run_benchmark(spec, demo=True, max_usd=5, out=tmp_path, on_event=lambda m: None)
-    calls = entries("call")
+    from thrift_router import ledger as _l
+    with _l.using(_l.DEMO_LEDGER):  # a demo benchmark records in the demo ledger only (0.27.2)
+        calls = entries("call")
     full_ops = {c["op_id"] for c in calls if c["role"] == "receptionist"}
     assert full_ops, "the full route made real sorting calls"
     rule_rows = {r["input"]: r for r in report["rows"]["rule:haiku>sonnet"]}

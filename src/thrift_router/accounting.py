@@ -20,6 +20,7 @@ Thrift explains why and stops before spending.
 
 import contextlib
 import json
+import math
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -50,6 +51,19 @@ class BatchSubmissionUnknown(Exception):
 
 class UnknownPrice(Exception):
     """No price is configured for this model family."""
+
+
+class SettlementConflict(Exception):
+    """A reservation was already settled differently. The first final answer stands; nothing is changed."""
+
+
+FINAL = ("settled", "released", "bounded", "reconciled")  # settlement states that never change afterwards
+
+
+def _money(value):
+    """A dollar amount we can record: a finite number of zero or more."""
+    return (not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+            and value >= 0)
 
 
 # ---------------------------------------------------------------- file lock
@@ -297,6 +311,11 @@ class Operation:
     def complete(self):
         return all(c.get("cost_usd") is not None for c in self.calls)
 
+    def usage_unknown(self):
+        """True when any call's usage couldn't be measured: totals would look smaller than they were."""
+        return any(c.get("usage_unknown") or c.get("outcome") in ("lost", "no_usage", "invalid_response")
+                   for c in self.calls)
+
     def tokens(self):
         keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
         return {k: sum(c.get(k, 0) or 0 for c in self.calls) for k in keys}
@@ -331,6 +350,9 @@ class Budget:
 
     def reserve(self, op, amount, basis, allow_over=False, labels=None):
         """Reserve 'amount' for one call of 'op'. Raises BudgetExceeded. Returns the reservation id."""
+        if not _money(amount):
+            raise CannotEnforceBudget(f"The most this call could cost was worked out as {amount!r}, which isn't a "
+                                      "usable amount, so it can't be reserved. Nothing was sent.")
         with locked():
             if not allow_over:
                 spend = self.ledger.spend_summary()
@@ -351,9 +373,74 @@ class Budget:
                                "amount_usd": amount, "basis": basis, **(labels or {})})
             return res_id
 
-    def settle(self, res_id, status, actual_usd=None):
-        """status: 'settled' (real cost known), 'released' (not charged) or 'unknown' (may have been charged)."""
-        self.ledger.write({"kind": "settle", "res_id": res_id, "status": status, "actual_usd": actual_usd})
+    def settle(self, res_id, status, actual_usd=None, evidence=None):
+        """status: 'settled' (real cost known), 'released' (confirmed not charged), 'bounded' (an upper bound)
+        or 'unknown' (may have been charged: the reservation stays counted until it is reconciled).
+
+        Idempotent: settling the same reservation again the same way does nothing. A different answer after a
+        final one is refused (SettlementConflict) and the first stands. 'unknown' can only become final through
+        reconcile(), or here with `evidence`: a reason with proof behind it (for example every batch item now
+        carries its own recorded cost, or you confirmed the batch was never accepted). The evidence is recorded."""
+        if status not in FINAL + ("unknown",) or status == "reconciled":
+            raise ValueError(f"Unknown settlement status {status!r}.")
+        if status in ("settled", "bounded") and not _money(actual_usd):
+            # a cost we can't trust is never recorded as a cost: the reservation stays counted instead
+            status, actual_usd = "unknown", None
+        if status == "released":
+            actual_usd = 0.0
+        with locked():
+            last = self.ledger.latest_settle(res_id)
+            if last is not None:
+                if last.get("status") == status and last.get("actual_usd") == actual_usd:
+                    return last  # the same answer again: nothing to do
+                if last.get("status") == "unknown" and status in FINAL and evidence:
+                    return self.ledger.write({"kind": "settle", "res_id": res_id, "status": status,
+                                              "actual_usd": actual_usd, "evidence": str(evidence), "was": "unknown"})
+                if last.get("status") in FINAL or status == "unknown":
+                    raise SettlementConflict(f"Reservation {res_id} is already {last.get('status')}"
+                                             f"; it can't now be {status}. Nothing was changed.")
+                raise SettlementConflict(f"Reservation {res_id}'s outcome is unknown. Use reconcile() with a "
+                                         "reliable figure to settle it. Nothing was changed.")
+            return self.ledger.write({"kind": "settle", "res_id": res_id, "status": status, "actual_usd": actual_usd})
+
+    def reconcile(self, res_id, actual_usd, source):
+        """Settle a reservation whose outcome was unknown (or interrupted) once a reliable figure is known, for
+        example from the provider's usage page. Recorded with its source. Only possible once."""
+        if not _money(actual_usd):
+            raise ValueError("The reconciled amount must be a finite number of dollars, zero or more.")
+        if not str(source or "").strip():
+            raise ValueError("Say where the figure comes from (for example the provider's usage page).")
+        with locked():
+            reserve = next((e for e in self.ledger._raw() if e.get("kind") == "reserve" and e.get("res_id") == res_id),
+                           None)
+            if reserve is None:
+                raise ValueError(f"No reservation {res_id} in this ledger.")
+            last = self.ledger.latest_settle(res_id)
+            if last is not None and last.get("status") != "unknown":
+                raise SettlementConflict(f"Reservation {res_id} is already {last.get('status')}; only an unknown "
+                                         "outcome can be reconciled. Nothing was changed.")
+            return self.ledger.write({"kind": "settle", "res_id": res_id, "status": "reconciled",
+                                      "actual_usd": round(float(actual_usd), 6), "source": str(source).strip(),
+                                      "was": last.get("status") if last else "in flight"})
+
+
+USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+
+def trusted_usage(raw):
+    """Token counts we can bill from, or None. Input and output must be whole numbers of zero or more; the cache
+    counts may be absent (0) but, when present, must be valid too. Missing or malformed usage is never zero."""
+    if raw is None:
+        return None
+    out = {}
+    for k in USAGE_FIELDS:
+        v = raw.get(k) if isinstance(raw, dict) else getattr(raw, k, None)
+        if v is None and k.startswith("cache_"):
+            v = 0
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return None
+        out[k] = v
+    return out
 
 
 def describe_cost(amount, complete=True):

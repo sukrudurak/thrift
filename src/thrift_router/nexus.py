@@ -327,6 +327,11 @@ class Run:
                 if not guests.enabled(g, t.config):
                     raise ValueError(f"{guests.GUESTS[g]['label']} is off. Turn it on first (you will see a privacy "
                                      f"warning): thrift-router nexus guests enable {g} --via codex")
+            if with_guests and lim["max_models"] < len(with_guests) + 1:
+                names = " and ".join(guests.GUESTS[g]["label"] for g in with_guests)
+                raise ValueError(f"You asked for {names}, and a Claude model always builds, so this run needs "
+                                 f"--max-models {len(with_guests) + 1} or more (it is {lim['max_models']}). "
+                                 "Outside models count towards the limit. Nothing was sent.")
             self.w = {"run_id": run_id or "nx-" + uuid.uuid4().hex[:10], "goal": goal, "mode": mode,
                       "requirements": requirements, "parts": validate_parts(parts, lim["max_parts"]), "limits": lim,
                       "allowed": allowed, "checks": list(check_names), "required": list(required),
@@ -458,6 +463,12 @@ class Run:
                 new = self.op.calls[before:]
                 last_error = f"{type(err).__name__}: {err}"[:300]
                 entry.setdefault("failures", []).append({"model": ln, "error": last_error})
+                if ln in self.w["guests"]:  # not a classified outcome: it may have been sent, so never assume
+                    entry["status"] = "outcome_unknown"  # a refusal (and never move on and pay again)
+                    self.event(f"{task_id}: outcome unknown on {ln} ({type(err).__name__})")
+                    raise Stopped("paused", f"task {task_id} on {ln} ended with an unexpected error "
+                                            f"({type(err).__name__}). It may have been processed, so it is not "
+                                            "repeated automatically. Resume with --retry-unknown to send it again.")
                 if any(c.get("outcome") == "lost" for c in new):
                     entry["status"] = "outcome_unknown"
                     self.event(f"{task_id}: outcome unknown on {ln} ({type(err).__name__})")
@@ -475,11 +486,13 @@ class Run:
                     self.decide("recovery", f"{task_id} moves from {ln} to the next allowed model "
                                             "(the refusal was confirmed, so nothing was charged)")
                 continue
+            measured = not (call.get("usage_unknown") or call.get("outcome") in ("no_usage", "lost"))
             entry.update({"status": "done", "output": text, "cost_usd": call.get("cost_usd"),
-                          "model_id": call.get("model_id"),
+                          "model_id": call.get("model_id"), "usage_unknown": not measured,
+                          # the answer is kept and never sent again; how much it used stays unknown, never 0
                           "tokens": sum(call.get(k) or 0 for k in ("input_tokens", "output_tokens",
                                                                  "cache_creation_input_tokens",
-                                                                 "cache_read_input_tokens"))})
+                                                                 "cache_read_input_tokens")) if measured else None})
             self.say(f"   ✔ {entry['title']}")
             self.save()
             return text
@@ -617,7 +630,8 @@ class Run:
     def consensus(self):
         room = self.w["limits"]["max_models"] - len(self.w["guests"])  # outside models count towards the limit
         lines = list(reversed(self.w["allowed"]))[: max(1, min(3, room))]
-        lines = lines + [g for g in self.w["guests"] if g not in lines]
+        lines = lines + [g for g in self.w["guests"] if g not in lines]  # the whole list first, outside models
+        # included: an outside model you asked for is never dropped (the limit was checked when the run began)
         if len(lines) < 2:
             self.decide("no consensus", "only one model is allowed, so answers could not be compared")
             return self.solo(lines[0])
@@ -758,6 +772,10 @@ def run(t, goal, mode="auto", say=print, **kw):
     return Run(t, goal, mode, say=say, **kw).start()
 
 
+# A Nexus run records into its Thrift object's ledger in every method, including outside-model calls.
+ledger.pin_methods(Run, lambda self: getattr(getattr(self, "t", None), "ledger_name", None))
+
+
 def resume(t, run_id=None, retry_unknown=False, say=print):
     w = load(run_id)
     if not w:
@@ -779,6 +797,8 @@ def summary(w):
              f"{len(w.get('models_attempted', []))} model(s) tried · {w.get('seconds', 0)} s"]
     for x in w["tasks"]:
         cost = f"${x['cost_usd']:.4f}" if x.get("cost_usd") is not None else "cost unknown"
+        if x.get("usage_unknown") and x.get("cost_usd") is not None:
+            cost += ", usage unknown"
         lines.append(f"  - {x['title']}: {x['status'].replace('_', ' ')} ({cost})")
     if w["decisions"]:
         lines.append("Why:")

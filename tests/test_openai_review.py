@@ -235,7 +235,6 @@ def test_h4_a_batch_that_ended_early_is_collected_and_the_rest_released(env, mon
     assert not ledger.held_reservations()
 
 
-@pytest.mark.xfail(strict=True, reason="H5: a Codex run without usage counts as zero against the daily cap")
 def test_h5_codex_run_without_usage_is_not_counted_as_zero(env, monkeypatch):
     fake_codex(monkeypatch, codex_stream(usage=False))
     t = Thrift(backend="codex")
@@ -270,7 +269,6 @@ def test_m1_openai_honours_the_time_limit(env, openai_http):
     assert seen[0][2] == 5
 
 
-@pytest.mark.xfail(strict=True, reason="M2: a lost ChatGPT-plan run is reported as an unknown dollar cost")
 def test_m2_plan_runs_are_not_unknown_dollar_costs(env, monkeypatch):
     fake_codex(monkeypatch)
 

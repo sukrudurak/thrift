@@ -30,6 +30,8 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+from .accounting import trusted_usage
+
 FAMILIES = ("haiku", "sonnet", "opus")  # Claude Code resolves each to the newest model in that family
 
 # These would make `claude -p` bill an API key or a cloud account instead of the subscription.
@@ -181,12 +183,10 @@ def parse(stdout, stderr="", returncode=0, asked_model=""):
     u = data.get("usage") or {}
     if data.get("is_error"):
         err = ClaudeCodeError(f"claude -p reported an error: {str(data.get('result'))[:300]}")
-        err.usage = {k: u.get(k, 0) or 0 for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
-                                                   "cache_read_input_tokens")}
+        err.usage = trusted_usage(u) if isinstance(data.get("usage"), dict) else None  # None: recorded as unknown
         raise err
-    usage = NS(input_tokens=u.get("input_tokens", 0) or 0, output_tokens=u.get("output_tokens", 0) or 0,
-               cache_creation_input_tokens=u.get("cache_creation_input_tokens", 0) or 0,
-               cache_read_input_tokens=u.get("cache_read_input_tokens", 0) or 0)
+    # passed on as reported: missing or malformed usage stays missing (Thrift records it as unknown, never 0)
+    usage = u if isinstance(data.get("usage"), dict) else None
     model_ids = list((data.get("modelUsage") or {}).keys())
     return NS(content=[NS(type="text", text=str(data.get("result", "")))], usage=usage,
               model=model_ids[0] if model_ids else asked_model, model_ids=model_ids,

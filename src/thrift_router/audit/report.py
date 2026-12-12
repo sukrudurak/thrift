@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import paths
+from .. import ledger as _ledger_mod
 from ..files import markdown_to_html
 from . import finding, measure, scan, sessions, setup
 
@@ -29,6 +30,7 @@ def _slug(project):
     return re.sub(r"[^A-Za-z0-9_-]", "_", Path(project).resolve().name) or "project"
 
 
+@_ledger_mod.pinned_to(lambda *a, **k: _ledger_mod.LIVE_LEDGER)  # test calls are always real: the live ledger
 def run_audit(project=".", do_measure=True, measure_model=None, cap_usd=0.10, on_event=print,
               allow_uncapped=False):
     project = Path(project).resolve()

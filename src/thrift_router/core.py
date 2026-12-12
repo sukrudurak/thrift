@@ -32,7 +32,7 @@ from pathlib import Path
 
 from . import checks, discovery, ledger, paths
 from . import files as filetools
-from .accounting import (BatchSubmissionUnknown, Budget, BudgetExceeded, CannotEnforceBudget, Operation,
+from .accounting import (BatchSubmissionUnknown, Budget, trusted_usage, BudgetExceeded, CannotEnforceBudget, Operation,
                          UnknownPrice, byte_bound, cost_upper_bound,
                          describe_cost, locked, new_id, price_usage)
 from .memory import Session
@@ -192,8 +192,10 @@ class Thrift:
             client = object()
         self.demo = demo
         self.cache_name = "models_cache.json"
+        self.ledger_name = ledger.DEMO_LEDGER if demo else ledger.LIVE_LEDGER  # where this object's entries belong
         if demo:
-            ledger.LEDGER_NAME = "demo_ledger.jsonl"
+            if not ledger.overridden():  # a --demo process: demo is its default. Inside `ledger.using()` the
+                ledger.LEDGER_NAME = ledger.DEMO_LEDGER  # caller already chose, so the default is left alone
             self.cache_name = "demo_models_cache.json"
         if client is None:
             if demo:
@@ -205,7 +207,8 @@ class Thrift:
                 import anthropic
                 client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
         self.client = client
-        self.budget = Budget(self.config, ledger)
+        self.books = ledger.Books(self.ledger_name)  # this object's own ledger, whatever other threads do
+        self.budget = Budget(self.config, self.books)
         self.prices = self.config["prices_usd_per_million_tokens"]
         if self.backend == "openai":
             self.prices = dict(self.prices, _version=self.config.get("openai_price_version", "user GPT tariffs"))
@@ -378,9 +381,21 @@ class Thrift:
                 raise
 
         latency = int((time.monotonic() - started) * 1000)
-        text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
-        usage = {k: getattr(response.usage, k, 0) or 0 for k in
-                 ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+        text = "".join(b.text for b in (getattr(response, "content", None) or []) if getattr(b, "type", "") == "text")
+        usage = trusted_usage(getattr(response, "usage", None))
+        if usage is None:  # answered, but how much it used is unknown: never settled as free
+            with locked():
+                self.budget.settle(res_id, "unknown")
+                entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "res_id": res_id,
+                                      "role": role, "model_id": getattr(response, "model", None) or model["id"],
+                                      "model_name": short_name(model), "line": model["line"], "effort": effort,
+                                      "step": step, "task_type": task_type, "cost_usd": None,
+                                      "cost_source": "unknown: the answer had no usable usage figures "
+                                                     "(the reservation stays counted)",
+                                      "reserved_usd": amount, "outcome": "no_usage", "usage_unknown": True,
+                                      "latency_ms": latency, **(extra or {})})
+            op.add(entry)
+            return text, entry
         priced = price_usage(usage, model, self.prices)
         cost = priced["cost"]
         with locked():
@@ -416,7 +431,8 @@ class Thrift:
         backend = "codex" if self.backend == "codex" else "claude-code"
         rows = [e for e in rows if e.get("kind") != "token_reserve" or e.get("backend", "claude-code") == backend]
         done = {e.get("token_res_id") for e in rows if e.get("kind") == "token_release" or
-                (e.get("kind") == "call" and e.get("backend") == backend and e.get("outcome") != "lost")}
+                (e.get("kind") == "call" and e.get("backend") == backend
+                 and e.get("outcome") not in ("lost", "no_usage") and not e.get("usage_unknown"))}
         used = sum(sum(e.get(k, 0) or 0 for k in self.TOKEN_FIELDS) for e in rows
                    if e.get("kind") == "call" and e.get("backend") == backend)
         held = sum(e.get("tokens", 0) for e in rows if e.get("kind") == "token_reserve" and e["token_res_id"] not in done)
@@ -466,10 +482,13 @@ class Thrift:
         finally:
             if timeout and isinstance(old_timeout, (int, float)):
                 self.client.timeout = old_timeout
-        text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
-        usage = {k: getattr(response.usage, k, 0) or 0 for k in
-                 ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+        text = "".join(b.text for b in (getattr(response, "content", None) or []) if getattr(b, "type", "") == "text")
+        usage = trusted_usage(getattr(response, "usage", None))
+        unknown = usage is None  # it ran, but how much allowance it used is unknown: the token hold stays counted
+        if unknown:
+            usage, extra = {}, {**(extra or {}), "outcome": "no_usage", "usage_unknown": True}
         equiv = getattr(response, "api_equivalent_usd", None)
+        equiv = equiv if isinstance(equiv, (int, float)) and not isinstance(equiv, bool) and equiv >= 0 else None
         entry = ledger.write({"kind": "call", "op_id": op.op_id, "call_id": new_id("call"), "role": role,
                               "model_id": getattr(response, "model", None) or model["id"],
                               "model_name": short_name(model), "line": model["line"], "effort": effort, "step": step,
@@ -789,14 +808,17 @@ class Thrift:
                       cost_usd=cost, events=events, checks=results, alerts=alerts, saved_to=saved,
                       status=status, op_id=op.op_id, cost_complete=op.complete, cost_breakdown=op.by_role(),
                       cost_source=_cost_source(op),
-                      tokens=op.tokens(), models_used=sorted({c["model_id"] for c in op.calls}),
+                      tokens=None if op.usage_unknown() else op.tokens(),
+                      models_used=sorted({c["model_id"] for c in op.calls}),
                       pricing_version=self.prices.get("_version"),
                       latency_ms=int((time.monotonic() - started) * 1000),
                       try_once=try_once, next_steps=_next_steps(results) if try_once else [],
                       playbook_notes=notes_used,
                       backend=self.backend,
-                      api_equivalent_usd=(round(sum(c.get("api_equivalent_usd") or 0 for c in op.calls), 6)
-                                          if self.backend == "claude-code" else None))
+                      api_equivalent_usd=(round(sum(c["api_equivalent_usd"] for c in op.calls), 6)
+                                          if self.backend == "claude-code" and op.calls and not op.usage_unknown()
+                                          and all(c.get("api_equivalent_usd") is not None for c in op.calls)
+                                          else None))  # unknown is never shown as a smaller total
 
     def _chosen_rung(self, model):
         """The rung for a model the user chose by line ("sonnet") or id. No paid sorting."""
@@ -964,7 +986,7 @@ class Thrift:
         if not_accepted == bool(batch_id):
             raise ValueError("Give either a batch id or --not-accepted.")
         if not_accepted:
-            self.budget.settle(record["res_id"], "released", 0.0)
+            self.budget.settle(record["res_id"], "released", 0.0, evidence="you confirmed the batch was not accepted")
             record.update(status="not_accepted")
             ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": record["op_id"],
                           "res_id": record["res_id"], "outcome": "not accepted (confirmed by user)"})
@@ -1067,7 +1089,8 @@ class Thrift:
             latest = ledger.latest_settle(record.get("res_id"))
             already_released = latest is not None and latest.get("status") == "released"
             if record.get("res_id") and not already_released and set(record["items"]) <= recorded_now:
-                self.budget.settle(record["res_id"], "released")  # the items now carry their own costs
+                self.budget.settle(record["res_id"], "released",  # the items now carry their own costs
+                                   evidence="every batch item is recorded with its own cost")
         summary = ["# Batch results", "", f"Batch: {batch_id}", "",
                    "| Item | Name | Result | Problems | Cost |", "|---|---|---|---|---|"]
         summary += [f"| {r['id']} | {r['name']} | {r['status']} | {r['problems'] or '-'} | "
@@ -1087,3 +1110,6 @@ class Thrift:
                 return batch_id, rows
             time.sleep(poll_seconds)
 
+
+# Every Thrift method records into this object's own ledger (live or demo) for the whole operation.
+ledger.pin_methods(Thrift, lambda self: getattr(self, "ledger_name", None))

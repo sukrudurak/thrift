@@ -91,7 +91,9 @@ def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=Non
     if result.backend in ("claude-code", "codex"):
         tok = sum((result.tokens or {}).values()) if isinstance(result.tokens, dict) else result.tokens
         equiv = f" · API-equivalent ${result.api_equivalent_usd:.4f}" if result.api_equivalent_usd else ""
-        print(f"   🎟️ this request: not charged (your subscription) · {calls} {result.backend} run(s) · {tok} tokens{equiv}")
+        label = "ChatGPT (Codex)" if result.backend == "codex" else "Claude Code"
+        used = f"{tok:,} tokens" if isinstance(tok, int) else f"allowance used: unknown ({label} didn't report it)"
+        print(f"   🎟️ this request: not charged (your subscription) · {calls} {label} run(s) · {used}{equiv}")
     else:
         print(f"   💷 this request: {describe_cost(result.cost_usd, result.cost_complete)} "
               f"(calculated API cost of {calls} call(s), prices {result.pricing_version})")
@@ -1005,6 +1007,42 @@ def _main(argv=None):
         sys.exit(f"⚠️ {err}")
 
 
+def reconcile_main(argv):
+    """Money held for calls whose outcome is unknown, and settling one from a reliable figure."""
+    from . import ledger
+    from .accounting import Budget, SettlementConflict
+    p = argparse.ArgumentParser(prog="thrift-router reconcile",
+                                description="List reservations whose outcome is unknown, or settle one once you "
+                                            "know the real figure (for example from the provider's usage page). "
+                                            "Until then the full reserved amount stays counted against your limits.")
+    p.add_argument("res_id", nargs="?", help="the reservation (res_...) to settle")
+    p.add_argument("amount", nargs="?", type=float, help="what it really cost, in dollars")
+    p.add_argument("--source", help="where the figure comes from (required when settling)")
+    p.add_argument("--demo", action="store_true", help="the demo ledger")
+    a = p.parse_args(argv)
+    name = ledger.DEMO_LEDGER if a.demo else ledger.LIVE_LEDGER
+    books = ledger.Books(name)
+    if not a.res_id:
+        held = books.held_reservations()
+        if not held:
+            print("✅ Nothing is waiting: every reservation has a known outcome.")
+            return 0
+        print("⏳ Waiting for a reliable figure (each amount is the most it could have cost, and stays counted):")
+        for h in held:
+            print(f"   {h['res_id']}  ${h['amount_usd']:.4f}  {h['status']}  {h['time']}")
+        print("   Settle one with: thrift-router reconcile RES_ID AMOUNT --source \"provider usage page\"")
+        return 0
+    if a.amount is None:
+        p.error("give the amount it really cost")
+    try:
+        entry = Budget(paths.load_config(), books).reconcile(a.res_id, a.amount, a.source)
+    except (ValueError, SettlementConflict) as err:
+        print(f"❌ {err}")
+        return 1
+    print(f"✅ {a.res_id} settled at ${entry['actual_usd']:.4f} ({entry['source']}). It was {entry['was']}.")
+    return 0
+
+
 def _dispatch(argv):
     if argv and argv[0] == "providers":
         from .providers import available, import_prices
@@ -1057,6 +1095,8 @@ def _dispatch(argv):
         return handover_main(argv[1:])
     if argv and argv[0] == "session":
         return session_main(argv[1:])
+    if argv and argv[0] == "reconcile":
+        return reconcile_main(argv[1:])
     if argv and argv[0] == "batch-resolve":
         r = argparse.ArgumentParser(prog="thrift-router batch-resolve",
                                     description="Decide a batch whose submission outcome was unknown, after checking "
@@ -1124,7 +1164,7 @@ def _dispatch(argv):
     if args.report:  # free and offline: reads the local ledger only
         from . import ledger
         if args.demo:
-            ledger.LEDGER_NAME = "demo_ledger.jsonl"
+            ledger.LEDGER_NAME = ledger.DEMO_LEDGER
         cfg = paths.load_config()
         print(ledger.build_report(cfg["prices_usd_per_million_tokens"], cfg["budget"], args.days))
         return

@@ -239,7 +239,7 @@ async function openNexus(id, quiet) {
   const {status, data} = await api("/api/nexus/run?id=" + encodeURIComponent(id));
   if (status !== 200) { $("nxDetail").innerHTML = `<div class="banner b-bad">${esc(data.error)}</div>`; return; }
   const live = data.running;
-  const tasks = data.tasks.map(t => `<tr><td>${esc(t.title)}</td><td>${esc(t.model || "")}</td><td>${nxPill(t.status.replace("_", " "))}</td><td>${t.cost_usd == null ? "unknown" : money(t.cost_usd)}</td></tr>`).join("");
+  const tasks = data.tasks.map(t => `<tr><td>${esc(t.title)}</td><td>${esc(t.model || "")}</td><td>${nxPill(t.status.replace("_", " "))}</td><td>${t.cost_usd == null ? "unknown" : money(t.cost_usd)}${t.usage_unknown && t.cost_usd != null ? " · usage unknown" : ""}</td></tr>`).join("");
   const why = (data.decisions || []).map(d => `<li><b>${esc(d.choice)}</b>: ${esc(d.why)}</li>`).join("");
   const unknown = data.tasks.some(t => t.status === "outcome_unknown");
   $("nxDetail").innerHTML = `<div class="card" style="margin-top:16px;padding:16px">
@@ -439,7 +439,7 @@ async function loadSpending() {
         <div class="sub">Gold: confirmed. Amber: held (an upper bound, not spending). Strict limits: ${b.strict === false ? "off" : "on"}.</div>
         <div class="sub" ${["openai", "codex"].includes(INFO.backend) ? "hidden" : ""}>Fable today: ${s.fable_today} of ${b.fable_calls_per_day} calls</div></div>
       <div class="card"><h3 style="margin-top:0">Last 14 days</h3><div style="font-size:26px;font-weight:700">${money(d.total_cost)}</div>
-        <div class="sub">${d.requests} requests · ${d.calls} calls · ${d.tokens.toLocaleString()} tokens${d.unknown_cost_calls ? ` · ⚠️ ${d.unknown_cost_calls} unknown` : ""}</div>
+        <div class="sub">${d.requests} requests · ${d.calls} calls · ${d.tokens.toLocaleString()} tokens${d.unknown_cost_calls ? ` · ⚠️ ${d.unknown_cost_calls} unknown` : ""}${d.subscription && d.subscription.unknown_runs ? ` · ⚠️ ${d.subscription.unknown_runs} subscription run(s) with unknown usage` : ""}</div>
         <div class="sub">${money(d.calculated_cost)} from exact tariffs${d.estimated_cost ? ` · ${money(d.estimated_cost)} estimated` : ""}${d.provider_reported_cost ? ` · ${money(d.provider_reported_cost)} reported by Claude Code` : ""} · prices ${esc(d.pricing_version)}</div>
         <svg id="spark" viewBox="0 0 280 90" preserveAspectRatio="none">${d.daily.map((x, i) => { const h = Math.max(x.cost / maxDay * 80, x.cost ? 3 : 1);
           return `<rect x="${i * w + 2}" y="${88 - h}" width="${w - 4}" height="${h}" rx="3" fill="var(--gold)" opacity="${x.cost ? 1 : .25}"><title>${x.day}: ${money(x.cost)}</title></rect>`; }).join("")}</svg></div>
