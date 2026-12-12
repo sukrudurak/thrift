@@ -1,0 +1,240 @@
+"""Documents and dashboard stabilisation (ChatGPT review H06, M16-M21). No paid calls."""
+
+import base64
+import http.client
+import io
+import json
+import os
+import re
+import zipfile
+
+import pytest
+
+from thrift_router import exporters, files, web
+
+sys_path = os.path.dirname(__file__)
+import sys  # noqa: E402
+sys.path.insert(0, sys_path)
+from test_dashboard import call, server  # noqa: E402,F401
+
+
+def reader(name):
+    import importlib
+    if os.environ.get("THRIFT_REQUIRE_READERS"):
+        return importlib.import_module(name)
+    return pytest.importorskip(name)
+
+
+# ---------------------------------------------------------------- H06 nothing is cut from slides
+
+def long_markdown():
+    para = "PARA-START " + " ".join(f"word{i}" for i in range(400)) + " PARA-MIDDLE " + \
+        " ".join(f"more{i}" for i in range(400)) + " PARA-END"
+    code = "CODE-START\n" + "\n".join(f"line_{i} = {i}  # comment" for i in range(60)) + "\nCODE-MIDDLE\n" + \
+        "\n".join(f"other_{i} = {i}" for i in range(60)) + "\nCODE-END"
+    bullets = "\n".join(f"- bullet {i} BULLET-{i}" for i in range(20))
+    return f"# Report\n\nIntro line.\n\n## Long part\n\n{para}\n\n```python\n{code}\n```\n\n{bullets}\n\n## Last\n\nFINAL-MARKER"
+
+
+def slide_texts(path):
+    with zipfile.ZipFile(path) as z:
+        names = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+                       key=lambda n: int(re.findall(r"\d+", n)[0]))
+        return [" ".join(re.findall(r"<a:t>(.*?)</a:t>", z.read(n).decode(), re.S)) for n in names]
+
+
+def test_every_marker_survives_in_the_slides_in_order(tmp_path):
+    out = exporters.export(long_markdown(), tmp_path / "long.pptx")
+    text = "\n".join(slide_texts(out))
+    markers = ["PARA-START", "PARA-MIDDLE", "PARA-END", "CODE-START", "CODE-MIDDLE", "CODE-END", "BULLET-0",
+               "BULLET-19", "FINAL-MARKER"]
+    positions = [text.index(m) for m in markers]
+    assert positions == sorted(positions)                                  # original order kept
+    assert all(f"word{i}" in text for i in range(400)) and all(f"line_{i} = {i}" in text for i in range(60))
+
+
+def test_continuation_slides_stay_readable(tmp_path):
+    slides = exporters.slides_from(long_markdown(), "Report")
+    for title, paras in slides[1:]:
+        assert len(paras) <= exporters.SLIDE_ITEMS
+        assert sum(len(t) for t, _ in paras) <= exporters.SLIDE_CHARS + exporters.PIECE_CHARS
+    assert any(t.endswith("(continued)") for t, _ in slides)
+
+
+def test_the_long_pptx_opens_in_a_real_reader(tmp_path):
+    pptx = reader("pptx")
+    out = exporters.export(long_markdown(), tmp_path / "long.pptx")
+    deck = pptx.Presentation(str(out))
+    text = " ".join(sh.text_frame.text for s in deck.slides for sh in s.shapes if sh.has_text_frame)
+    assert "PARA-END" in text and "CODE-END" in text and "FINAL-MARKER" in text
+
+
+# ---------------------------------------------------------------- M17 safe Word reading
+
+def make_docx(path, xml, compress=zipfile.ZIP_DEFLATED):
+    with zipfile.ZipFile(path, "w", compress) as z:
+        z.writestr("word/document.xml", xml)
+    return path
+
+
+def test_a_normal_word_file_is_read(tmp_path):
+    f = make_docx(tmp_path / "ok.docx", '<w:document><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>')
+    assert files.docx_to_text(f) == "Hello"
+
+
+def test_a_zip_bomb_is_refused_before_it_is_unpacked(tmp_path):
+    f = make_docx(tmp_path / "bomb.docx", "<w:document>" + " " * (30 * 1024 * 1024) + "</w:document>")
+    with pytest.raises(files.FileError, match="limit|suspicious"):
+        files.docx_to_text(f)
+
+
+def test_a_tightly_compressed_file_is_refused(tmp_path):
+    f = make_docx(tmp_path / "ratio.docx", "<w:document>" + "a" * (5 * 1024 * 1024) + "</w:document>")
+    with pytest.raises(files.FileError, match="suspicious"):
+        files.docx_to_text(f)
+
+
+@pytest.mark.parametrize("content", [b"not a zip at all", b"PK\x03\x04broken"])
+def test_a_broken_word_file_gives_a_clear_error(tmp_path, content):
+    f = tmp_path / "bad.docx"
+    f.write_bytes(content)
+    with pytest.raises(files.FileError):
+        files.docx_to_text(f)
+
+
+def test_a_zip_without_a_document_or_with_bad_xml_gives_a_clear_error(tmp_path):
+    with zipfile.ZipFile(tmp_path / "empty.docx", "w") as z:
+        z.writestr("other.txt", "x")
+    with pytest.raises(files.FileError, match="not a Word document"):
+        files.docx_to_text(tmp_path / "empty.docx")
+    with pytest.raises(files.FileError, match="not a valid Word"):
+        files.docx_to_text(make_docx(tmp_path / "x.docx", "\x00\x01 garbage"))
+
+
+# ---------------------------------------------------------------- M16 request limits
+
+def raw_post(base, path, body, length=None, extra=None):
+    host, port = base.replace("http://", "").split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=30)
+    headers = {"Content-Type": "application/json", "X-Thrift": "1", "Host": f"127.0.0.1:{port}", **(extra or {})}
+    headers["Content-Length"] = str(len(body)) if length is None else length
+    conn.putrequest("POST", path, skip_host=True, skip_accept_encoding=True)
+    for k, v in headers.items():
+        conn.putheader(k, v)
+    conn.endheaders()
+    if body:
+        try:
+            conn.send(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+    r = conn.getresponse()
+    return r.status, json.loads(r.read() or b"{}")
+
+
+def test_a_huge_request_is_refused_before_it_is_read(server):
+    base, _ = server
+    status, data = raw_post(base, "/api/ask", b"", length=str(web.MAX_BODY + 1))
+    assert status == 413
+
+
+@pytest.mark.parametrize("length", ["abc", "-5"])
+def test_a_bad_content_length_is_refused(server, length):
+    base, _ = server
+    status, _ = raw_post(base, "/api/ask", b"", length=length)
+    assert status == 400
+
+
+def test_bad_base64_and_oversized_files_are_refused(server):
+    base, _ = server
+    status, data = call(base, "/api/ask", {"prompt": "hi", "files": [{"name": "a.txt", "data": "%%%not base64"}]})
+    assert status == 400 and "base64" in data["error"]
+    big = "A" * (web.MAX_FILE * 4 // 3 + 100)
+    status, data = call(base, "/api/ask", {"prompt": "hi", "files": [{"name": "a.txt", "data": big}]})
+    assert status == 413
+    status, _ = call(base, "/api/ask", {"prompt": "hi", "files": [{"name": "x", "data": "eA=="}] * 11})
+    assert status == 400
+    status, _ = call(base, "/api/ask", [1, 2, 3])
+    assert status == 400
+
+
+# ---------------------------------------------------------------- M19 every format downloads
+
+SIGNATURES = {"md": b"# ", "txt": b"#", "html": b"<!DOCTYPE html>", "docx": b"PK", "pdf": b"%PDF",
+              "pptx": b"PK", "xlsx": b"PK"}
+
+
+@pytest.mark.parametrize("fmt", list(SIGNATURES))
+def test_the_dashboard_exports_every_format(server, fmt):
+    base, _ = server
+    host, port = base.replace("http://", "").split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=30)
+    body = json.dumps({"text": "# Title\n\nHello EXPORT-MARKER\n\n| a | b |\n|---|---|\n| 1 | 2 |", "format": fmt})
+    conn.request("POST", "/api/export", body, {"Content-Type": "application/json", "X-Thrift": "1"})
+    r = conn.getresponse()
+    data = r.read()
+    assert r.status == 200 and data.startswith(SIGNATURES[fmt])
+    assert r.getheader("Content-Type") == web.CONTENT_TYPES[f".{fmt}"]
+    assert f'filename="thrift-answer.{fmt}"' in r.getheader("Content-Disposition")
+    if fmt in ("docx", "pptx", "xlsx"):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            assert "EXPORT-MARKER" in "".join(z.read(n).decode("utf-8", "ignore") for n in z.namelist())
+    elif fmt != "pdf":
+        assert b"EXPORT-MARKER" in data
+
+
+def test_the_page_offers_every_format():
+    page = (exporters.Path(web.__file__).parent / "web" / "index.html").read_text(encoding="utf-8")
+    for fmt in SIGNATURES:
+        assert f'data-act="{fmt}"' in page
+
+
+# ---------------------------------------------------------------- M20 scan boundaries
+
+def test_scanning_outside_the_project_needs_confirmation(server, tmp_path_factory):
+    base, _ = server
+    outside = tmp_path_factory.mktemp("elsewhere")
+    (outside / "a.py").write_text("print(1)\n")
+    status, data = call(base, "/api/audit", {"project": str(outside)})
+    assert status == 409 and data["confirm"]
+    status, _ = call(base, "/api/audit", {"project": str(outside), "confirm_outside": True})
+    assert status == 200
+
+
+def test_private_and_system_folders_are_never_scanned(server):
+    base, _ = server
+    for folder in (os.path.expanduser("~"), os.path.expanduser("~/.ssh"), os.path.abspath(os.sep)):
+        status, data = call(base, "/api/audit", {"project": folder, "confirm_outside": True})
+        assert status == 400, folder
+
+
+# ---------------------------------------------------------------- M21 MCP docs
+
+def test_mcp_docs_list_every_format():
+    src = (exporters.Path(web.__file__).parent / "mcp_server.py").read_text(encoding="utf-8")
+    assert ".pdf, .pptx or .xlsx" in src
+
+
+def test_excel_keeps_the_text_around_tables(tmp_path):
+    md = "# Prices\n\nBEFORE-TABLE note\n\n| item | cost |\n|---|---|\n| tea | 2 |\n\nAFTER-TABLE note"
+    out = exporters.export(md, tmp_path / "t.xlsx")
+    with zipfile.ZipFile(out) as z:
+        allxml = "".join(z.read(n).decode() for n in z.namelist())
+    assert "BEFORE-TABLE" in allxml and "AFTER-TABLE" in allxml and 'name="Text"' in allxml
+    openpyxl = reader("openpyxl")
+    wb = openpyxl.load_workbook(out)
+    assert wb.sheetnames == ["Table 1", "Text"] and wb["Table 1"]["B2"].value == 2
+
+
+def test_the_pdf_opens_in_a_real_reader_and_keeps_its_text(tmp_path):
+    pypdf = reader("pypdf")
+    out = exporters.export(long_markdown(), tmp_path / "long.pdf")
+    text = " ".join(page.extract_text() for page in pypdf.PdfReader(str(out)).pages)
+    for marker in ("PARA-START", "PARA-END", "CODE-START", "CODE-END", "FINAL-MARKER"):
+        assert marker in text
+
+
+def test_the_word_file_opens_in_a_real_reader_and_keeps_its_text(tmp_path):
+    docx = reader("docx")
+    out = exporters.export(long_markdown(), tmp_path / "long.docx")
+    text = "\n".join(p.text for p in docx.Document(str(out)).paragraphs)
+    assert "PARA-END" in text and "CODE-END" in text and "FINAL-MARKER" in text

@@ -46,7 +46,7 @@ def build(thrift):
         mode:    optional: write, code, debug, review, summarise, plan (or empty for automatic)
         files:   optional absolute paths of files to attach (PDF, Word, images, code, text)
         session: optional name to remember the conversation between calls
-        save_as: optional path to save the answer (.md, .txt, .html or .docx)
+        save_as: optional path to save the answer (.md, .txt, .html, .docx, .pdf, .pptx or .xlsx)
         """
         try:
             r = thrift.ask(prompt, mode=mode or None, files=files or [], session=session or None,

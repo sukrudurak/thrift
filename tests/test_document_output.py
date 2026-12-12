@@ -42,6 +42,15 @@ Prices — in £ — are estimates…
 """
 
 
+def reader(name):
+    """A real document reader. Skipped locally when missing; required in the CI documents job."""
+    import importlib
+    import os
+    if os.environ.get("THRIFT_REQUIRE_READERS"):
+        return importlib.import_module(name)  # fails loudly instead of skipping
+    return pytest.importorskip(name)
+
+
 def test_markdown_reader():
     kinds = [k for k, _ in exporters.blocks(MD)]
     assert kinds[:3] == ["heading", "para", "heading"] and "table" in kinds and "code" in kinds
@@ -65,7 +74,7 @@ def test_docx(tmp_path):
     assert "word/document.xml" in names and "word/styles.xml" in names
     xml = zipfile.ZipFile(f).read("word/document.xml").decode()
     assert 'w:val="Heading1"' in xml and "<w:tbl>" in xml and "Consolas" in xml
-    docx = pytest.importorskip("docx")
+    docx = reader("docx")
     d = docx.Document(str(f))
     assert d.paragraphs[0].text == "Release plan" and d.paragraphs[0].style.name == "Heading 1"
     assert d.tables[0].cell(2, 2).text == "0.0021"
@@ -76,7 +85,7 @@ def test_xlsx_keeps_numbers_as_numbers(tmp_path):
     well_formed(f)
     sheet = zipfile.ZipFile(f).read("xl/worksheets/sheet1.xml").decode()
     assert '<c r="C3"><v>0.0021</v></c>' in sheet and "Workload" in sheet
-    openpyxl = pytest.importorskip("openpyxl")
+    openpyxl = reader("openpyxl")
     ws = openpyxl.load_workbook(str(f)).active
     assert ws["C3"].value == 0.0021 and ws["A1"].font.b
 
@@ -92,7 +101,7 @@ def test_pptx_has_a_title_slide_and_one_slide_per_heading(tmp_path):
     names = well_formed(f)
     slides = sorted(n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n))
     assert len(slides) == 5
-    pptx = pytest.importorskip("pptx")
+    pptx = reader("pptx")
     p = pptx.Presentation(str(f))
     titles = [s.shapes[0].text_frame.text for s in p.slides]
     assert titles == ["ClassRoar plan", "Release plan", "Goals", "Costs", "Steps"]
