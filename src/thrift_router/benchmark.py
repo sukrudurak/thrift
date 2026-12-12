@@ -415,6 +415,11 @@ def unknown_row(input_id):
                         "Not repeated without your permission."}
 
 
+def _benchmark_ledger(spec, demo=False, *a, thrift=None, **k):
+    return ledger.DEMO_LEDGER if demo else (getattr(thrift, "ledger_name", None) or ledger.LIVE_LEDGER)
+
+
+@ledger.pinned_to(_benchmark_ledger)
 def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow_function_spend=False,
                   thrift=None, resume=False, fresh=False, retry_unknown=False, continue_now=False,
                   wait_for_allowance=False, poll_seconds=300, max_wait_hours=12):

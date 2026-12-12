@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from . import paths
+from . import ledger
 
 FILE = "model_day.json"
 
@@ -108,6 +109,7 @@ def _verdict(cur, new):
     return "same", "same pass rate and about the same cost"
 
 
+@ledger.pinned_to(lambda t, *a, **k: getattr(t, "ledger_name", None))
 def run(t, rules, new_models, budget_usd, out_dir=None, on_event=print, demo=False):
     """Re-run each rule's benchmark on the new models, within budget_usd in total."""
     from .benchmark import load_spec, run_benchmark

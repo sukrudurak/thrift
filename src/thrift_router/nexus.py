@@ -770,6 +770,10 @@ def run(t, goal, mode="auto", say=print, **kw):
     return Run(t, goal, mode, say=say, **kw).start()
 
 
+# A Nexus run records into its Thrift object's ledger in every method, including outside-model calls.
+ledger.pin_methods(Run, lambda self: getattr(getattr(self, "t", None), "ledger_name", None))
+
+
 def resume(t, run_id=None, retry_unknown=False, say=print):
     w = load(run_id)
     if not w:

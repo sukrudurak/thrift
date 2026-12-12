@@ -58,6 +58,63 @@ def ledger_file():
     return paths.data_dir() / current_name()
 
 
+class Books:
+    """One ledger, named explicitly. Every call goes to that ledger whatever any other thread or operation has
+    chosen: `Books("ledger.jsonl").write(entry)` can never land in the demo ledger. Budgets are given one."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __getattr__(self, attr):
+        import sys
+        target = getattr(sys.modules[__name__], attr)
+        if not callable(target):
+            return target
+
+        def call(*args, **kwargs):
+            with using(self.name):
+                return target(*args, **kwargs)
+        return call
+
+
+def pin_methods(cls, name_of):
+    """Every method of `cls` runs with its object's own ledger (`name_of(self)`), so all the reservations,
+    settlements and records an operation makes go to one ledger for its whole life, in any thread it runs in."""
+    import functools
+    import inspect
+    for attr, fn in list(vars(cls).items()):
+        if attr.startswith("__") or not inspect.isfunction(fn) or inspect.isgeneratorfunction(fn):
+            continue
+
+        def wrap(fn=fn):
+            @functools.wraps(fn)
+            def pinned(self, *args, **kwargs):
+                name = name_of(self)
+                if not name:
+                    return fn(self, *args, **kwargs)
+                with using(name):
+                    return fn(self, *args, **kwargs)
+            return pinned
+        setattr(cls, attr, wrap())
+    return cls
+
+
+def pinned_to(name_of):
+    """The same for a function: `name_of(*args, **kwargs)` gives the ledger name (None leaves it as it is)."""
+    import functools
+
+    def deco(fn):
+        @functools.wraps(fn)
+        def pinned(*args, **kwargs):
+            name = name_of(*args, **kwargs)
+            if not name:
+                return fn(*args, **kwargs)
+            with using(name):
+                return fn(*args, **kwargs)
+        return pinned
+    return deco
+
+
 def _now():
     return datetime.now(timezone.utc)
 

@@ -101,8 +101,9 @@ def _save(name, entry):
 
 # ---------------------------------------------------------------- calling a guest
 
+@ledger.pinned_to(lambda t, *a, **k: getattr(t, "ledger_name", None))
 def call(t, op, name, system, prompt, max_tokens, role, timeout=None, runner=None, opener=None):
-    """One answer from a guest, recorded in the ledger. Returns (text, entry). Raises GuestError."""
+    """One answer from a guest, recorded in `t`'s ledger. Returns (text, entry). Raises GuestError."""
     g = settings(t.config).get(name) or {}
     if not enabled(name, t.config):
         raise GuestError(f"{GUESTS[name]['label']} is off. Turn it on with: thrift-router nexus guests enable {name}")

@@ -22,6 +22,8 @@ import json
 import re
 from pathlib import Path
 
+from . import ledger
+
 MAX_STEPS = 6
 THINK_BUDGET = 0.05
 
@@ -87,6 +89,7 @@ def _ready(project, finding):
     return not left and not base
 
 
+@ledger.pinned_to(lambda t, *a, **k: getattr(t, "ledger_name", None))
 def run(t, goal, project=".", budget_usd=1.0, think_usd=THINK_BUDGET, max_steps=MAX_STEPS, ask=None,
         demo=False, say=print):
     """Work towards the goal. ask(question) -> bool is used before any change; None means don't change anything."""

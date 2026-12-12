@@ -186,7 +186,8 @@ class Thrift:
                 import anthropic
                 client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
         self.client = client
-        self.budget = Budget(self.config, ledger)
+        self.books = ledger.Books(self.ledger_name)  # this object's own ledger, whatever other threads do
+        self.budget = Budget(self.config, self.books)
         self.prices = self.config["prices_usd_per_million_tokens"]
         if demo:
             # the pretend models get fixture prices, clearly labelled, so demo numbers are never mistaken for tariffs
@@ -1036,3 +1037,6 @@ class Thrift:
                 return batch_id, rows
             time.sleep(poll_seconds)
 
+
+# Every Thrift method records into this object's own ledger (live or demo) for the whole operation.
+ledger.pin_methods(Thrift, lambda self: getattr(self, "ledger_name", None))
