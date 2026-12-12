@@ -327,6 +327,11 @@ class Run:
                 if not guests.enabled(g, t.config):
                     raise ValueError(f"{guests.GUESTS[g]['label']} is off. Turn it on first (you will see a privacy "
                                      f"warning): thrift-router nexus guests enable {g} --via codex")
+            if with_guests and lim["max_models"] < len(with_guests) + 1:
+                names = " and ".join(guests.GUESTS[g]["label"] for g in with_guests)
+                raise ValueError(f"You asked for {names}, and a Claude model always builds, so this run needs "
+                                 f"--max-models {len(with_guests) + 1} or more (it is {lim['max_models']}). "
+                                 "Outside models count towards the limit. Nothing was sent.")
             self.w = {"run_id": run_id or "nx-" + uuid.uuid4().hex[:10], "goal": goal, "mode": mode,
                       "requirements": requirements, "parts": validate_parts(parts, lim["max_parts"]), "limits": lim,
                       "allowed": allowed, "checks": list(check_names), "required": list(required),
@@ -458,6 +463,12 @@ class Run:
                 new = self.op.calls[before:]
                 last_error = f"{type(err).__name__}: {err}"[:300]
                 entry.setdefault("failures", []).append({"model": ln, "error": last_error})
+                if ln in self.w["guests"]:  # not a classified outcome: it may have been sent, so never assume
+                    entry["status"] = "outcome_unknown"  # a refusal (and never move on and pay again)
+                    self.event(f"{task_id}: outcome unknown on {ln} ({type(err).__name__})")
+                    raise Stopped("paused", f"task {task_id} on {ln} ended with an unexpected error "
+                                            f"({type(err).__name__}). It may have been processed, so it is not "
+                                            "repeated automatically. Resume with --retry-unknown to send it again.")
                 if any(c.get("outcome") == "lost" for c in new):
                     entry["status"] = "outcome_unknown"
                     self.event(f"{task_id}: outcome unknown on {ln} ({type(err).__name__})")
@@ -617,7 +628,8 @@ class Run:
     def consensus(self):
         room = self.w["limits"]["max_models"] - len(self.w["guests"])  # outside models count towards the limit
         lines = list(reversed(self.w["allowed"]))[: max(1, min(3, room))]
-        lines = lines + [g for g in self.w["guests"] if g not in lines]
+        lines = lines + [g for g in self.w["guests"] if g not in lines]  # the whole list first, outside models
+        # included: an outside model you asked for is never dropped (the limit was checked when the run began)
         if len(lines) < 2:
             self.decide("no consensus", "only one model is allowed, so answers could not be compared")
             return self.solo(lines[0])

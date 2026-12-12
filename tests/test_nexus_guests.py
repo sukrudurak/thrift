@@ -97,18 +97,62 @@ def test_codex_timeout_is_recorded_as_lost_and_never_free():
         guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=fake_runner(timeout=True))
     assert err.value.lost and err.value.charged
     lost = [e for e in ledger.read_all() if e.get("outcome") == "lost"]
-    assert lost and lost[0]["cost_usd"] is None
+    assert lost and lost[0]["usage_unknown"] is True
 
 
-def test_codex_failure_without_usage_is_unknown_not_free():
-    """Review M02: Codex may have used ChatGPT limits even when it reports nothing."""
+def test_codex_partial_stream_then_error_is_unknown_and_keeps_partial_usage():
+    """Review M02: a turn had started, so ChatGPT may have done (and counted) work."""
+    guests.enable("chatgpt", "codex")
+    t = thrift(demo=False)
+    stream = "\n".join([json.dumps({"type": "thread.started"}), json.dumps({"type": "turn.started"}),
+                        json.dumps({"type": "turn.failed", "usage": {"input_tokens": 50, "output_tokens": 5}})])
+    with pytest.raises(guests.GuestError) as err:
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=fake_runner(stream, code=1))
+    assert err.value.charged and err.value.lost
+    row = [e for e in ledger.read_all() if e.get("kind") == "call"][-1]
+    assert row["outcome"] == "lost" and row["input_tokens"] == 50 and row["usage_unknown"] is False
+
+
+def test_codex_failure_without_usage_after_dispatch_is_unknown_not_free():
+    guests.enable("chatgpt", "codex")
+    t = thrift(demo=False)
+    stream = "\n".join([json.dumps({"type": "thread.started"}), json.dumps({"type": "turn.started"})])
+    with pytest.raises(guests.GuestError) as err:
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=fake_runner(stream, code=1))
+    assert err.value.charged and err.value.lost
+    row = [e for e in ledger.read_all() if e.get("kind") == "call"][-1]
+    assert row["outcome"] == "lost" and row["usage_unknown"] is True
+
+
+def test_codex_killed_during_generation_is_unknown_even_without_events():
     guests.enable("chatgpt", "codex")
     t = thrift(demo=False)
     with pytest.raises(guests.GuestError) as err:
-        guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=fake_runner("", code=1))
-    assert err.value.charged and err.value.lost
-    rows = [e for e in ledger.read_all() if e.get("kind") == "call"]
-    assert rows and rows[-1]["cost_usd"] is None and rows[-1]["outcome"] == "lost"
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=fake_runner("", code=-9))
+    assert err.value.lost
+
+
+def test_codex_sign_in_failure_before_dispatch_sends_nothing():
+    guests.enable("chatgpt", "codex")
+    t = thrift(demo=False)
+
+    def not_signed_in(cmd, **kw):
+        from types import SimpleNamespace as NS
+        return NS(returncode=1, stdout="", stderr="Error: not logged in. Run `codex login`.")
+    with pytest.raises(guests.GuestError) as err:
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=not_signed_in)
+    assert not err.value.charged and not err.value.lost and "before sending" in str(err.value)
+    assert not any(e.get("kind") == "call" for e in ledger.read_all())
+
+
+def test_codex_success_without_a_usage_event_is_flagged_unknown_usage():
+    guests.enable("chatgpt", "codex")
+    t = thrift(demo=False)
+    text, entry = guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review",
+                              runner=fake_runner(codex_out("ok", usage=False)))
+    assert text == "ok" and entry["usage_unknown"] is True
+    report = ledger.build_report(t.prices, t.config["budget"], days=1)
+    assert "1 with unknown usage" in report
 
 
 def test_codex_that_cannot_start_sends_nothing():
@@ -142,9 +186,11 @@ def test_a_codex_failure_in_a_run_pauses_instead_of_moving_on():
     assert review["model"] == "chatgpt" and review["status"] == "outcome_unknown"
 
 
-def test_parse_codex_ignores_noise():
-    text, usage = guests.parse_codex("warning line\n" + codex_out("hello") + "\nnot json {")
-    assert text == "hello" and usage["output_tokens"] == 30
+def test_parse_codex_ignores_noise_and_untrustworthy_counts():
+    seen = guests.parse_codex("warning line\n" + codex_out("hello") + "\nnot json {\n[1, 2]")
+    assert seen["text"] == "hello" and seen["usage"]["output_tokens"] == 30 and seen["dispatched"]
+    bad = json.dumps({"type": "turn.completed", "usage": {"input_tokens": -1, "output_tokens": "5"}})
+    assert guests.parse_codex(bad)["usage"] is None
 
 
 # ---------------------------------------------------------------- OpenAI API (paid, reserved first)
@@ -277,3 +323,158 @@ def test_consensus_with_two_models_allowed_includes_chatgpt():
     models = [x["model"] for x in w["tasks"]]
     assert len(models) == 2 and "chatgpt" in models
     assert not any(d["choice"] == "no consensus" for d in w["decisions"])
+
+
+# ---------------------------------------------------------------- review H03 (0.27.2): every provider answer
+
+def api_answer(payload, raw=None):
+    def opener(req, timeout):
+        return Resp(raw if raw is not None else json.dumps(payload).encode())
+    return opener
+
+
+def settles():
+    return [e for e in ledger.read_all() if e.get("kind") == "settle"]
+
+
+CONTENT = {"choices": [{"message": {"content": "ok"}}]}
+
+
+@pytest.mark.parametrize("usage", [
+    {},                                                        # empty usage object
+    {"prompt_tokens": 10},                                     # a missing count
+    {"prompt_tokens": "10", "completion_tokens": 5},           # malformed (text)
+    {"prompt_tokens": 10.5, "completion_tokens": 5},           # malformed (not whole)
+    {"prompt_tokens": True, "completion_tokens": 5},           # malformed (bool)
+    {"prompt_tokens": -10, "completion_tokens": 5},            # negative
+    {"prompt_tokens": 10, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 99}},  # impossible
+    "lots",                                                    # not an object
+])
+def test_untrustworthy_usage_is_never_settled_at_zero(monkeypatch, usage):
+    api_on(monkeypatch)
+    t = thrift(demo=False)
+    text, entry = guests.call(t, op_for(t), "chatgpt", "s", "p", 200, "nexus-review",
+                              opener=api_answer({**CONTENT, "usage": usage}))
+    assert text == "ok" and entry["cost_usd"] is None and entry["outcome"] == "no_usage"
+    assert settles()[-1]["status"] == "unknown" and settles()[-1]["actual_usd"] is None
+    assert t.budget.ledger.spend_summary()["today"] >= entry["reserved_usd"] > 0
+
+
+@pytest.mark.parametrize("raw", [b"not json", b"\xff\xfe", b"[1, 2, 3]", b'"text"', b"null"])
+def test_invalid_or_non_object_answers_are_unknown_and_pause(monkeypatch, raw):
+    api_on(monkeypatch)
+    t = thrift(demo=False)
+    with pytest.raises(guests.GuestError) as err:
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 200, "nexus-review", opener=api_answer(None, raw=raw))
+    assert err.value.lost and err.value.charged  # never retried automatically
+    assert settles()[-1]["status"] == "unknown"
+    assert [e for e in ledger.read_all() if e.get("kind") == "call"][-1]["outcome"] == "invalid_response"
+
+
+@pytest.mark.parametrize("code,refused", [(400, True), (401, True), (429, True), (408, False), (500, False),
+                                          (502, False), (503, False)])
+def test_http_errors_are_refused_only_when_openai_did_not_process_them(monkeypatch, code, refused):
+    api_on(monkeypatch)
+    t = thrift(demo=False)
+
+    def opener(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, code, "error", {}, None)
+    with pytest.raises(guests.GuestError) as err:
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 200, "nexus-review", opener=opener)
+    assert settles()[-1]["status"] == ("released" if refused else "unknown")
+    assert err.value.lost is (not refused) and err.value.charged is (not refused)
+
+
+def test_real_cost_above_the_reservation_is_recorded_in_full(monkeypatch):
+    api_on(monkeypatch)
+    t = thrift(demo=False)
+    usage = {"prompt_tokens": 50000, "completion_tokens": 9000}  # far more than the estimate allowed for
+    text, entry = guests.call(t, op_for(t), "chatgpt", "s", "p", 10, "nexus-review",
+                              opener=api_answer({**CONTENT, "usage": usage}))
+    expected = 50000 / 1e6 * 1.0 + 9000 / 1e6 * 4.0
+    assert entry["cost_usd"] == pytest.approx(expected) and entry["over_reservation"]
+    assert settles()[-1] == {**settles()[-1], "status": "settled", "actual_usd": pytest.approx(expected)}
+    assert t.budget.ledger.spend_summary()["today"] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("prices", [{"input": float("inf"), "output": 1}, {"input": float("nan"), "output": 1},
+                                    {"input": -1, "output": 1}, {"input": "1", "output": 1}, {"input": True, "output": 1},
+                                    "cheap"])
+def test_invalid_configured_prices_refuse_before_anything_is_sent(monkeypatch, prices):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    guests._save("chatgpt", {"enabled": True, "backend": "api", "model": "m", "privacy_accepted_at": "now",
+                             "prices_usd_per_million": prices})
+    t = thrift(demo=False)
+    with pytest.raises(CannotEnforceBudget):
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 200, "nexus-review", opener=lambda *a, **k: 1 / 0)
+    assert not any(e.get("kind") == "reserve" for e in ledger.read_all())
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), -0.5])
+def test_enabling_refuses_prices_that_are_not_finite_and_non_negative(bad):
+    with pytest.raises(ValueError, match="finite"):
+        guests.enable("chatgpt", "api", model="m", price_in=bad, price_out=1.0)
+
+
+def test_an_unknown_openai_outcome_in_a_run_pauses_and_needs_consent_to_resend(monkeypatch):
+    api_on(monkeypatch)
+    t = thrift()
+    r = nexus.Run(t, "Write a Python function that adds two numbers", "review", limits={"max_rounds": 1},
+                  with_guests=["chatgpt"], say=lambda m: None)
+    t.demo = False
+    import thrift_router.guests as g
+    real_api = g._call_api
+    monkeypatch.setattr(g, "_call_api", lambda *a, **k: real_api(*a[:-1], opener=api_answer(None, raw=b"oops")))
+    w = r.start()
+    assert w["status"] == "paused" and "retry-unknown" in w["stop_reason"]
+    review = next(x for x in w["tasks"] if x["id"].startswith("review-review"))
+    assert review["status"] == "outcome_unknown"
+    assert sum(1 for e in ledger.read_all() if e.get("provider") == "openai" and e.get("kind") == "call") == 1
+
+
+# ---------------------------------------------------------------- review M01 (0.27.2): the model limit
+
+def test_a_limit_too_small_for_the_requested_outside_model_is_refused_clearly():
+    guests.enable("chatgpt", "codex")
+    with pytest.raises(ValueError, match="--max-models 2 or more"):
+        nexus.Run(thrift(), "Say hi", "consensus", limits={"max_models": 1}, with_guests=["chatgpt"])
+
+
+@pytest.mark.parametrize("limit,claude", [(2, 1), (3, 2)])
+def test_consensus_fills_the_limit_with_claude_plus_chatgpt_and_never_exceeds_it(limit, claude):
+    guests.enable("chatgpt", "codex")
+    w = nexus.run(thrift(), "Say hi", "consensus", say=lambda m: None, limits={"max_models": limit},
+                  with_guests=["chatgpt"])
+    models = [x["model"] for x in w["tasks"]]
+    assert models.count("chatgpt") == 1 and len(models) - 1 == claude
+    assert len(w["models_attempted"]) <= limit
+
+
+def test_consensus_with_chatgpt_off_is_refused_before_anything_is_sent():
+    with pytest.raises(ValueError, match="ChatGPT is off"):
+        nexus.Run(thrift(), "Say hi", "consensus", limits={"max_models": 2}, with_guests=["chatgpt"])
+    assert not ledger.read_all()
+
+
+def test_chatgpt_failing_during_consensus_pauses_without_paying_again(monkeypatch):
+    guests.enable("chatgpt", "codex")
+    import thrift_router.guests as g
+
+    def lost(*a, **k):
+        raise g.GuestError("the answer was lost", charged=True, lost=True)
+    monkeypatch.setattr(g, "call", lost)
+    w = nexus.run(thrift(), "Say hi", "consensus", say=lambda m: None, limits={"max_models": 2},
+                  with_guests=["chatgpt"])
+    assert w["status"] == "paused"
+    assert next(x for x in w["tasks"] if x["model"] == "chatgpt")["status"] == "outcome_unknown"
+
+
+def test_an_unexpected_error_from_an_outside_model_is_never_taken_as_a_refusal(monkeypatch):
+    guests.enable("chatgpt", "codex")
+    import thrift_router.guests as g
+    monkeypatch.setattr(g, "call", lambda *a, **k: {}["boom"])
+    w = nexus.run(thrift(), "Write a Python function that adds two numbers", "review", say=lambda m: None,
+                  limits={"max_rounds": 1}, with_guests=["chatgpt"])
+    assert w["status"] == "paused" and "retry-unknown" in w["stop_reason"]
+    review = next(x for x in w["tasks"] if x["id"].startswith("review-review"))
+    assert review["status"] == "outcome_unknown" and review["model"] == "chatgpt"

@@ -400,9 +400,9 @@ def _outside(calls):
         r = by.setdefault(e.get("backend") or "?", {"runs": 0, "tokens": 0, "cost": 0.0, "unknown": 0})
         r["runs"] += 1
         r["tokens"] += sum(e.get(k, 0) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens"))
-        if e.get("cost_usd") is None:
+        if e.get("cost_usd") is None or e.get("usage_unknown"):
             r["unknown"] += 1
-        else:
+        if e.get("cost_usd") is not None:
             r["cost"] = round(r["cost"] + e["cost_usd"], 6)
     return by
 
