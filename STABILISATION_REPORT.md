@@ -271,3 +271,9 @@ Ready for Sukru's release decision:
 - Small benchmark samples carry no statistical confidence.
 
 **Recommended before the release is called stable:** one supervised live run on the subscription backend and one small capped API run, because none of this has been tried against real models.
+
+## Nexus live runs (12 December 2026, 0.26.1, Windows, subscription)
+
+- `nexus run --mode auto` (is_palindrome task, checks code_syntax and has_code): Haiku built it alone and the checks verified it. 1 task, 2.8 s, nothing charged.
+- `nexus run --mode review --rounds 1` (median task): Sonnet built, Opus reviewed, verified. 2 tasks, 5.1 s, nothing charged.
+- Report after the whole trial: 25 subscription runs, 111,514 tokens, $0 charged (about $0.29 API-equivalent). No errors.
