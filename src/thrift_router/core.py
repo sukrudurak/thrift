@@ -131,10 +131,11 @@ class NoApiKey(ValueError):
 
     def __init__(self):
         super().__init__(
-            "No Claude API key was found, so nothing was sent. Choose one:\n"
+            "No Claude API key was found and no provider was chosen, so nothing was sent. Choose one:\n"
             "  • set ANTHROPIC_API_KEY to use the API (paid per call)\n"
             "  • add --backend claude-code to use your Claude subscription through Claude Code\n"
-            "  • for GPT use --backend openai with OPENAI_API_KEY and tariffs, or --backend codex with ChatGPT\n"
+            "  • for GPT use --backend openai (OPENAI_API_KEY and your tariffs) or --backend codex (ChatGPT plan);\n"
+            "    save a default with: thrift-router providers --use openai\n"
             "  • add --demo to practise with simulated answers\n"
             "Free commands need no key: audit --no-measure, xray, slim, helpers, session, allowance, --report.")
 
@@ -151,16 +152,20 @@ class Thrift:
                  data_dir=None, refresh_models=False, backend=None):
         """
         backend   "api" (Claude), "openai" (GPT), "codex" (ChatGPT plan) or "claude-code".
-                  None prefers Claude and selects GPT when only OPENAI_API_KEY is configured.
+                  None uses THRIFT_BACKEND, then the provider you saved with `thrift-router providers --use`,
+                  then the Claude API. A paid provider is never picked just because its key is present.
         """
         if data_dir:
             paths.set_data_dir(data_dir)
         self.backend = "api"
         backend = backend or (os.environ.get("THRIFT_BACKEND") or None)
         from .providers import choose
-        backend = choose(backend, api_key, client, demo)
+        backend = choose(backend, api_key, client, demo, paths.load_config(config).get("default_backend"))
+        demo_note = None
         if backend in ("codex", "openai") and demo and client is None:
             backend = "api"  # always use offline fixtures for a demo
+            demo_note = ("Demo mode uses simulated Claude models: there are no simulated GPT models yet. "
+                         "Costs and answers are made up either way.")
         if backend not in (None, "api", "openai", "codex", "claude-code"):
             raise ValueError(f"Unknown backend '{backend}'. Use 'api', 'openai', 'codex' or 'claude-code'.")
         if backend == "claude-code" and client is None and not demo:
@@ -228,7 +233,7 @@ class Thrift:
             raise RuntimeError("No Sonnet, Opus or Fable model was found for this API key.")
         self.receptionist = self._rung(self.config["receptionist"])
         self.summariser = self._rung(self.config["summariser"]) or self.ladder[0]
-        self.notices = self._workload_notices()
+        self.notices = self._workload_notices() + ([demo_note] if demo_note else [])
 
     def _rung(self, settings):
         line = settings.get("line")
@@ -382,6 +387,15 @@ class Thrift:
 
         latency = int((time.monotonic() - started) * 1000)
         text = "".join(b.text for b in (getattr(response, "content", None) or []) if getattr(b, "type", "") == "text")
+        provider_bits = {}
+        if isinstance(getattr(response, "id", None), str) and self.backend == "openai":
+            provider_bits["provider_request_id"] = response.id[:120]  # to match OpenAI's own records
+        if getattr(response, "incomplete", None):
+            # cut off (for example the token limit used up by reasoning): paid for, recorded, and treated by
+            # routing and benchmarks as a failed check, never as an error that loses the request
+            provider_bits["incomplete"] = str(response.incomplete)[:80]
+        if provider_bits:
+            extra = {**(extra or {}), **provider_bits}
         usage = trusted_usage(getattr(response, "usage", None))
         if usage is None:  # answered, but how much it used is unknown: never settled as free
             with locked():
@@ -418,8 +432,6 @@ class Thrift:
                                   "reserve_rate": rate_kind, "reserve_basis": basis, "latency_ms": latency,
                                   **usage, **(extra or {})})
         op.add(entry)
-        if self.backend == "openai" and not response.complete:
-            raise ValueError("OpenAI returned incomplete text. Usage recorded.")
         return text, entry
 
     TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
@@ -724,7 +736,7 @@ class Thrift:
                 status = "budget_stopped"
                 break
             answer, ctx["confidence"] = checks.split_confidence(text)
-            results = checks.run_checks(answer, specs, ctx)
+            results = checks.run_checks(answer, specs, ctx) + checks.incomplete_result(entry)
             status = checks.verdict(results)
             failed_required = [r for r in results if r["required"] and r["status"] == checks.FAILED]
             failed_optional = [r for r in results if not r["required"] and r["status"] == checks.FAILED]

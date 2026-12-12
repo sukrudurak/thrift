@@ -87,18 +87,33 @@ class Client:
 
     @staticmethod
     def parse(data, model):
-        usage = data["usage"]
-        total, output = usage["prompt_tokens"], usage["completion_tokens"]
-        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
-        if any(type(n) is not int or n < 0 for n in (total, output, cached)) or cached > total:
-            raise ValueError("Invalid OpenAI usage.")
-        choice = data["choices"][0]
-        text = choice["message"].get("content")
-        complete = choice["finish_reason"] == "stop" and isinstance(text, str) and bool(text.strip())
-        return SimpleNamespace(model=model, complete=complete,
+        """A reply in the shape Thrift's core expects. Usage is None when OpenAI's figures can't be trusted (the
+        core then records the cost as unknown, never as zero). `finish` says why the answer ended; an answer
+        that didn't end normally is kept as `incomplete` so routing can treat it as a failed check."""
+        if not isinstance(data, dict):
+            raise ValueError("OpenAI's answer was not a JSON object.")
+        usage = data.get("usage")
+        details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
+        details = details if isinstance(details, dict) else {}
+        total = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+        output = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        cached = details.get("cached_tokens", 0)
+        written = details.get("cache_write_tokens", 0) or 0
+        counts_ok = all(type(n) is int and n >= 0 for n in (total, output, cached, written)) and cached + written <= total
+        try:
+            choice = data["choices"][0]
+            text = choice["message"].get("content")
+            finish = choice.get("finish_reason")
+        except (KeyError, IndexError, TypeError, AttributeError):
+            text, finish = None, "no choices in the answer"
+        complete = finish == "stop" and isinstance(text, str) and bool(text.strip())
+        incomplete = None if complete else (finish if finish and finish != "stop" else "empty answer")
+        rid = data.get("id") if isinstance(data.get("id"), str) else None
+        return SimpleNamespace(model=model, complete=complete, incomplete=incomplete, id=rid,
                                content=[SimpleNamespace(type="text", text=text if complete else "")],
-                               usage=SimpleNamespace(input_tokens=total - cached, output_tokens=output,
-                                                     cache_read_input_tokens=cached))
+                               usage=SimpleNamespace(input_tokens=total - cached - written, output_tokens=output,
+                                                     cache_read_input_tokens=cached,
+                                                     cache_creation_input_tokens=written) if counts_ok else None)
 
 
 def batch_prices(prices, mid):

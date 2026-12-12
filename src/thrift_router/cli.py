@@ -1050,6 +1050,8 @@ def _dispatch(argv):
         p = argparse.ArgumentParser(prog="thrift-router providers")
         p.add_argument("--discover-openai", action="store_true")
         p.add_argument("--import-prices")
+        p.add_argument("--use", choices=["api", "openai", "codex", "claude-code", "none"],
+                       help="the provider Thrift uses when you don't give --backend (none: the Claude API, as before)")
         args = p.parse_args(argv[1:])
         try:
             print("Configured API credentials:", ", ".join(k for k, v in available().items() if v) or "none")
@@ -1057,7 +1059,11 @@ def _dispatch(argv):
                 print("GPT model IDs (check text compatibility):", ", ".join(Client(None).models()))
             if args.import_prices:
                 import_prices(args.import_prices)
-                print("Updated GPT model order and tariffs.")
+                print("Updated GPT model order and tariffs. To use GPT without --backend: thrift-router providers --use openai")
+            if args.use:
+                from .providers import use
+                use(args.use)
+                print(f"Default provider: {args.use}." if args.use != "none" else "Default provider removed: the Claude API is used unless you give --backend.")
         except (ValueError, OSError) as err:
             p.error(str(err))
         return

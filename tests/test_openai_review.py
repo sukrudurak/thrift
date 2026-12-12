@@ -175,14 +175,12 @@ def test_cross_provider_benchmark_shares_one_cap(env, monkeypatch, tmp_path):
 
 
 
-@pytest.mark.xfail(strict=True, reason="H1: an OpenAI key alone silently selects the paid OpenAI API")
 def test_h1_no_paid_provider_is_chosen_without_an_explicit_choice(env, openai_http):
     env.setenv("OPENAI_API_KEY", "set-for-another-tool")
     with pytest.raises(ValueError):
         Thrift(config=gpt_config())  # expected: ask which provider to use, never default to a paid one
 
 
-@pytest.mark.xfail(strict=True, reason="H2: an incomplete OpenAI answer aborts the request instead of moving up")
 def test_h2_incomplete_answer_moves_up_the_route(env, openai_http):
     seen, state = openai_http
     env.setenv("OPENAI_API_KEY", "fake")
@@ -191,7 +189,6 @@ def test_h2_incomplete_answer_moves_up_the_route(env, openai_http):
     assert result.answer and seen[-1][1]["model"] == "gpt-large"
 
 
-@pytest.mark.xfail(strict=True, reason="H3: an incomplete answer crashes the benchmark and is later called unknown")
 def test_h3_incomplete_answer_is_a_failed_row_in_a_benchmark(env, openai_http, tmp_path):
     seen, state = openai_http
     env.setenv("OPENAI_API_KEY", "fake")

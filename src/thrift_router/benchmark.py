@@ -236,6 +236,8 @@ class Runner:
                "reference": item.get("reference"),
                "run_code": self.t.config["run_code"], "threshold": self.t.config["confidence_threshold"]}
         results = checks.run_checks(answer, _specs(self.spec, item), ctx)
+        for c in calls:  # an answer the provider cut off is a failed attempt with a known cost, not an error
+            results += checks.incomplete_result(c)
         v = checks.verdict(results)
         known = [c["cost_usd"] for c in calls if c.get("cost_usd") is not None]
         fields = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")

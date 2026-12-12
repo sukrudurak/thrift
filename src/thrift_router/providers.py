@@ -13,11 +13,31 @@ def available():
             "openai": bool(os.getenv("OPENAI_API_KEY"))}
 
 
-def choose(backend, api_key, client, demo):
+def choose(backend, api_key, client, demo, saved=None):
+    """The backend to use. An explicit choice wins, then the one saved with `providers --use`. Otherwise the
+    Claude API, as before 0.28: a key that happens to be set (an OpenAI key for another tool, say) never
+    switches anyone to a paid provider they didn't choose. Without a Claude key that ends in NoApiKey, whose
+    message lists every option."""
     if backend or api_key or client is not None or demo:
         return backend
-    keys = available()
-    return "openai" if keys["openai"] and not keys["api"] else "api"
+    if saved in ("api", "openai", "codex", "claude-code"):
+        return saved
+    return "api"
+
+
+def use(backend):
+    """Save the provider Thrift uses when none is given (`thrift-router providers --use NAME`)."""
+    if backend not in ("api", "openai", "codex", "claude-code", "none"):
+        raise ValueError("Choose api, openai, codex, claude-code or none.")
+    with paths.named_lock("config"):
+        target = paths.user_config_file()
+        paths.data_dir()
+        cfg = json.loads(paths.read_text_shared(target)) if target.exists() else {}
+        if backend == "none":
+            cfg.pop("default_backend", None)
+        else:
+            cfg["default_backend"] = backend
+        paths.atomic_write_text(target, json.dumps(cfg, indent=2) + "\n")
 
 
 def check_codex():
