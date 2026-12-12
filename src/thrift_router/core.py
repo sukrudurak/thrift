@@ -439,7 +439,8 @@ class Thrift:
 
     def _summarise(self, op, old_summary, transcript, allow_over):
         prompt = ("Summarise this conversation for later use. Keep every fact, decision, name, number, "
-                  "requirement and open question. Be short.\n\n"
+                  "requirement, constraint, open task and question, and any code that later messages may "
+                  "need (copy it exactly). Be short otherwise.\n\n"
                   f"Earlier summary:\n{old_summary or '(none)'}\n\nNew messages:\n{transcript}")
         r = self.summariser
         text, _ = self._call(op, r, r["max_tokens"], "You write short, complete summaries.",

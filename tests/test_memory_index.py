@@ -90,8 +90,9 @@ def test_sessions_get_an_index_and_old_session_files_keep_working():
         {"role": "user", "content": "An old chat about CSV imports"}, {"role": "assistant", "content": "ok"}]}))
     session("new", "Plan the ClassRoar launch")
     names = [e["name"] for e in memory.load_index()]
-    assert names == ["new", "old"]
-    assert "**old**" in (folder / "index.md").read_text() and memory.list_sessions() == ["new", "old"]
+    assert sorted(names) == ["new", "old"]
+    assert "**old**" in (paths.data_dir() / "memory-index" / "index.md").read_text()
+    assert memory.list_sessions() == ["new", "old"] and memory.Session("old").messages[0]["content"].startswith("An old")
 
 
 def test_a_request_gets_the_index_and_only_a_clearly_related_summary():
@@ -99,10 +100,11 @@ def test_a_request_gets_the_index_and_only_a_clearly_related_summary():
     session("trip", "Holiday plans", "Booked trains to Edinburgh for the half term.")
     current = memory.Session("now")
     note = current.system_note("How do we quote multi-answer keys in the ClassRoar CSV importer?",
-                               {"index_lines": 15, "related": True})
+                               {"share_across_sessions": True, "index_lines": 15, "related": True})
     assert "- csv: ClassRoar CSV importer" in note and "- trip: Holiday plans" in note
     assert "Summary of the related conversation 'csv'" in note and "Edinburgh" not in note
-    plain = memory.Session("now").system_note("What's the weather like?", {"index_lines": 15})
+    plain = memory.Session("now").system_note("What's the weather like?", {"share_across_sessions": True,
+                                                                          "index_lines": 15})
     assert "related conversation" not in plain
 
 

@@ -64,9 +64,11 @@
   "memory": {
     "keep_recent_messages": 6,
     "summarise_after_chars": 12000,
+    "share_across_sessions": false,
+    "share_across_projects": false,
     "index_lines": 15,
     "related": true,
-    "_note": "Each saved conversation is its own file; a short index of the others and at most one matching summary are added to a request."
+    "_note": "A request only gets its own conversation. Turn on share_across_sessions to add a short index of your other conversations in the same project and at most one matching summary; share_across_projects widens that to every project."
   },
   "run_code": {
     "enabled": false,
