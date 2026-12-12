@@ -243,8 +243,8 @@ def test_the_word_file_opens_in_a_real_reader_and_keeps_its_text(tmp_path):
 # ---------------------------------------------------------------- follow-up review: private names first
 
 def test_a_private_folder_inside_a_temporary_folder_is_still_refused(tmp_path):
-    for name in (".ssh", ".SSH", "AppData", ".aws"):
-        target = tmp_path / "deep" / name
+    for i, name in enumerate((".ssh", ".SSH", "AppData", ".aws")):
+        target = tmp_path / f"deep{i}" / name  # its own folder: .ssh and .SSH are one folder on Windows and macOS
         target.mkdir(parents=True)
         assert web._sensitive(target.resolve()), name
 
