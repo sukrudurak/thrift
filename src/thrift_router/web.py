@@ -147,7 +147,7 @@ def make_handler(thrift, port, project_dir=None):
                 from . import ledger
                 data = thrift.report_data(int(query.get("days", ["7"])[0]))
                 return self._send(200, _json_safe({**data, "workloads": thrift.workloads, "notices": thrift.notices,
-                                                   "held": ledger.held_reservations()}))
+                                                   "held": thrift.books.held_reservations()}))
             if url.path == "/api/nexus":
                 from . import nexus
                 return self._send(200, _json_safe({"runs": [_nexus_brief(w, state) for w in nexus.runs()[:30]],

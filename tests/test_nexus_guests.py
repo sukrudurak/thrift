@@ -478,3 +478,89 @@ def test_an_unexpected_error_from_an_outside_model_is_never_taken_as_a_refusal(m
     assert w["status"] == "paused" and "retry-unknown" in w["stop_reason"]
     review = next(x for x in w["tasks"] if x["id"].startswith("review-review"))
     assert review["status"] == "outcome_unknown" and review["model"] == "chatgpt"
+
+
+# ---------------------------------------------------------------- review 6 (0.27.2): more malformed answers
+
+@pytest.mark.parametrize("raw", [
+    b'{"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": NaN, "completion_tokens": 5}}',
+    b'{"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": Infinity, "completion_tokens": 5}}',
+    b'{"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": [10], "completion_tokens": 5}}',
+    b'{"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": {"n": 10}, "completion_tokens": 5}}',
+    b'{"choices": [{"message": {"content": "ok"}}], "usage": [10, 5]}',
+])
+def test_nan_infinite_and_nested_counts_are_unknown_never_zero(monkeypatch, raw):
+    api_on(monkeypatch)
+    t = thrift(demo=False)
+    text, entry = guests.call(t, op_for(t), "chatgpt", "s", "p", 200, "nexus-review", opener=api_answer(None, raw=raw))
+    assert text == "ok" and entry["cost_usd"] is None
+    assert settles()[-1]["status"] == "unknown"
+
+
+def test_timeout_after_dispatch_is_unknown(monkeypatch):
+    import socket
+    api_on(monkeypatch)
+    t = thrift(demo=False)
+
+    def slow(req, timeout):
+        raise socket.timeout("timed out")
+    with pytest.raises(guests.GuestError) as err:
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 200, "nexus-review", opener=slow)
+    assert err.value.lost and settles()[-1]["status"] == "unknown"
+
+
+def test_the_provider_request_id_is_kept_for_reconciliation(monkeypatch):
+    api_on(monkeypatch)
+    t = thrift(demo=False)
+    text, entry = guests.call(t, op_for(t), "chatgpt", "s", "p", 200, "nexus-review",
+                              opener=api_answer({**CONTENT, "id": "chatcmpl-123",
+                                                 "usage": {"prompt_tokens": 10, "completion_tokens": 2}}))
+    assert entry["provider_request_id"] == "chatcmpl-123"
+    text, entry = guests.call(t, op_for(t), "chatgpt", "s", "p", 200, "nexus-review",
+                              opener=api_answer({**CONTENT, "id": "chatcmpl-456"}))
+    assert entry["provider_request_id"] == "chatcmpl-456" and entry["cost_usd"] is None
+
+
+def test_codex_success_with_partial_usage_keeps_the_good_counts_and_flags_the_rest():
+    guests.enable("chatgpt", "codex")
+    t = thrift(demo=False)
+    stream = "\n".join([json.dumps({"type": "turn.started"}),
+                        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}}),
+                        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 40, "output_tokens": "x"}})])
+    text, entry = guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=fake_runner(stream))
+    assert text == "ok" and entry["input_tokens"] == 40 and "output_tokens" not in entry
+    assert entry["usage_unknown"] is True and entry["usage_partial"] is True
+
+
+@pytest.mark.parametrize("usage", [{"input_tokens": -1, "output_tokens": 5}, {"input_tokens": True, "output_tokens": 5},
+                                   {"input_tokens": 1.5, "output_tokens": 5}, "lots", [1, 2]])
+def test_codex_success_with_malformed_usage_is_unknown_usage(usage):
+    guests.enable("chatgpt", "codex")
+    t = thrift(demo=False)
+    stream = "\n".join([json.dumps({"type": "turn.started"}),
+                        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}}),
+                        json.dumps({"type": "turn.completed", "usage": usage})])
+    text, entry = guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=fake_runner(stream))
+    assert text == "ok" and entry["usage_unknown"] is True
+
+
+def test_dashboard_spending_shows_unknown_subscription_usage(tmp_path):
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from thrift_router.web import make_handler
+    from conftest import UsageOnlyClient
+    t = Thrift(client=UsageOnlyClient(None), demo=True, backend="claude-code")
+    t.backend = "claude-code"
+    t.ask("What is 2 + 2?", try_once=True, model="haiku")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), None)
+    port = httpd.server_address[1]
+    httpd.RequestHandlerClass = make_handler(t, port, tmp_path)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/spending", headers={"X-Thrift": "1"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read())
+        assert data["subscription"]["unknown_runs"] == 1
+    finally:
+        httpd.shutdown()

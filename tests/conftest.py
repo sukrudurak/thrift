@@ -101,3 +101,16 @@ def write_legacy_ledger(folder, cost=0.01):
 
 
 __all__ = ["entries", "SlowClient", "LostResponseClient", "ApiErrorClient", "CountingClient", "write_legacy_ledger", "NS"]
+
+
+class UsageOnlyClient(DemoClient):
+    """Answers normally, but reports the usage the test gives (None: no usage at all)."""
+
+    def __init__(self, usage):
+        super().__init__()
+        create = self.messages.create
+
+        def answer(**kw):
+            r = create(**kw)
+            return NS(content=r.content, usage=usage, model=r.model)
+        self.messages.create = answer

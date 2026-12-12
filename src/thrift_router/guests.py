@@ -292,6 +292,8 @@ def _call_api(t, op, g, base, system, prompt, max_tokens, timeout, opener):
     if not isinstance(data, dict):
         return unknown("OpenAI's answer was not a JSON object", outcome="invalid_response")
     model = data.get("model") if isinstance(data.get("model"), str) else None
+    if isinstance(data.get("id"), str) and data["id"]:
+        entry_base["provider_request_id"] = data["id"][:120]  # to match it with OpenAI's own records
     try:
         text = data["choices"][0]["message"]["content"]
         text = text if isinstance(text, str) else ""
