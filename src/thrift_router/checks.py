@@ -330,7 +330,14 @@ def _rule_check(rule, text):
     return SKIPPED, f"{name}: unknown check type '{kind}'"
 
 
+def check_classroar_csv(text, ctx, rule):
+    from .localtools.classroar_csv import check_answer
+    ok, why = check_answer(text, ctx.get("reference"))
+    return (PASSED if ok else FAILED), why
+
+
 BUILT_IN = {
+    "classroar_csv": check_classroar_csv,
     "confidence": check_confidence,
     "has_code": check_has_code,
     "code_syntax": check_code_syntax,

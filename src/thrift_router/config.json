@@ -226,5 +226,11 @@
       "code_syntax"
     ]
   },
-  "workloads": {}
+  "workloads": {},
+  "allowance": {
+    "_help": "Subscription Saver: how much of your Claude allowance optional Thrift work must leave for you. null = off. Set with: thrift-router allowance keep --five-hour 25 --weekly 10",
+    "keep_five_hour_percent": null,
+    "keep_weekly_percent": null,
+    "stale_after_minutes": 15
+  }
 }

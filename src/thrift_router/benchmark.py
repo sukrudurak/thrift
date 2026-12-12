@@ -18,7 +18,9 @@ Every paid call is reserved against --max-usd before it is made.
 """
 
 import importlib
+import hashlib
 import json
+import os
 import random
 import re
 import statistics
@@ -28,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import checks
+from . import allowance
 from .accounting import BudgetExceeded, CannotEnforceBudget, Operation, describe_cost
 from .core import Thrift, short_name
 
@@ -46,15 +49,16 @@ ANSWER:
 
 # ------------------------------------------------------------------ spec
 
-EXAMPLES = {"invoices": "bench.json", "invoices-hard": "bench_hard.json"}
+EXAMPLES = {"invoices": "invoices/bench.json", "invoices-hard": "invoices/bench_hard.json",
+            "classroar-bingo": "classroar/bench.json"}
 
 
 def example_path(name):
-    """Bundled examples: 'invoices' and 'invoices-hard'."""
+    """Bundled examples: 'invoices', 'invoices-hard' and 'classroar-bingo'."""
     from importlib import resources
     if name not in EXAMPLES:
         raise ValueError(f"Unknown example '{name}'. Examples: {', '.join(EXAMPLES)}")
-    return Path(str(resources.files("thrift_router").joinpath("examples/invoices", EXAMPLES[name])))
+    return Path(str(resources.files("thrift_router").joinpath("examples", EXAMPLES[name])))
 
 
 def load_spec(path=None, **overrides):
@@ -149,6 +153,23 @@ class Runner:
         calls = op.calls[before:]
         return self._judge_local(text, item, calls, int((time.monotonic() - started) * 1000), [model["id"]])
 
+    def local(self, item):
+        """A local Python route: plain code, zero model calls, so its cost is exactly $0."""
+        module_name, _, attr = self.spec["local"]["function"].partition(":")
+        sys.path.insert(0, str(Path(self.spec["_base"]) / self.spec["local"].get("python_path", ".")))
+        try:
+            func = getattr(importlib.import_module(module_name), attr)
+        finally:
+            sys.path.pop(0)
+        started = time.monotonic()
+        out = func(dict(item))
+        text = out.get("text") if isinstance(out, dict) else out
+        row = self._judge_local(str(text), item, [{"cost_usd": 0.0, "cost_source": "local Python: no model calls"}],
+                                int((time.monotonic() - started) * 1000), [])
+        row["path"] = "local Python · 0 model calls"
+        row["model_calls"] = 0
+        return row
+
     def function(self, item):
         """Your own application function, called with the input."""
         b = self.spec["baseline"]
@@ -202,6 +223,7 @@ class Runner:
     def _judge_local(self, text, item, calls, latency, model_ids):
         answer, confidence = checks.split_confidence(text)
         ctx = {"confidence": confidence, "expected": item.get("expected"), "schema": self.spec.get("schema"),
+               "reference": item.get("reference"),
                "run_code": self.t.config["run_code"], "threshold": self.t.config["confidence_threshold"]}
         results = checks.run_checks(answer, _specs(self.spec, item), ctx)
         v = checks.verdict(results)
@@ -239,10 +261,88 @@ def _problems(results):
 
 # ------------------------------------------------------------------ main
 
+class Progress:
+    """
+    Safe resume. Every attempt is written down before it is sent ("sent") and after its result
+    is saved ("done"). If Thrift stops in between, that attempt's outcome is unknown: it may have
+    been charged, so it is never repeated without asking.
+    """
+
+    def __init__(self, folder, spec, strategies, resume=False, fresh=False):
+        self.file = Path(folder) / "progress.jsonl"
+        clean = {k: v for k, v in spec.items() if not k.startswith("_")}
+        self.fingerprint = hashlib.sha256(json.dumps([clean, strategies], sort_keys=True, default=str)
+                                          .encode()).hexdigest()[:16]
+        self.done, self.unknown = {}, set()
+        if self.file.exists() and not (resume or fresh):
+            raise ValueError(f"A saved run is in {self.file.parent}. Use --resume to continue it without repeating "
+                             "calls, or --fresh to start again.")
+        if self.file.exists() and fresh:
+            self.file.rename(self.file.with_name(f"progress-{int(time.time())}.jsonl.old"))
+        if self.file.exists():
+            self._load()
+        else:
+            self._write({"event": "start", "fingerprint": self.fingerprint})
+
+    def _load(self):
+        sent = set()
+        for line in self.file.read_text(encoding="utf-8").splitlines():
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # a half-written last line: that attempt stays "sent" (unknown)
+            if e.get("event") == "start" and e.get("fingerprint") != self.fingerprint:
+                raise ValueError("This saved run used a different benchmark file or strategies. "
+                                 "Use --fresh to start again, or a different --out folder.")
+            key = (e.get("input"), e.get("strategy"))
+            if e.get("event") == "sent":
+                sent.add(key)
+            elif e.get("event") == "not_sent":
+                sent.discard(key)
+            elif e.get("event") == "done":
+                self.done[key] = e["row"]
+                sent.discard(key)
+        self.unknown = sent
+
+    def _write(self, entry):
+        self.file.parent.mkdir(parents=True, exist_ok=True)
+        with self.file.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, default=str) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+    def sent(self, input_id, strategy):
+        self._write({"event": "sent", "input": input_id, "strategy": strategy, "at": time.time()})
+
+    def finished(self, input_id, strategy, row):
+        self._write({"event": "done", "input": input_id, "strategy": strategy, "row": row})
+        self.done[(input_id, strategy)] = row
+        self.unknown.discard((input_id, strategy))
+
+    def not_sent(self, input_id, strategy):
+        self._write({"event": "not_sent", "input": input_id, "strategy": strategy})
+
+    def previous_spend(self):
+        return round(sum(r["cost_usd"] for r in self.done.values() if r.get("cost_usd") is not None), 6)
+
+
+def unknown_row(input_id):
+    return {"input": input_id, "status": "inconclusive", "answer": "", "cost_usd": None, "cost_complete": False,
+            "latency_ms": None, "model_ids": [], "path": "outcome unknown",
+            "problems": "sent before Thrift stopped, and the result was not saved: it may have been charged. "
+                        "Not repeated without your permission."}
+
+
 def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow_function_spend=False,
-                  thrift=None):
+                  thrift=None, resume=False, fresh=False, retry_unknown=False, continue_now=False,
+                  wait_for_allowance=False, poll_seconds=300, max_wait_hours=12):
+    """
+    resume / fresh       continue a saved run without repeating calls, or start again
+    retry_unknown        on resume: repeat attempts whose outcome is unknown (they may already be charged)
+    continue_now         ignore the allowance pause for this run only
+    wait_for_allowance   when paused, wait and check both windows again instead of stopping
+    """
     t = thrift or Thrift(demo=demo)
-    runner = Runner(t, spec, max_usd, allow_function_spend)
     inputs = spec["inputs"]
     if not inputs:
         raise ValueError("The benchmark has no inputs.")
@@ -250,9 +350,24 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
     baseline = spec.get("baseline") or {}
     if "baseline" in strategies and not baseline:
         strategies.remove("baseline")
+    if "local" in strategies and not (spec.get("local") or {}).get("function"):
+        raise ValueError('The "local" strategy needs "local": {"function": "module:function"} in the benchmark file.')
     if baseline.get("function") and not allow_function_spend and t.budget.has_limits():
         raise CannotEnforceBudget("Your baseline is your own function, and Thrift can't cap what it spends. "
                                   "Run with --allow-function-spend if you accept that.")
+    folder = Path(out or "thrift-benchmark")
+    progress = Progress(folder, spec, strategies, resume=resume, fresh=fresh)
+    earlier = progress.previous_spend()
+    runner = Runner(t, spec, max(0.0, max_usd - earlier), allow_function_spend)
+    if progress.done:
+        on_event(f"↩️ Resuming: {len(progress.done)} attempt(s) already done are reused, not repeated "
+                 f"(${earlier:.4f} spent earlier counts towards the ${max_usd:.2f} limit).")
+    if progress.unknown:
+        what = ", ".join(f"{i} ({s})" for i, s in sorted(progress.unknown, key=str))
+        on_event(f"❓ {len(progress.unknown)} attempt(s) were sent before Thrift stopped and have no saved result: "
+                 f"{what}. They may have been charged. "
+                 + ("They will be repeated, as you asked." if retry_unknown else
+                    "They are not repeated; use --retry-unknown if you want to repeat them."))
 
     differences = []
     if baseline.get("model"):
@@ -264,17 +379,42 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
 
     results = {s: [] for s in strategies}
     judge_model = runner.resolve(spec["judge"]["model"]) if (spec.get("judge") or {}).get("enabled") else None
-    stopped = None
+    stopped, paused = None, None
+    total = len(inputs) * len(strategies)
     for i, item in enumerate(inputs, 1):
         order = list(strategies)
         random.Random(i).shuffle(order)  # different order per input: no strategy always goes first
         for strategy in order:
+            key = (item["id"], strategy)
+            if key in progress.done:
+                results[strategy].append(progress.done[key])
+                continue
+            if key in progress.unknown and not retry_unknown:
+                results[strategy].append(unknown_row(item["id"]))
+                continue
+            if not continue_now:
+                decision = allowance.check(t.config)
+                waited = 0.0
+                while decision.pause and wait_for_allowance and waited < max_wait_hours * 3600:
+                    on_event("⏸️ Waiting for allowance:\n" + decision.message())
+                    time.sleep(poll_seconds)
+                    waited += poll_seconds
+                    decision = allowance.check(t.config)  # both windows are checked again
+                if decision.pause:
+                    done = len(progress.done)
+                    paused = decision.message(f"Your benchmark is paused after {done} of {total} attempts. "
+                                              "Your results are saved.")
+                    stopped = "paused to keep the allowance you asked for"
+                    break
+            progress.sent(*key)
             try:
                 if strategy == "baseline":
                     row = runner.function(item) if baseline.get("function") else \
                         runner.direct(runner.resolve(baseline["model"]), item, baseline, "baseline")
                 elif strategy == "thrift":
                     row = runner.route(item)
+                elif strategy == "local":
+                    row = runner.local(item)
                 elif strategy.startswith("rule:"):
                     route = [runner.resolve(x) for x in strategy[5:].split(">")]
                     t.config.setdefault("workloads", {})["__benchmark__"] = {
@@ -284,6 +424,7 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
                 else:
                     row = runner.direct(runner.resolve(strategy), item, {"max_tokens": spec["max_tokens"]}, strategy)
             except (BudgetExceeded, CannotEnforceBudget) as err:
+                progress.not_sent(*key)  # the budget refused the call before it was sent
                 stopped = f"Stopped at input {i} ({strategy}): {err}"
                 break
             row["input"] = item["id"]
@@ -298,11 +439,14 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
                         row["problems"] = f"judge: {reason}"
                 except (BudgetExceeded, CannotEnforceBudget) as err:
                     row["judge"] = f"not judged: {err}"
+            progress.finished(*key, row)
             results[strategy].append(row)
         if stopped:
-            on_event("🛑 " + stopped)
+            on_event("⏸️ Paused to keep the allowance you asked for. Your results are saved." if paused
+                     else ("🛑 " + stopped))
             break
-        on_event(f"   {i}/{len(inputs)} inputs done (${runner.spent():.4f} spent so far)")
+        on_event(f"   {i}/{len(inputs)} inputs done (${runner.spent() + earlier:.4f} spent so far"
+                 + (f", including ${earlier:.4f} from before the resume)" if earlier else ")"))
 
     t.config.get("workloads", {}).pop("__benchmark__", None)  # the temporary rule route is not a saved rule
     summary = {s: summarise(rows, spec) for s, rows in results.items()}
@@ -310,12 +454,13 @@ def run_benchmark(spec, demo=False, max_usd=1.0, out=None, on_event=print, allow
     report = {"name": spec.get("name", "Benchmark"), "time": datetime.now().isoformat(timespec="seconds"),
               "demo": t.demo, "sample_size": evidence["shared"], "strategies": summary, "comparison": comparison,
               "evidence": evidence, "rows": results,
-              "recommendation": rec, "differences": differences, "stopped": stopped,
+              "recommendation": rec, "differences": differences, "stopped": stopped, "paused": paused,
+              "unknown_outcomes": sorted(f"{i} ({s})" for i, s in progress.unknown),
+              "earlier_spend_usd": earlier,
               "pricing_version": t.prices.get("_version"),
               "judge_cost_usd": runner.ops["judge"].cost_known, "judge_model": judge_model["id"] if judge_model else None,
               "settings": {"max_tokens": spec["max_tokens"], "required_checks": spec.get("required_checks", []),
                            "baseline": baseline}}
-    folder = Path(out or "thrift-benchmark")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "benchmark.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     md = to_markdown(report, spec)

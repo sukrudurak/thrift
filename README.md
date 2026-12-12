@@ -138,6 +138,72 @@ if result.status != "verified":
 
 **What Thrift can enforce, and what it depends on:** for every call Thrift itself makes (requests, chat, web, MCP, batches, compare, benchmark, and audit test calls when you use an API key), it never dispatches a call whose reserved upper bound could pass your limit. That bound is calculated from **the tariffs or ceilings in your settings**. If they are lower than what the provider really charges, the money spent can be higher than the limit. Thrift doesn't fetch prices: the defaults were copied from Anthropic's pricing page on 7 December 2026, so check them. Thrift **can't** cap spending inside your own baseline function or your normal Claude Code sessions. Demo mode uses clearly labelled fixture prices.
 
+## 🦁 For Claude subscribers and careful spenders
+
+These four features help you finish your work without running out halfway through. All of them are **new and not yet tested live**.
+
+| Feature | Where it works | Model calls |
+|---|---|---|
+| 💬 **Fresh Start** (Chrome extension) | claude.ai in the browser | **0** |
+| ✋ **Try once** | API key (the Claude Code backend comes later) | exactly **1** |
+| ⏸️ **Keep some allowance for me** | Claude Code readings, for optional Thrift work | **0** to check |
+| ↩️ **Safe resume** | benchmarks and comparisons | never repeats a call |
+
+### 💬 Fresh Start: leave a long chat without starting from zero
+
+A small Chrome extension for claude.ai. Tick the important messages, put each one under *Goal*, *Decisions*, *Constraints*, *Relevant files* or *Next action*, edit the handover and copy it into a new chat. A badge shows an **estimate** of the visible chat size (for example *"≈ 12k tokens · Getting long"*).
+
+- It is built **only from what you select**. It is not an AI summary.
+- No model calls, no network requests, nothing kept after you close it.
+- The size covers the messages loaded on the page only, not attachments. It is **not** your remaining allowance: check **Settings → Usage** on claude.ai for that.
+
+Install it from [`extension/thrift-for-chat`](extension/thrift-for-chat/README.md) with *Load unpacked*.
+
+### ✋ Try once: one request, then you decide
+
+```bash
+thrift-router --try-once --model sonnet "Turn these notes into a lesson plan"
+thrift-router --try-once --mode code "A function that checks a postcode"
+```
+
+- **One attempt = one model request.** No paid sorting, no retry, no moving up, no memory summary, and the SDK's automatic retries are off.
+- If a check fails, Thrift shows what failed and waits: **repair only the failed part** (one more request), **show me the problem** or **finish here**. In a script, it returns the result and the failure without waiting.
+- In Python: `thrift.ask(text, try_once=True, model="sonnet")` and `thrift.repair(part, problem)`.
+
+### ⏸️ Keep some allowance for me
+
+```bash
+thrift-router allowance keep --five-hour 25 --weekly 10   # keep 25% and 10% for your own work
+thrift-router allowance setup                             # save Claude Code's usage readings (keeps your status line)
+thrift-router allowance status
+```
+
+Claude Code shows subscribers their five-hour and weekly usage in its status line. `setup` adds a small reader **around** your own status line (never instead of it), so each reading is saved with the time it was seen. Before optional Thrift work sends its next call, Thrift checks both windows with **zero model calls**:
+
+> Five-hour allowance: 22% remaining. Resets at 14:40.
+> Weekly allowance: 61% remaining.
+> You asked Thrift to keep 25% of your five-hour allowance available.
+> Your benchmark is paused after 4 of 10 attempts. Your results are saved.
+
+Then choose `--resume --wait-for-allowance` (both windows are checked again first) or `--resume --continue-now` (this run only). A missing or old reading counts as **unknown**, and optional work stays paused.
+
+**What it can promise:** this is a pause rule for work Thrift controls. Calls already running, and anything you do in another terminal, in Claude chat or on your phone, still use the same allowance. Live use needs the Claude Code backend (see the roadmap); you can try the rule today with `thrift-router allowance simulate`.
+
+### ↩️ Safe resume: nothing is paid for twice
+
+Benchmarks and comparisons save progress after every response. Run the same command with `--resume` and finished attempts are reused, not repeated. If Thrift stopped **after sending** a request but **before saving** its result, that attempt is marked **outcome unknown** (it may have been charged) and is repeated only if you add `--retry-unknown`. A saved run is never overwritten by accident: use `--resume` or `--fresh`.
+
+### 🧮 The local Python route: sometimes the cheapest model is no model
+
+A job with clear rules does not need AI. For ClassRoar question banks:
+
+```bash
+thrift-router classroar-csv my-bank.csv --out checked.csv     # 0 model calls
+thrift-router benchmark --example classroar-bingo --demo      # local vs Haiku vs Sonnet
+```
+
+It keeps the template comment line, question order, answer keys, explanations, quoted values like `"1,3"` and blank correct cells for ordering questions. An unchanged file comes back **byte for byte**. In a benchmark, add `"local"` as a strategy and it is compared fairly with the models: if it passes, it can be recommended at **$0 and 0 model calls**. The rules are inferred from the ClassRoar template; importing the result into the game is the final check.
+
 ## 🖥️ The dashboard
 
 ```bash
@@ -209,11 +275,11 @@ pip install -e ".[all]" pytest
 pytest
 ```
 
-The tests use the demo client and fixtures, so they make no paid calls.
+The tests use the demo client and fixtures, so they make no paid calls. The Fresh Start tests load the real extension in Chromium on a mock page (they are skipped when Playwright is not installed); its logic tests run with `node --test extension/thrift-for-chat/test/core.test.js`.
 
 ## 🗺️ What's next
 
-See the [roadmap](ROADMAP.md): Claude Code agents and a Claude Code backend for Pro and Max users, a real-world ClassRoar quiz benchmark, and more.
+See the [roadmap](ROADMAP.md): a Claude Code backend for Pro and Max users, Usage X-ray, Thrift Agent, Thrift playbook, Model Day and more.
 
 ## 👤 Author
 

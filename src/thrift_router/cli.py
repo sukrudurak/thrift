@@ -10,6 +10,7 @@ cli.py - the thrift-router command.
   thrift-router -f report.pdf "Summarise"     attach files (PDF, Word, images, code)
   thrift-router --save answer.docx "..."      save the answer (.md .txt .html .docx)
   thrift-router --session work "..."          remember the conversation
+  thrift-router --try-once --model sonnet "..."   exactly one model request, you choose what happens next
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -19,6 +20,9 @@ cli.py - the thrift-router command.
   thrift-router audit [FOLDER]                find wasted tokens in a project and its Claude Code setup
   thrift-router compare --inputs F --models opus,sonnet   test a cheaper model on real inputs
   thrift-router benchmark --spec bench.json   current setup vs direct models vs the full Thrift route
+  thrift-router benchmark ... --resume        continue a stopped run without repeating calls
+  thrift-router allowance keep --five-hour 25 --weekly 10   pause optional work to keep allowance for you
+  thrift-router classroar-csv bank.csv        check a ClassRoar question bank locally (zero model calls)
 """
 
 import argparse
@@ -45,12 +49,14 @@ HELP = """Commands:
 Anything else goes to Haiku, who chooses the step for you."""
 
 
-def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=None, workload=None):
+def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=None, workload=None,
+                  try_once=False, model=None):
     """Ask, handle the budget question and print the result. Returns the Result or None."""
+    once = {"try_once": True, "model": model} if try_once else {}
     try:
         try:
             result = thrift.ask(text, mode=mode, files=files, session=session, save_as=save_as,
-                                workload=workload, on_event=lambda m: print("   " + m))
+                                workload=workload, on_event=lambda m: print("   " + m), **once)
         except CannotEnforceBudget as err:
             print(f"🛑 {err}")
             return None
@@ -59,7 +65,8 @@ def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=Non
                 print("Stopped.")
                 return None
             result = thrift.ask(text, mode=mode, files=files, session=session, save_as=save_as,
-                                workload=workload, allow_over_budget=True, on_event=lambda m: print("   " + m))
+                                workload=workload, allow_over_budget=True, on_event=lambda m: print("   " + m),
+                                **once)
     except (FileError, ValueError) as err:
         print(f"❌ {err}")
         return None
@@ -72,7 +79,34 @@ def ask_and_print(thrift, text, mode=None, files=None, session=None, save_as=Non
         print(f"   💾 saved to {result.saved_to}")
     print()
     print(result.answer)
+    if result.try_once and result.next_steps:
+        try_once_choice(thrift, result, model=model, workload=workload, mode=mode)
     return result
+
+
+def try_once_choice(thrift, result, model=None, workload=None, mode=None):
+    """After a failed check in Try once: show it and let the person choose. Never spends on its own."""
+    step = result.next_steps[0]
+    print("\n✋ Try once stopped after one request. A check failed:")
+    for f in step["failed"]:
+        print(f"   ❌ {f['check']}{' (required)' if f['required'] else ''}: {f['problem']}")
+    if not sys.stdin.isatty():
+        print("   Choices: repair only the failed part · show me the problem · finish here. Nothing more was spent.")
+        return None
+    choice = input("   [r] repair (one more request)  ·  [s] show the problem  ·  [f] finish here: ").strip().lower()
+    if choice == "s":
+        for f in step["failed"]:
+            print(f"   {f['check']}: {f['problem']}")
+        return None
+    if choice != "r":
+        print("   Finished. Nothing more was spent.")
+        return None
+    problems = "; ".join(f"{f['check']}: {f['problem']}" for f in step["failed"])
+    fixed = thrift.repair(result.answer, problems, model=model, workload=workload, mode=mode,
+                          on_event=lambda m: print("   " + m))
+    print(fixed.label)
+    print(fixed.answer)
+    return fixed
 
 
 def parse_mode(text, modes):
@@ -184,12 +218,14 @@ def compare_main(argv):
     p.add_argument("--no-judge", action="store_true", help="don't use a model judge for unverifiable answers")
     p.add_argument("--out", help="folder for the results (default ./thrift-compare)")
     p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
+    _add_run_flags(p)
     args = p.parse_args(argv)
     from .audit.compare import run_compare
     system = Path(args.system).read_text(encoding="utf-8") if args.system else ""
     required = [x.strip() for x in args.required.split(",")] if args.required else None
     report, folder = run_compare(args.inputs, args.models, system, args.prompt, args.max_usd,
-                                 not args.no_judge, args.demo, args.out, args.effort, required_checks=required)
+                                 not args.no_judge, args.demo, args.out, args.effort, required_checks=required,
+                                 run_options=_run_options(args))
     _print_benchmark(report, folder)
 
 
@@ -198,7 +234,7 @@ def benchmark_main(argv):
                                 description="Paid unless --demo: run the same inputs through your current setup and "
                                             "alternatives (direct models, rules and the full Thrift route).")
     p.add_argument("--spec", help="your benchmark file (JSON)")
-    p.add_argument("--example", choices=["invoices", "invoices-hard"], help="use a bundled example instead")
+    p.add_argument("--example", choices=["invoices", "invoices-hard", "classroar-bingo"], help="use a bundled example instead")
     p.add_argument("--max-usd", type=float, default=2.0, help="hard limit for the whole run (default 2.00)")
     p.add_argument("--out", help="folder for the results (default ./thrift-benchmark)")
     p.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
@@ -208,13 +244,18 @@ def benchmark_main(argv):
                    help="save a rule even when the run had insufficient evidence (not recommended)")
     p.add_argument("--allow-function-spend", action="store_true",
                    help="run a baseline function even though Thrift can't cap what it spends")
+    _add_run_flags(p)
     args = p.parse_args(argv)
     from .benchmark import example_path, load_spec, run_benchmark, save_rule
     if not args.spec and not args.example:
         p.error("give --spec FILE or --example invoices")
     spec = load_spec(args.spec or example_path(args.example))
-    report, folder = run_benchmark(spec, demo=args.demo, max_usd=args.max_usd, out=args.out,
-                                   allow_function_spend=args.allow_function_spend)
+    try:
+        report, folder = run_benchmark(spec, demo=args.demo, max_usd=args.max_usd, out=args.out,
+                                       allow_function_spend=args.allow_function_spend, **_run_options(args))
+    except ValueError as err:
+        print(f"❌ {err}")
+        return
     _print_benchmark(report, folder)
     if args.save_rule:
         try:
@@ -228,6 +269,17 @@ def benchmark_main(argv):
 
 def _print_benchmark(report, folder):
     from .accounting import describe_cost as dc
+    if report.get("paused"):
+        print("\n⏸️ " + report["paused"].replace("\n", "\n   "))
+        print("   Resume when allowance is available:  add --resume --wait-for-allowance")
+        print("   Continue this job now:               add --resume --continue-now")
+        done = sum(len(rows) for rows in report["rows"].values())
+        if report["evidence"]["shared"] < report["evidence"]["min_shared_cases"]:
+            print(f"   ({done} attempt(s) saved so far. Results and a recommendation appear when the run can finish.)")
+            return
+    if report.get("unknown_outcomes"):
+        print(f"\n❓ Outcome unknown (may have been charged, not repeated): {', '.join(report['unknown_outcomes'])}")
+        print("   Repeat them only if you choose to: add --resume --retry-unknown")
     if report["demo"]:
         print("⚠️ DEMO: simulated responses. Not live results.")
     ev = report["evidence"]
@@ -245,6 +297,108 @@ def _print_benchmark(report, folder):
     if report.get("judge_model"):
         print(f"   Judging cost (separate): {dc(report['judge_cost_usd'])}")
     print(f"📄 {folder / 'benchmark.html'}")
+
+
+def _add_run_flags(p):
+    """Safe resume and allowance options shared by compare and benchmark."""
+    p.add_argument("--resume", action="store_true", help="continue a saved run without repeating calls")
+    p.add_argument("--fresh", action="store_true", help="start again (the old progress file is kept aside)")
+    p.add_argument("--retry-unknown", action="store_true",
+                   help="with --resume: repeat attempts whose outcome is unknown (they may already be charged)")
+    p.add_argument("--continue-now", action="store_true",
+                   help="ignore the allowance pause for this run only")
+    p.add_argument("--wait-for-allowance", action="store_true",
+                   help="when paused, wait and check both allowance windows again instead of stopping")
+
+
+def _run_options(args):
+    return {"resume": args.resume, "fresh": args.fresh, "retry_unknown": args.retry_unknown,
+            "continue_now": args.continue_now, "wait_for_allowance": args.wait_for_allowance}
+
+
+def allowance_main(argv):
+    from . import allowance
+    p = argparse.ArgumentParser(prog="thrift-router allowance",
+                                description="Subscription Saver: keep some of your Claude allowance for your own work. "
+                                            "Checking uses zero model calls.")
+    sub = p.add_subparsers(dest="action", required=True)
+    sub.add_parser("status", help="show the latest readings and whether optional work would pause")
+    k = sub.add_parser("keep", help="how much of each window to keep for yourself")
+    k.add_argument("--five-hour", type=float, help="percent of the five-hour allowance to keep, e.g. 25")
+    k.add_argument("--weekly", type=float, help="percent of the weekly allowance to keep, e.g. 10")
+    k.add_argument("--off", action="store_true", help="stop pausing")
+    st = sub.add_parser("setup", help="wrap your Claude Code status line so it saves usage readings")
+    st.add_argument("--yes", action="store_true", help="apply without asking")
+    sub.add_parser("remove", help="put your original status line back")
+    sm = sub.add_parser("simulate", help="write SIMULATED readings to test the pause rule")
+    sm.add_argument("--five-hour-used", type=float)
+    sm.add_argument("--weekly-used", type=float)
+    sm.add_argument("--resets-in", type=float, default=60, help="minutes until the five-hour window resets")
+    sm.add_argument("--clear", action="store_true", help="delete all saved readings")
+    args = p.parse_args(argv)
+    if args.action == "keep":
+        section = allowance.keep(args.five_hour, args.weekly, args.off)
+        print(f"✅ Keeping five-hour: {section.get('keep_five_hour_percent')}%, weekly: "
+              f"{section.get('keep_weekly_percent')}% (None = no pause for that window)")
+    elif args.action == "setup":
+        plan = allowance.setup_plan()
+        if plan["already_installed"]:
+            print("✅ Already set up.")
+            return
+        print(f"Thrift will change {plan['settings_file']}:")
+        print(f"   your status line now: {plan['current_status_line'] or '(none)'}")
+        print(f"   new status line:      Thrift's reader, which saves the reading and then runs yours unchanged")
+        print("   A backup is saved next to it, and `thrift-router allowance remove` puts it back.")
+        if not args.yes and (not sys.stdin.isatty() or input("Apply? (y/n) ").strip().lower() != "y"):
+            print("Nothing changed.")
+            return
+        allowance.setup()
+        print("✅ Done. Readings appear after Claude Code's next response (subscribers only).")
+    elif args.action == "remove":
+        print("✅ Original status line restored." if allowance.remove() else "Nothing to remove.")
+    elif args.action == "simulate":
+        if args.clear:
+            allowance.clear_readings()
+            print("🧹 Readings cleared.")
+        else:
+            allowance.simulate(args.five_hour_used, args.weekly_used, args.resets_in)
+            print("🧪 SIMULATED readings saved.")
+    if args.action in ("status", "keep", "simulate"):
+        cfg = paths.load_config()
+        d = allowance.check(cfg)
+        if not d.enabled:
+            print("ℹ️ Allowance pausing is off. Turn it on with: thrift-router allowance keep --five-hour 25 --weekly 10")
+            return
+        print(d.message())
+        print("⏸️ Optional Thrift work would pause now." if d.pause else "▶️ Optional Thrift work can run.")
+
+
+def classroar_csv_main(argv):
+    from .localtools import classroar_csv as cc
+    p = argparse.ArgumentParser(prog="thrift-router classroar-csv",
+                                description="Check a ClassRoar question-bank CSV with plain Python: zero model calls.")
+    p.add_argument("file", help="the CSV file")
+    p.add_argument("--out", help="write it back to this file (kept byte for byte when nothing changes)")
+    args = p.parse_args(argv)
+    raw = Path(args.file).read_bytes()
+    try:
+        bank = cc.read(raw)
+    except ValueError as err:
+        print(f"❌ {err}")
+        return 1
+    problems = cc.check(bank)
+    print(f"📄 {args.file}: {len(bank.rows)} questions, {len(bank.comments)} template comment line(s)")
+    for prob in problems:
+        print(f"   ❌ question {prob['question']} ({prob['type']}): {prob['problem']}")
+    if not problems:
+        print("   ✅ every question passed the checks")
+    if args.out:
+        data = cc.write(bank)
+        Path(args.out).write_bytes(data)
+        print(f"   💾 written to {args.out}" + (" (identical to the original)" if data == raw else ""))
+    print("   🧮 model calls: 0 · cost: $0.00 (local Python)")
+    print("   ℹ️ The rules are inferred from the ClassRoar template. Importing into the game is the final check.")
+    return 1 if problems else 0
 
 
 def _utf8_output():
@@ -265,6 +419,10 @@ def main(argv=None):
         return compare_main(argv[1:])
     if argv and argv[0] == "benchmark":
         return benchmark_main(argv[1:])
+    if argv and argv[0] == "allowance":
+        return allowance_main(argv[1:])
+    if argv and argv[0] == "classroar-csv":
+        return classroar_csv_main(argv[1:])
     if argv and argv[0] == "batch-resolve":
         r = argparse.ArgumentParser(prog="thrift-router batch-resolve",
                                     description="Decide a batch whose submission outcome was unknown, after checking "
@@ -295,6 +453,9 @@ def main(argv=None):
     p.add_argument("-s", "--save", help="save the answer: .md .txt .html or .docx")
     p.add_argument("--session", help="remember the conversation under this name")
     p.add_argument("-w", "--workload", help="use a saved routing rule (no paid sorting)")
+    p.add_argument("--try-once", action="store_true",
+                   help="exactly one model request; if a check fails, you choose what happens next")
+    p.add_argument("--model", help="with --try-once: haiku, sonnet, opus, fable or a model id (no paid sorting)")
     p.add_argument("--sessions", action="store_true", help="list saved conversations")
     p.add_argument("--batch", metavar="FILE_OR_FOLDER", help="many requests at half price")
     p.add_argument("--prompt", help="with --batch and a folder: the request for every file")
@@ -362,7 +523,8 @@ def main(argv=None):
             print(_batch_summary(rows))
     elif args.request:
         mode, text = parse_mode(" ".join(args.request), thrift.modes)
-        ask_and_print(thrift, text, args.mode or mode, args.file, args.session, args.save, args.workload)
+        ask_and_print(thrift, text, args.mode or mode, args.file, args.session, args.save, args.workload,
+                      try_once=args.try_once, model=args.model)
     else:
         chat(thrift, args.session or "chat")
 

@@ -1,0 +1,26 @@
+{
+  "name": "ClassRoar: approved questions to Bingo CSV",
+  "inputs": "bingo_inputs.jsonl",
+  "system": "You convert quiz questions into ClassRoar CSV files. Reply with the CSV only.",
+  "instructions": "Write these approved questions as a ClassRoar question-bank CSV. Start with this exact comment line: # ClassRoar · Quiz Bingo question bank · classroar.com/quizzes/bingo Then the header row: type,question,media_type,media,code_language,answer_1,answer_2,answer_3,answer_4,answer_5,answer_6,correct,explanation,time,difficulty,subject,topic. Keep every question, answer, correct cell and explanation exactly as given, in the same order. Quote any value that contains a comma. Leave empty cells empty.",
+  "max_tokens": 6000,
+  "checks": [
+    "classroar_csv"
+  ],
+  "required_checks": [
+    "classroar_csv"
+  ],
+  "local": {
+    "function": "thrift_router.localtools.classroar_csv:local_convert",
+    "label": "local Python (csv module)"
+  },
+  "strategies": [
+    "local",
+    "haiku",
+    "sonnet"
+  ],
+  "judge": {
+    "enabled": false
+  },
+  "_note": "The questions come from the Incident Management Bingo bank on classroar.com/quizzes/bingo. The CSV rules are inferred from the template and not yet confirmed against ClassRoar's importer."
+}

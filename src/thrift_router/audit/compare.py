@@ -14,7 +14,8 @@ from ..benchmark import load_spec, run_benchmark
 
 
 def run_compare(source, model_names, system="", prompt=None, max_usd=1.0, judge=True,
-                demo=False, out=None, effort=None, on_event=print, required_checks=None):
+                demo=False, out=None, effort=None, on_event=print, required_checks=None,
+                run_options=None):
     models = [m.strip() for m in model_names.split(",") if m.strip()]
     if len(models) < 2:
         raise ValueError("Give at least two models, current first: --models opus,sonnet")
@@ -25,5 +26,6 @@ def run_compare(source, model_names, system="", prompt=None, max_usd=1.0, judge=
                  "baseline": {"model": models[0], "effort": effort, "max_tokens": 4000},
                  "strategies": ["baseline"] + models[1:], "required_checks": required_checks or [],
                  "judge": {"enabled": judge, "model": models[0]}})
-    report, folder = run_benchmark(spec, demo=demo, max_usd=max_usd, out=out or "thrift-compare", on_event=on_event)
+    report, folder = run_benchmark(spec, demo=demo, max_usd=max_usd, out=out or "thrift-compare", on_event=on_event,
+                                   **(run_options or {}))
     return report, folder
