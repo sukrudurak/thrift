@@ -380,7 +380,7 @@ thrift-router playbook status                                 # tokens per quest
 
 The playbook has `notes/`, `people/` and `projects/` folders and an `index.md` map (keep it under 200 lines). Before a request, Thrift scores your notes against it with its own keyword search and adds **only the index and the few best matches**, never the whole playbook. Every answer lists the notes it used (`📒 Playbook notes added: …`). Pages are fetched straight from their site and converted by Thrift's own reader; no search or embeddings service is involved. Benchmarks never add playbook notes, so every strategy gets the same instructions.
 
-The playbook is separate from Thrift memory, which keeps your chat history. Notes added to a request are sent to Claude with it. `thrift-router --report` shows how many requests used playbook notes and what the playbook would cost per question in full against with retrieval; the audit notes the same, and flags an index over 200 lines.
+The playbook is separate from Thrift memory, which keeps your chat history. Memory works the same way: each saved conversation is its own file with a one-line entry in `sessions/index.md`, and a request gets its own conversation's summary, that short index, and the summary of at most one other conversation that clearly matches it (`"memory": {"index_lines": 0}` turns the index off). Notes added to a request are sent to Claude with it. `thrift-router --report` shows how many requests used playbook notes and what the playbook would cost per question in full against with retrieval; the audit notes the same, and flags an index over 200 lines.
 
 ## 📚 Long-context mode: a question about many files
 

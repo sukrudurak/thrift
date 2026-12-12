@@ -240,19 +240,8 @@ def learned_start_step(task_type, suggested_step, settings):
     Every few requests the cheaper step is tried again.
     Returns (step, note).
     """
-    entries = read_all()
-    feedback = {e["op_id"]: e["accepted"] for e in entries if e.get("kind") == "feedback"}
-    history = []
-    for e in entries:
-        if e.get("kind") != "request" or e.get("task_type") != task_type:
-            continue
-        accepted = feedback.get(e.get("op_id"))
-        verified = e.get("status") == "verified" or accepted is True
-        if "status" not in e and accepted is None:
-            verified = True  # v0.2/v0.3 entries: keep the old behaviour for them
-        if verified and accepted is not False:
-            history.append(e)
-    history = history[-settings["look_back"]:]
+    from .learning import evidence  # index + one topic file per task type, not the whole ledger
+    history = evidence(task_type)[-settings["look_back"]:]
     if len(history) < settings["min_history"]:
         return suggested_step, ""
     moved_up = [e for e in history if e["final_step"] > e["start_step"]]
