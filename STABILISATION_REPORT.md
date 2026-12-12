@@ -288,3 +288,15 @@ Ran: the cost coach end to end, cheaper helpers written and used once, a handove
 - **`session status` asked for setup right after setup.** It now says the status line is ready and readings follow the next interactive response.
 
 Worked as intended: the coach drafted a benchmark, waited for real examples, then tested them with no repeated calls on resume; helpers were written and the quick-edit helper made the edit; the handover was built from the real log with zero model calls; Model Day ran within its budget and changed no rule.
+
+## Review round 5 (ChatGPT, 12 December 2026) - fixed in 0.27.1
+
+| Id | Finding | Verified | Fix |
+|---|---|---|---|
+| H01 | Dashboard jobs share one Thrift object, so a benchmark's labels and allowance check (and the Claude Code time limit) could reach a Nexus run going at the same time | Yes | Each page Nexus run gets `Thrift.isolated()`: its own per-run state and its own Claude Code client; the budget and ledger stay shared and locked |
+| H02 | Dashboard resume saved the workspace before taking the run's lock, so it could overwrite a run going in another window or process | Yes | Resume no longer writes before `start()`, which reads the workspace again under the lock; a busy run shows 🔒 and is left untouched. Resume also refuses a different backend, like the command line |
+| H03 | An OpenAI answer without usage was settled at $0 | Yes | Recorded as unknown cost; the reservation (the most it could cost) stays counted |
+| M01 | Consensus with `--max-models 2` and ChatGPT fell back to one model | Yes | The model count is checked after outside models are added |
+| M02 | A Codex run that failed without usage was treated as free and moved on | Yes | Recorded as unknown and the run pauses (`--retry-unknown` to send again). Only a Codex that could not start at all counts as nothing sent |
+
+Tests: 8 new (dashboard resume under another process's lock, isolated per-run state, client clone, OpenAI without usage, Codex without usage, Codex that can't start, a Codex failure pausing a run, consensus with two models).

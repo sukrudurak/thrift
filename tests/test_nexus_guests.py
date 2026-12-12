@@ -100,12 +100,46 @@ def test_codex_timeout_is_recorded_as_lost_and_never_free():
     assert lost and lost[0]["cost_usd"] is None
 
 
-def test_codex_failure_without_usage_is_not_counted_as_charged():
+def test_codex_failure_without_usage_is_unknown_not_free():
+    """Review M02: Codex may have used ChatGPT limits even when it reports nothing."""
     guests.enable("chatgpt", "codex")
     t = thrift(demo=False)
     with pytest.raises(guests.GuestError) as err:
         guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=fake_runner("", code=1))
-    assert not err.value.charged and not err.value.lost
+    assert err.value.charged and err.value.lost
+    rows = [e for e in ledger.read_all() if e.get("kind") == "call"]
+    assert rows and rows[-1]["cost_usd"] is None and rows[-1]["outcome"] == "lost"
+
+
+def test_codex_that_cannot_start_sends_nothing():
+    guests.enable("chatgpt", "codex")
+    t = thrift(demo=False)
+
+    def missing(cmd, **kw):
+        raise FileNotFoundError("codex")
+    with pytest.raises(guests.GuestError) as err:
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=missing)
+    assert not err.value.charged and not any(e.get("kind") == "call" for e in ledger.read_all())
+
+
+def test_a_codex_failure_in_a_run_pauses_instead_of_moving_on():
+    guests.enable("chatgpt", "codex")
+    t = thrift()
+    r = nexus.Run(t, "Write a Python function that adds two numbers", "review", limits={"max_rounds": 1},
+                  with_guests=["chatgpt"], say=lambda m: None)
+    t.demo = False  # the guest call goes through the (failing) Codex runner; Claude stays on the demo client
+
+    def failing(t_, op, name, system, prompt, max_tokens, role, timeout=None):
+        raise guests.GuestError("no answer or usage", charged=True, lost=True)
+    import thrift_router.guests as g
+    old, g.call = g.call, failing
+    try:
+        w = r.start()
+    finally:
+        g.call = old
+    assert w["status"] == "paused" and "retry-unknown" in w["stop_reason"]
+    review = next(x for x in w["tasks"] if x["id"].startswith("review-review"))
+    assert review["model"] == "chatgpt" and review["status"] == "outcome_unknown"
 
 
 def test_parse_codex_ignores_noise():
@@ -219,3 +253,27 @@ def test_report_shows_outside_models_on_their_own():
     guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=fake_runner(codex_out("ok")))
     text = ledger.build_report(t.prices, t.config["budget"], days=1)
     assert "OUTSIDE MODELS" in text and "ChatGPT through Codex" in text
+
+
+def test_api_answer_without_usage_is_never_recorded_as_free(monkeypatch):
+    """Review H03: a missing usage block must not settle the call at $0."""
+    api_on(monkeypatch)
+    t = thrift(demo=False)
+
+    def opener(req, timeout):
+        return Resp(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode())
+    text, entry = guests.call(t, op_for(t), "chatgpt", "s", "p", 200, "nexus-review", opener=opener)
+    assert text == "ok" and entry["cost_usd"] is None
+    settle = [e for e in ledger.read_all() if e.get("kind") == "settle"][-1]
+    assert settle["status"] == "unknown"
+    assert t.budget.ledger.spend_summary()["today"] >= entry["reserved_usd"] > 0  # still counted
+
+
+def test_consensus_with_two_models_allowed_includes_chatgpt():
+    """Review M01: with --max-models 2, one Claude model and ChatGPT still compare answers."""
+    guests.enable("chatgpt", "codex")
+    t = thrift()
+    w = nexus.run(t, "Say hi", "consensus", say=lambda m: None, limits={"max_models": 2}, with_guests=["chatgpt"])
+    models = [x["model"] for x in w["tasks"]]
+    assert len(models) == 2 and "chatgpt" in models
+    assert not any(d["choice"] == "no consensus" for d in w["decisions"])

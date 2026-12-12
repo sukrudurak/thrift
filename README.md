@@ -170,8 +170,8 @@ thrift-router nexus guests list | disable chatgpt
 - **Privacy first:** turning it on shows a warning and needs your yes. When ChatGPT takes part, that run's goal, requirements and the other models' answers go to OpenAI under OpenAI's terms.
 - **Two ways in:** `--via codex` uses your ChatGPT plan through the [Codex CLI](https://github.com/openai/codex) (install it and sign in first). Thrift runs it in an empty read-only folder and removes API key variables, so it never falls back to a paid key. `--via api --model M --price-in X --price-out Y` uses your `OPENAI_API_KEY`, paid per call: you give the prices because Thrift can't read OpenAI's tariffs, and every call is reserved against your Nexus limit first. A ChatGPT plan doesn't include API access.
 - **What it does:** in review, debate and auto modes ChatGPT is the independent reviewer (a different provider is the most independent view). In consensus it adds one more independent answer. Claude always builds, and your checks still decide.
-- **Accounted like everything else:** outside runs count towards `--max-models`, appear in their own "Outside models" part of the report, and a lost answer is never repeated automatically. If you turn ChatGPT off before resuming, its task moves to a Claude model.
-- **Status:** built and tested offline in 0.27.0 with fake Codex and API responses. Not yet tried live.
+- **Accounted like everything else:** outside runs count towards `--max-models`, appear in their own "Outside models" part of the report, and a lost answer is never repeated automatically. An answer that comes back without usage, or a Codex run that ends without saying what it used, is recorded as unknown, never as free. If you turn ChatGPT off before resuming, its task moves to a Claude model.
+- **Status:** built and tested offline in 0.27.0 (reviewed and fixed in 0.27.1) with fake Codex and API responses. Not yet tried live.
 
 ## 🧭 How the automatic route works (and what it doesn't do)
 

@@ -91,3 +91,49 @@ def test_nexus_from_the_page_needs_consent_for_paid_calls(tmp_path):
         assert status == 402 and data["paid"]
     finally:
         httpd.shutdown()
+
+
+def test_resume_from_the_page_never_overwrites_a_run_another_process_holds(server):
+    """Review H02: the page used to save the workspace before taking the run's lock."""
+    import time
+    from thrift_router import nexus
+    base, t = server
+    r = nexus.Run(t, "Write a Python function that adds two numbers", "auto", say=lambda m: None)
+    r.w["status"] = "paused"
+    r.save()
+    rid = r.w["run_id"]
+    holder = nexus.acquire(rid)  # as if a terminal were still running it
+    try:
+        live = nexus.load(rid)
+        live["events"].append({"at": "now", "event": "written by the other process"})
+        (nexus.folder() / rid / "workspace.json").write_text(json.dumps(live), encoding="utf-8")
+        status, _ = call(base, "/api/nexus/resume", {"id": rid, "retry_unknown": True})
+        assert status == 200
+        for _ in range(50):
+            status, run = call(base, f"/api/nexus/run?id={rid}")
+            if not run["running"]:
+                break
+            time.sleep(0.1)
+        after = nexus.load(rid)
+        assert any(e["event"] == "written by the other process" for e in after["events"])
+        assert not after.get("retry_unknown") and any("🔒" in line for line in run["lines"])
+    finally:
+        nexus.release(rid, holder)
+
+
+def test_page_runs_get_their_own_per_run_state(server):
+    """Review H01: a benchmark's labels and allowance check on the shared object must not reach a Nexus run."""
+    base, t = server
+    mine = t.isolated()
+    t.call_context["context"] = "benchmark"
+    t.before_paid_call = lambda: 1 / 0
+    assert mine.call_context == {} and mine.before_paid_call is None
+    assert mine.budget is t.budget and mine.config is t.config
+
+
+def test_claude_code_clone_has_its_own_time_limit():
+    from thrift_router.claude_code import ClaudeCodeClient
+    c = ClaudeCodeClient(cli="claude")
+    d = c.clone()
+    d.timeout = 5
+    assert c.timeout == 300 and d.messages._run.__self__ is d

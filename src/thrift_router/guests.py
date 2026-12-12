@@ -167,6 +167,8 @@ def _call_codex(t, op, g, base, system, prompt, timeout, runner):
         try:
             proc = run(codex_command(g.get("model")), input=f"{system}\n\n{prompt}", capture_output=True, text=True,
                        encoding="utf-8", errors="replace", cwd=work, env=env, timeout=timeout or 600)
+        except OSError as err:  # Codex could not be started: nothing was sent
+            raise GuestError(f"The Codex CLI could not be started ({err})") from err
         except subprocess.TimeoutExpired:
             entry = ledger.write({**base, "call_id": new_id("call"), "model_id": g.get("model") or "codex-default",
                                   "model_name": "ChatGPT (via Codex)", "backend": "codex", "cost_usd": None,
@@ -182,10 +184,16 @@ def _call_codex(t, op, g, base, system, prompt, timeout, runner):
                   "cost_source": "ChatGPT plan through Codex: not charged by Thrift (it uses your ChatGPT limits)",
                   "latency_ms": int((time.monotonic() - started) * 1000), **(usage or {})}
     if proc.returncode != 0 or not text:
+        why = ((proc.stderr or proc.stdout or "").strip().splitlines()[-1:] or ["no answer"])[0][:200]
         if usage:
             op.add(ledger.write({**entry_base, "outcome": "error"}))
-        why = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:] or ["no answer"]
-        raise GuestError(f"ChatGPT (Codex) gave no answer: {why[0][:200]}", charged=bool(usage))
+            raise GuestError(f"ChatGPT (Codex) gave no answer: {why}", charged=True)
+        # Codex started but reported no usage: it may still have used your ChatGPT limits, so this is
+        # recorded as unknown (never as free) and is not repeated automatically
+        op.add(ledger.write({**entry_base, "cost_usd": None, "outcome": "lost",
+                             "cost_source": "unknown: Codex ended without an answer or usage (it may have used "
+                                            "your ChatGPT limits)"}))
+        raise GuestError(f"ChatGPT (Codex) ended without an answer or usage: {why}", charged=True, lost=True)
     entry = ledger.write(entry_base)
     op.add(entry)
     return text, entry
@@ -226,7 +234,21 @@ def _call_api(t, op, g, base, system, prompt, max_tokens, timeout, opener):
         text = data["choices"][0]["message"]["content"] or ""
     except (KeyError, IndexError, TypeError):
         text = ""
-    u = data.get("usage") or {}
+    u = data.get("usage")
+    if not isinstance(u, dict) or u.get("prompt_tokens") is None or u.get("completion_tokens") is None:
+        # OpenAI processed it but didn't say how much it used: never recorded as free. The reservation
+        # (the most it could cost) stays counted against your limits.
+        with locked():
+            t.budget.settle(res_id, "unknown")
+            entry = ledger.write({**base, "call_id": new_id("call"), "res_id": res_id, "model_id": data.get("model") or g["model"],
+                                  "model_name": f"ChatGPT ({g['model']})", "backend": "openai-api", "cost_usd": None,
+                                  "cost_source": "unknown: OpenAI returned no usage (the reservation stays counted)",
+                                  "reserved_usd": amount, "outcome": "no_usage",
+                                  "latency_ms": int((time.monotonic() - started) * 1000)})
+        op.add(entry)
+        if not text:
+            raise GuestError("ChatGPT returned an empty answer", charged=True)
+        return text, entry
     cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
     usage = {"input_tokens": int(u.get("prompt_tokens") or 0) - cached, "cache_read_input_tokens": cached,
              "output_tokens": int(u.get("completion_tokens") or 0)}

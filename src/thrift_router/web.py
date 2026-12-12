@@ -318,6 +318,7 @@ def make_handler(thrift, port, project_dir=None):
             if any(v.get("thread") and v["thread"].is_alive() for v in state["nexus"].values()):
                 return self._send(409, {"error": "A Nexus run is already going from this page. Wait for it, or pause it."})
             lines = []
+            mine = thrift.isolated()  # its own per-run state: a benchmark or question on this page can't change it
             try:
                 if action == "start":
                     goal = str(body.get("goal") or "").strip()
@@ -326,7 +327,7 @@ def make_handler(thrift, port, project_dir=None):
                     checks_ = [c for c in (body.get("checks") or []) if isinstance(c, str)][:10]
                     limits = {"max_usd": float(body.get("max_usd") or nexus.LIMITS["max_usd"]),
                               "max_rounds": int(body.get("rounds") or nexus.LIMITS["max_rounds"])}
-                    run = nexus.Run(thrift, goal, str(body.get("mode") or "auto"), limits=limits, check_names=checks_,
+                    run = nexus.Run(mine, goal, str(body.get("mode") or "auto"), limits=limits, check_names=checks_,
                                     required=checks_, requirements=str(body.get("requirements") or ""),
                                     say=lines.append)
                 else:
@@ -334,10 +335,15 @@ def make_handler(thrift, port, project_dir=None):
                     if not w:
                         return self._send(404, {"error": "No Nexus run with that id."})
                     w["retry_unknown"] = bool(body.get("retry_unknown"))
-                    run = nexus.Run(thrift, w["goal"], workspace=w, say=lines.append)
+                    if w.get("backend", "api") != thrift.backend:
+                        return self._send(400, {"error": f"This run was started on the {w.get('backend', 'api')} "
+                                                         "backend; resume it on the same one."})
+                    run = nexus.Run(mine, w["goal"], workspace=w, say=lines.append)
             except (ValueError, TypeError) as err:
                 return self._send(400, {"error": str(err)})
-            run.save()
+            if action == "start":
+                run.save()  # a new workspace. A resumed one is only written by start(), under the run's lock, so a
+                # run still going in another window or process is never overwritten
 
             def work():
                 try:

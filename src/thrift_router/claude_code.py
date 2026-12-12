@@ -112,6 +112,14 @@ class ClaudeCodeClient:
         self.messages = _Messages(runner or self._run)
         self.calls = 0
 
+    def clone(self):
+        """A copy for another thread: its own timeout, so one thread's time limit can't change another's run."""
+        import copy
+        c = copy.copy(self)
+        if getattr(self.messages, "_run", None) == self._run:
+            c.messages = _Messages(c._run)
+        return c
+
     def with_options(self, **_):
         return self  # each call is already one `claude -p` run with no automatic retries by Thrift
 
