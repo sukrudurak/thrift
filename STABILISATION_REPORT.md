@@ -26,8 +26,9 @@ Line numbers below refer to the code with all four branches merged (`integration
 | Before the work, `main` at 0.24.0 | 307 passed |
 | All four branches merged, first round | 385 passed, 0 failed, 0 skipped |
 | All four branches merged, after the second review | 396 passed, 0 failed, 0 skipped |
-| **All four branches merged, after the third review** (`python -m pytest -q -rs`, Linux) | **405 passed, 0 failed, 0 skipped** (run twice, same result) |
-| Document tests with `THRIFT_REQUIRE_READERS=1` (python-docx, python-pptx, openpyxl, pypdf required) | **45 passed, 0 skipped** |
+| All four branches merged, after the third review | 405 passed, 0 failed, 0 skipped |
+| **All four branches merged, after the fourth review** (`python -m pytest -q -rs`, Linux) | **408 passed, 0 failed, 0 skipped** (run twice, same result) |
+| Document tests with `THRIFT_REQUIRE_READERS=1` (python-docx, python-pptx, openpyxl, pypdf required) | **48 passed, 0 skipped** |
 | Each branch on its own | #22: 339 passed · #23: 321 passed · #24: 334 passed · #25: 312 passed (0 failed, 0 skipped in each) |
 | GitHub CI, every pull request (#22–#25) | **All jobs passed** on Ubuntu, Windows and macOS, Python 3.10 and 3.13, plus the new `documents` job on #24 |
 | Live runs against real models | Not executed (no paid calls without permission) |
@@ -52,6 +53,22 @@ ChatGPT reviewed the four pull requests again and found six residual problems: t
 **Behaviour changes from this round:**
 - A conversation now belongs to the project folder Thrift runs in. `--sessions` lists this project's conversations. Older ones are listed by `thrift-router memory legacy` (see T-M1).
 - Nexus locks are freed by the operating system. On a shared network drive, locking depends on that drive supporting file locks.
+
+## Fourth review (ChatGPT)
+
+ChatGPT confirmed the three third-review findings as fixed and found one more medium risk. It was confirmed and fixed.
+
+| ID | PR | Verified | Root cause | Fix | Tests (all pass) | Status |
+|---|---|---|---|---|---|---|
+| Q-M1 Links could escape the audit | #24 | Confirmed: `list_files()` and `spend_from_logs()` checked the link's own name, not where it points, so `looks_fine.py` → `../outside/.ssh/id.py` was read. The link test **fails on the old code** | Paths were checked before links were followed | `scan.readable()` follows links to the real file and refuses it when that file is outside the project, inside a private or skipped folder, broken or looping. Both walkers use it, and linked folders are not followed. A link to an ordinary file inside the project still works | `test_links_to_files_outside_the_project_or_in_private_folders_are_never_read` (file link outside, link into `.ssh` outside, link into `.aws` inside, folder link, linked log file), `test_a_link_inside_the_project_to_an_ordinary_project_file_still_works`, `test_a_broken_link_is_ignored` (skipped only where the system forbids links, such as Windows without developer mode) | Fixed |
+
+The report's earlier descriptions of heartbeat locking and automatic memory migration have been replaced by what the code does now.
+
+**Release package check:** the merged code was built with `python -m build` into a wheel and source package, and installed in a new, empty virtual environment. Results:
+- The wheel has 58 files, including `config.json` and the dashboard page.
+- The only requirement is `anthropic`.
+- `thrift-router --version`, a `--demo` request, `nexus run --demo` and `memory legacy` all worked from the installed package.
+- The version number still reads 0.24.0; it changes to 0.25.0 as part of the release.
 
 ## Third review (ChatGPT)
 
@@ -85,30 +102,30 @@ Field order for each finding: identified by, severity, original problem, verific
 - **Problem:** resume used `max_usd - workspace spent_usd`, and that only grew on success.
 - **Verification:** confirmed.
 - **Root cause:** the workspace was treated as the record of spend.
-- **Resolution:** the workspace keeps every attempt's operation id. Spend is `ledger.op_committed` summed over all of them: known costs plus in-flight and unknown reservations at their full bound. Unknown costs are never 0, and resume only gets what is left.
+- **Resolution (current):** the workspace keeps every attempt's operation id. Each operation's committed money (known costs plus in-flight and unknown reservations at their full bound) is read from the whole ledger and never allowed to fall. A 0.24.0 run's unrecovered spend is a separate baseline that new spending is added to (see F-H1 and T-H1). Unknown costs are never 0, and resume only gets what is left.
 - **References:** `nexus.py:268` (`ledger_spend`), `nexus.py:646` (`_start`), `ledger.py:105` (`_committed`).
 - **Tests:** `test_resume_counts_every_earlier_attempt_from_the_ledger` (three resumes after an unknown outcome: nothing more reserved), `test_a_resumed_run_has_only_what_is_left_of_its_limit`. Pass.
-- **Remaining risk:** fixed in the follow-up round (F-H1): a 0.24.0 run's operations are found by run id, and its recorded spend is kept as a floor.
+- **Remaining risk:** none known.
 - **Status:** fixed, awaiting review.
 
 **H03 – Concurrent Nexus execution** · High · PR #22
 - **Problem:** two processes could resume one workspace.
 - **Verification:** confirmed. Also found: a copy of the workspace loaded *before* taking a lock could repeat a task another process had just finished.
 - **Root cause:** no run ownership.
-- **Resolution:** an exclusive lock per run (`O_CREAT|O_EXCL`) with a heartbeat on every save. A stale lock is taken over: on this computer when its process has died (on Windows by `OpenProcess`, never `os.kill`), or after 10 minutes without a heartbeat. The workspace is read again under the lock. Pause and stop use the control file, so they keep working while the lock is held.
+- **Resolution (current):** an exclusive operating-system lock per run, held on an open file (`fcntl.flock`, Windows `msvcrt.locking`). It never expires while the process lives, and the system frees it when the process ends, so there is no stale lock and no takeover race (see F-H2). The workspace is read again under the lock. Pause and stop use the control file, so they keep working while the lock is held.
 - **References:** `nexus.py:234` (`acquire`), `nexus.py:646`.
-- **Tests:** `test_two_processes_cannot_run_the_same_workspace` (two spawned processes, exactly one call), `test_a_stale_lock_from_a_dead_process_is_taken_over`, `test_pause_still_works_while_another_process_holds_the_lock`, `test_a_stale_copy_loaded_before_the_lock_does_not_run_a_finished_task_again`. Pass.
-- **Remaining risk:** replaced in the follow-up round by an operating-system lock (see F-H2). Locking across two computers depends on the shared drive supporting file locks.
+- **Tests:** `test_two_processes_cannot_run_the_same_workspace` (two spawned processes, exactly one call), `test_a_live_holder_keeps_the_lock_however_long_it_runs_and_only_one_takes_over_after`, `test_a_lock_file_left_behind_by_an_ended_process_does_not_block`, `test_pause_still_works_while_another_process_holds_the_lock`, `test_a_stale_copy_loaded_before_the_lock_does_not_run_a_finished_task_again`. Pass.
+- **Remaining risk:** locking across two computers depends on the shared drive supporting file locks.
 - **Status:** fixed, awaiting review.
 
 **H04 – Memory privacy and session isolation** · High · PR #23
 - **Problem:** other conversations' titles and a related summary were added to every request. `a/b` and `a_b` shared a file, and `index` clashed with the index.
 - **Verification:** confirmed.
 - **Root cause:** sharing was on by default and filenames were sanitised names.
-- **Resolution:** private by default. `memory.share_across_sessions` and `memory.share_across_projects` are both off. When sharing is on, only conversations from the same project are used. Files are `sessions/s-<sha256>.json` with the readable name inside, and the index lives in `memory-index/`. Old files are moved on first use (renamed `.json.migrated`, never deleted).
+- **Resolution:** private by default. `memory.share_across_sessions` and `memory.share_across_projects` are both off. When sharing is on, only conversations from the same project are used. Files are `sessions/s-<sha256 of project and name>.json` with the readable name and project inside, and the index lives in `memory-index/`. Conversations from earlier versions are never adopted automatically; `thrift-router memory adopt NAME` brings one into the current project (renamed `.json.migrated`, never deleted; see F-H3 and T-M1).
 - **References:** `memory.py:39`, `memory.py:103`, `memory.py:229`.
-- **Tests:** `test_names_that_used_to_collide_are_separate_conversations`, `test_other_conversations_never_reach_the_provider_by_default` (a recording provider), `test_sharing_is_opt_in_and_stays_inside_the_project_unless_widened`, `test_old_session_files_are_moved_once_and_keep_their_messages`. Pass.
-- **Remaining risk:** the follow-up round (F-H3) put the project in the identity itself. Two projects opened from the same folder are still one project.
+- **Tests:** `test_names_that_used_to_collide_are_separate_conversations`, `test_other_conversations_never_reach_the_provider_by_default` (a recording provider), `test_sharing_is_opt_in_and_stays_inside_the_project_unless_widened`, `test_old_session_files_are_adopted_only_when_asked_and_keep_their_messages`, `test_the_same_conversation_name_in_two_projects_never_shares_history`, `test_an_older_conversation_never_reaches_a_project_that_did_not_adopt_it`. Pass.
+- **Remaining risk:** two projects opened from the same folder are one project.
 - **Status:** fixed, awaiting review.
 
 **H05 – Learning evidence duplication** · High · PR #23
@@ -202,24 +219,30 @@ Inspected beyond the listed findings: core routing and Try once, accounting and 
 
 ## Backwards compatibility
 
-- Old `sessions/NAME.json` files are migrated automatically, renamed not deleted. The 0.23.0 `sessions/index.json` is recognised as metadata.
+- Old `sessions/NAME.json` conversations stay where they are until you adopt one into a project (`thrift-router memory legacy` and `thrift-router memory adopt NAME`). Adopting renames the old file, never deletes it. The 0.23.0 `sessions/index.json` is recognised as metadata and is never adopted.
 - A 0.23.0 learning index is rebuilt once.
-- 0.24.0 Nexus workspaces load (missing fields are filled in), but their earlier spend has no operation ids.
+- 0.24.0 Nexus workspaces load. Their earlier operations are found in the ledger by run id, and any spend the ledger no longer shows is kept as a baseline that new spending is added to.
 - **Behaviour changes:**
-  - Memory sharing between conversations is now **off** by default.
+  - Memory sharing between conversations is now **off** by default, and each conversation belongs to one project folder.
   - Nexus no longer retries timeouts on another model.
   - Auto mode without checks uses one model.
   - Long slide decks gain continuation slides.
   - Excel files with tables gain a "Text" sheet.
-  - The dashboard refuses scans outside the project unless you confirm.
+  - The dashboard refuses scans outside the project unless you confirm, and private folders are never scanned, inside or outside the project, including through links.
 
 ## Release readiness
 
-Ready for review, not for release yet:
+Ready for Sukru's release decision:
 
-1. ChatGPT reviews PRs #22–#25.
-2. CI passes on Windows, macOS and Ubuntu, including the new `documents` job. Done at the time of writing.
-3. Sukru approves.
-4. Then merge in order #22, #23, #24, #25 and release 0.25.0.
+1. Four independent reviews by ChatGPT. Every high and medium finding is fixed with regression tests, and no high risk is outstanding.
+2. CI passes on Windows, macOS and Ubuntu (Python 3.10 and 3.13) on all four pull requests, including the `documents` job.
+3. The package builds and installs cleanly.
+4. On approval: merge #22, #23, #24 and #25 in that order, set the version to 0.25.0, publish to PyPI and create the GitHub release.
+
+**Known limitations (not defects):**
+- The subscription output-token cap is best-effort, because the Claude command line can't cap a run's output.
+- Nexus parallel mode runs parts one after another.
+- Locking on network drives depends on file-lock support.
+- Small benchmark samples carry no statistical confidence.
 
 **Recommended before the release is called stable:** one supervised live run on the subscription backend and one small capped API run, because none of this has been tried against real models.
