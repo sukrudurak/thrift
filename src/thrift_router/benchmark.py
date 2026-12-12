@@ -855,7 +855,11 @@ def save_rule(name, report, spec, strategy=None, force=False):
             "validated": {"benchmark": report["name"], "date": report["time"], "strategy": strategy,
                           "accepted": f"{v['accepted']}/{v['attempted']} shared inputs",
                           "cost_per_accepted_usd": v["cost_per_accepted_usd"], "demo": report["demo"],
-                          "pricing_version": report["pricing_version"]}}
+                          "pricing_version": report["pricing_version"],
+                          "baseline_cost_per_accepted_usd": ((report.get("comparison") or report["strategies"])
+                                                             .get("baseline") or {}).get("cost_per_accepted_usd")}}
+    from .rules import stamp
+    stamp(rule)
     file = paths.user_config_file()
     data = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
     data.setdefault("workloads", {})[name] = rule

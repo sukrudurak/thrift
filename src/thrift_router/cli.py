@@ -14,6 +14,7 @@ cli.py - the thrift-router command.
   thrift-router --backend claude-code "..."   use your Pro or Max subscription through Claude Code (no API key)
   thrift-router helpers --write            add Claude Code helpers on cheaper models (quick-edit, feature-work, deep-review)
   thrift-router handover                   a fresh-start handover from your latest Claude Code session (no model calls)
+  thrift-router rules                      did each saved rule deliver the saving its benchmark predicted?
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -516,6 +517,29 @@ def session_main(argv):
         print(f"   {sid[:8]}  {r['context_percent']:5.1f}% of context  seen {age} min ago  {r.get('cwd') or ''}{note}")
 
 
+def rules_main(argv):
+    from . import rules
+    p = argparse.ArgumentParser(prog="thrift-router rules",
+                                description="Did each saved rule deliver the saving its benchmark predicted? "
+                                            "Compares the benchmark evidence with real use in Thrift's ledger. "
+                                            "Zero model calls.")
+    p.add_argument("name", nargs="?", help="one rule (default: all)")
+    p.add_argument("--min", type=int, default=rules.MIN_REQUESTS, help="requests needed before comparing (default 10)")
+    p.add_argument("--json", action="store_true")
+    args = p.parse_args(argv)
+    saved = rules.all_rules()
+    if args.name:
+        if args.name not in saved:
+            print(f"No saved rule '{args.name}'. Saved rules: {', '.join(saved) or 'none'}")
+            return 1
+        saved = {args.name: saved[args.name]}
+    if not saved:
+        print("No saved rules yet. Save one from a benchmark with --save-rule NAME.")
+        return
+    results = [rules.delivery(n, r, min_requests=args.min) for n, r in saved.items()]
+    print(json.dumps(results, indent=2) if args.json else "\n\n".join(rules.to_text(r) for r in results))
+
+
 def helpers_main(argv):
     from .audit import helpers
     p = argparse.ArgumentParser(prog="thrift-router helpers",
@@ -623,6 +647,8 @@ def _dispatch(argv):
         return slim_main(argv[1:])
     if argv and argv[0] == "helpers":
         return helpers_main(argv[1:])
+    if argv and argv[0] == "rules":
+        return rules_main(argv[1:])
     if argv and argv[0] == "handover":
         return handover_main(argv[1:])
     if argv and argv[0] == "session":
