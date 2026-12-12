@@ -755,14 +755,17 @@ class Thrift:
                       cost_usd=cost, events=events, checks=results, alerts=alerts, saved_to=saved,
                       status=status, op_id=op.op_id, cost_complete=op.complete, cost_breakdown=op.by_role(),
                       cost_source=_cost_source(op),
-                      tokens=op.tokens(), models_used=sorted({c["model_id"] for c in op.calls}),
+                      tokens=None if op.usage_unknown() else op.tokens(),
+                      models_used=sorted({c["model_id"] for c in op.calls}),
                       pricing_version=self.prices.get("_version"),
                       latency_ms=int((time.monotonic() - started) * 1000),
                       try_once=try_once, next_steps=_next_steps(results) if try_once else [],
                       playbook_notes=notes_used,
                       backend=self.backend,
-                      api_equivalent_usd=(round(sum(c.get("api_equivalent_usd") or 0 for c in op.calls), 6)
-                                          if self.backend == "claude-code" else None))
+                      api_equivalent_usd=(round(sum(c["api_equivalent_usd"] for c in op.calls), 6)
+                                          if self.backend == "claude-code" and op.calls and not op.usage_unknown()
+                                          and all(c.get("api_equivalent_usd") is not None for c in op.calls)
+                                          else None))  # unknown is never shown as a smaller total
 
     def _chosen_rung(self, model):
         """The rung for a model the user chose by line ("sonnet") or id. No paid sorting."""
@@ -922,7 +925,7 @@ class Thrift:
         if not_accepted == bool(batch_id):
             raise ValueError("Give either a batch id or --not-accepted.")
         if not_accepted:
-            self.budget.settle(record["res_id"], "released", 0.0)
+            self.budget.settle(record["res_id"], "released", 0.0, evidence="you confirmed the batch was not accepted")
             record.update(status="not_accepted")
             ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": record["op_id"],
                           "res_id": record["res_id"], "outcome": "not accepted (confirmed by user)"})
@@ -1017,7 +1020,8 @@ class Thrift:
             latest = ledger.latest_settle(record.get("res_id"))
             already_released = latest is not None and latest.get("status") == "released"
             if record.get("res_id") and not already_released and set(record["items"]) <= recorded_now:
-                self.budget.settle(record["res_id"], "released")  # the items now carry their own costs
+                self.budget.settle(record["res_id"], "released",  # the items now carry their own costs
+                                   evidence="every batch item is recorded with its own cost")
         summary = ["# Batch results", "", f"Batch: {batch_id}", "",
                    "| Item | Name | Result | Problems | Cost |", "|---|---|---|---|---|"]
         summary += [f"| {r['id']} | {r['name']} | {r['status']} | {r['problems'] or '-'} | "

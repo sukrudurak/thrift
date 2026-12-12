@@ -99,10 +99,17 @@ def make_handler(thrift, port, project_dir=None):
             """Hold the page's paid-action lock (shared with Nexus runs) and pin this thread's ledger. Waits
             briefly, then refuses: a long Nexus run must never leave a request hanging."""
             from . import ledger
+            name = ledger_name or thrift.ledger_name
+            if name == ledger.DEMO_LEDGER and not thrift.demo:
+                # a practice run on a live page spends nothing and writes only the demo ledger, so it needs no
+                # turn: it can run beside a live job without touching that job's records
+                with ledger.using(name):
+                    yield
+                return
             if not lock.acquire(timeout=PAID_WAIT):
                 raise _Busy()
             try:
-                with ledger.using(ledger_name or thrift.ledger_name):
+                with ledger.using(name):
                     yield
             finally:
                 lock.release()

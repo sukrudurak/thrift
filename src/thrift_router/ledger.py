@@ -203,8 +203,10 @@ def _committed(entries):
             s = settled.get(e["res_id"])
             if s is None or s.get("status") == "unknown":
                 total += e["amount_usd"]          # in flight, or a lost response: keep the full upper bound
-            elif s.get("status") == "bounded":
-                total += s.get("actual_usd") or 0  # real usage priced at a configured ceiling (an upper bound)
+            elif s.get("status") in ("bounded", "reconciled"):
+                # real usage priced at a configured ceiling (an upper bound), or an unknown outcome settled later
+                # from a reliable figure (its call entry still says unknown, so the figure is counted here)
+                total += s.get("actual_usd") or 0
     return total
 
 
@@ -365,7 +367,8 @@ def report_data(prices, budget, days=7):
     unknown = [e for e in calls if e.get("cost_usd") is None and e.get("backend") != "claude-code"]
     total = sum(e["cost_usd"] for e in known)
     sub = [e for e in calls if e.get("backend") == "claude-code"]
-    subscription = {"runs": len(sub), "unknown_runs": sum(1 for e in sub if e.get("outcome") == "lost"),
+    subscription = {"runs": len(sub), "unknown_runs": sum(1 for e in sub if e.get("outcome") in ("lost", "no_usage")
+                                                          or e.get("usage_unknown")),
                     "tokens": sum(sum(e.get(k, 0) or 0 for k in ("input_tokens", "output_tokens",
                                                                    "cache_creation_input_tokens",
                                                                    "cache_read_input_tokens")) for e in sub),
@@ -537,9 +540,11 @@ def build_report(prices, budget, days=7):
     if sub.get("runs"):
         lines += ["", "🎟️ SUBSCRIPTION (Claude Code backend: not charged in dollars)",
                   f"  Runs: {sub['runs']}   Tokens: {sub['tokens']:,}"
-                  + (f"   Runs with unknown usage: {sub['unknown_runs']}" if sub["unknown_runs"] else ""),
-                  f"  The same tokens on the API would have cost about ${sub['api_equivalent_usd']:.4f} "
-                  "(API-equivalent, not charged).",
+                  + (f" (measured runs only)   Runs with unknown usage: {sub['unknown_runs']}"
+                     if sub["unknown_runs"] else ""),
+                  f"  The same tokens on the API would have cost "
+                  + ("at least" if sub["unknown_runs"] else "about")
+                  + f" ${sub['api_equivalent_usd']:.4f} (API-equivalent, not charged).",
                   "  These runs use your plan's allowance, which Thrift reads from Claude Code when it can."]
     outside = d.get("outside") or {}
     if outside:

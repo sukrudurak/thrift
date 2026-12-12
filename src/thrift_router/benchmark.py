@@ -659,7 +659,8 @@ def summarise(rows, spec):
            "tokens_per_accepted": (sum(r.get("tokens") or 0 for r in rows) // len(accepted))
            if accepted and all(r.get("tokens") is not None for r in rows) else None,
            "equiv_per_accepted_usd": round(sum(r["equiv_usd"] for r in rows) / len(accepted), 6)
-           if accepted and all(r.get("equiv_usd") is not None for r in rows) else None,
+           if accepted and all(r.get("equiv_usd") is not None and r.get("tokens") is not None for r in rows)
+           else None,  # a run whose usage is unknown makes the strategy's allowance use unknown, not smaller
            "subscription": any(r.get("backend") == "claude-code" for r in rows),
            "critical_failures": [(r["input"], r["critical_failures"]) for r in rows if r.get("critical_failures")],
            "failures": [(r["input"], r["problems"]) for r in rows if r["status"] not in ("verified", "accepted_by_judge")]}
@@ -761,6 +762,12 @@ def _recommend(summary, candidates):
                     f"using {v['tokens_per_accepted']:,} tokens per accepted result on your subscription, the fewest among "
                     "equally reliable strategies. Subscription runs cost $0, so tokens are compared instead of dollars. "
                     "Tokens on bigger models usually use more allowance, so this is only a rough guide."}
+        # some runs' allowance use is unknown: no strategy is called cheaper, and $0 never decides it
+        choice = "baseline" if "baseline" in good else next(iter(good))
+        v = summary[choice]
+        return {"strategy": choice, "why": f"{choice} accepted {v['accepted']} of {v['attempted']} (the best rate). "
+                "Some runs didn't report how much allowance they used, so no strategy can be called cheaper: "
+                "insufficient evidence on allowance." + (" Keep your current setup." if choice == "baseline" else "")}
     priced = {s: v for s, v in good.items() if v["cost_per_accepted_usd"] is not None}
     if not priced:
         return {"strategy": None, "why": "The most reliable strategies have unknown costs, so they can't be ranked."}

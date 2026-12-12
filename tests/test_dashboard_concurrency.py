@@ -106,19 +106,36 @@ def test_ledger_choice_is_per_thread_and_never_moves_the_default():
     assert [r["who"] for r in rows(ledger.DEMO_LEDGER)] == ["demo"]
 
 
-def test_demo_benchmark_cannot_run_while_a_live_nexus_call_is_in_flight(live):
+def test_demo_benchmark_runs_beside_a_live_nexus_call_without_touching_its_records(live):
+    """A practice run needs no turn, and the live run's reservation, call and settlement stay together."""
     base, t, client = live
     status, started = call(base, "/api/nexus/start", GOAL)
     assert status == 200
-    assert client.entered.wait(10)  # the live call is in flight
-    status, err = call(base, "/api/benchmark", {"example": "invoices", "demo": True})
-    assert status == 409 and err["busy"]
-    assert ledger.LEDGER_NAME == ledger.LIVE_LEDGER and not rows(ledger.DEMO_LEDGER)
+    assert client.entered.wait(10)  # the live call is in flight: reserved, not yet settled
+    reserve = [r for r in rows(ledger.LIVE_LEDGER) if r.get("kind") == "reserve"]
+    assert len(reserve) == 1
+    status, bench = call(base, "/api/benchmark", {"example": "invoices", "demo": True})
+    assert status == 200 and bench["demo"]  # ran to the end while the live call waited
+    assert ledger.LEDGER_NAME == ledger.LIVE_LEDGER
+    demo_rows = rows(ledger.DEMO_LEDGER)
+    assert demo_rows and not any(r.get("res_id") == reserve[0]["res_id"] for r in demo_rows)
     client.gate.set()
     wait_idle(base, started["id"])
     live_rows = rows(ledger.LIVE_LEDGER)
-    assert any(r.get("kind") == "reserve" for r in live_rows) and any(r.get("kind") == "call" for r in live_rows)
-    assert not rows(ledger.DEMO_LEDGER)  # nothing live was misplaced
+    res = reserve[0]["res_id"]
+    assert sorted(r["kind"] for r in live_rows if r.get("res_id") == res) == ["call", "reserve", "settle"]
+    live_ops = {r["op_id"] for r in live_rows if r.get("op_id")}
+    assert not live_ops & {r["op_id"] for r in demo_rows if r.get("op_id")}  # no operation in both ledgers
+
+
+def test_a_live_question_waits_its_turn_behind_a_live_nexus_run(live):
+    base, t, client = live
+    status, started = call(base, "/api/nexus/start", GOAL)
+    assert client.entered.wait(10)
+    status, err = call(base, "/api/ask", {"prompt": "hi"})
+    assert status == 409 and err["busy"]
+    client.gate.set()
+    wait_idle(base, started["id"])
 
 
 def test_demo_benchmark_after_a_live_run_writes_only_to_the_demo_ledger(live):
@@ -157,8 +174,8 @@ def test_the_lock_is_released_after_a_run_fails(tmp_path):
             assert status == 200
             run = wait_idle(base, started["id"])
             assert run["status"] != "running"
-        status, _ = call(base, "/api/benchmark", {"example": "invoices", "demo": True})
-        assert status == 200
+        status, _ = call(base, "/api/ask", {"prompt": "hi"})
+        assert status != 409  # the live lock is free again (the failing provider may still refuse the question)
     finally:
         httpd.shutdown()
 
@@ -184,5 +201,5 @@ def test_pause_and_stop_work_while_a_run_holds_the_lock(live):
     assert run["status"] == "paused"
     status, _ = call(base, "/api/nexus/stop", {"id": rid})
     assert status == 200
-    status, _ = call(base, "/api/benchmark", {"example": "invoices", "demo": True})
+    status, _ = call(base, "/api/nexus/start", GOAL)
     assert status == 200  # the lock came back after the pause

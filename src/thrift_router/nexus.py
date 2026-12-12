@@ -486,11 +486,13 @@ class Run:
                     self.decide("recovery", f"{task_id} moves from {ln} to the next allowed model "
                                             "(the refusal was confirmed, so nothing was charged)")
                 continue
+            measured = not (call.get("usage_unknown") or call.get("outcome") in ("no_usage", "lost"))
             entry.update({"status": "done", "output": text, "cost_usd": call.get("cost_usd"),
-                          "model_id": call.get("model_id"),
+                          "model_id": call.get("model_id"), "usage_unknown": not measured,
+                          # the answer is kept and never sent again; how much it used stays unknown, never 0
                           "tokens": sum(call.get(k) or 0 for k in ("input_tokens", "output_tokens",
                                                                  "cache_creation_input_tokens",
-                                                                 "cache_read_input_tokens"))})
+                                                                 "cache_read_input_tokens")) if measured else None})
             self.say(f"   ✔ {entry['title']}")
             self.save()
             return text
@@ -795,6 +797,8 @@ def summary(w):
              f"{len(w.get('models_attempted', []))} model(s) tried · {w.get('seconds', 0)} s"]
     for x in w["tasks"]:
         cost = f"${x['cost_usd']:.4f}" if x.get("cost_usd") is not None else "cost unknown"
+        if x.get("usage_unknown") and x.get("cost_usd") is not None:
+            cost += ", usage unknown"
         lines.append(f"  - {x['title']}: {x['status'].replace('_', ' ')} ({cost})")
     if w["decisions"]:
         lines.append("Why:")

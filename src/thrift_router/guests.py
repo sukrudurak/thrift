@@ -150,9 +150,9 @@ def _price(value):
 
 def parse_codex(stdout):
     """What `codex exec --json` reported (one JSON event per line): the final message, token usage and whether
-    the request reached the model ("turn.started" or anything after it). Usage is None unless every count is a
-    trustworthy number."""
-    text, usage, dispatched = None, None, False
+    the request reached the model ("turn.started" or anything after it). `usage` is None unless every count is
+    a trustworthy number; `partial` keeps the counts that were trustworthy when some were not."""
+    text, usage, partial, dispatched = None, None, None, False
     for line in stdout.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -171,10 +171,16 @@ def parse_codex(stdout):
             text = item.get("text") if isinstance(item.get("text"), str) else text
         u = ev.get("usage")
         if kind in ("turn.completed", "turn.failed") and isinstance(u, dict):
-            counts = [_count(u.get(k, 0)) for k in ("input_tokens", "cached_input_tokens", "output_tokens")]
-            if None not in counts:
-                usage = {"input_tokens": counts[0], "cache_read_input_tokens": counts[1], "output_tokens": counts[2]}
-    return {"text": text, "usage": usage, "dispatched": dispatched}
+            names = {"input_tokens": "input_tokens", "cached_input_tokens": "cache_read_input_tokens",
+                     "output_tokens": "output_tokens"}
+            counts = {ours: _count(u.get(theirs)) for theirs, ours in names.items()}
+            if counts["cache_read_input_tokens"] is None and "cached_input_tokens" not in u:
+                counts["cache_read_input_tokens"] = 0  # no cached figure at all means none were cached
+            if None not in counts.values():
+                usage, partial = counts, None
+            else:
+                usage, partial = None, {k: v for k, v in counts.items() if v is not None} or None
+    return {"text": text, "usage": usage, "partial": partial, "dispatched": dispatched}
 
 
 def _call_codex(t, op, g, base, system, prompt, timeout, runner):
@@ -189,8 +195,10 @@ def _call_codex(t, op, g, base, system, prompt, timeout, runner):
     def unknown(why, seen=None):
         """The request may have reached ChatGPT: recorded as unknown use of your limits, never as free, and
         not repeated automatically. Any usage Codex did report is kept."""
-        op.add(ledger.write({**entry_base, "call_id": new_id("call"), **((seen or {}).get("usage") or {}),
-                             "usage_unknown": not (seen or {}).get("usage"), "outcome": "lost",
+        seen = seen or {}
+        op.add(ledger.write({**entry_base, "call_id": new_id("call"), **(seen.get("usage") or seen.get("partial") or {}),
+                             "usage_unknown": not seen.get("usage"), "usage_partial": bool(seen.get("partial")),
+                             "outcome": "lost",
                              "cost_source": f"unknown: {why} (it may have used your ChatGPT limits)",
                              "latency_ms": int((time.monotonic() - started) * 1000)}))
         raise GuestError(f"ChatGPT (Codex): {why}", charged=True, lost=True)
@@ -218,8 +226,8 @@ def _call_codex(t, op, g, base, system, prompt, timeout, runner):
     if proc.returncode != 0 or not seen["text"]:
         state = f"ended with code {proc.returncode}" if proc.returncode != 0 else "ended without an answer"
         unknown(f"{state} after the request was sent ({why})", seen)
-    entry = ledger.write({**entry_base, "call_id": new_id("call"), **(seen["usage"] or {}),
-                          "usage_unknown": not seen["usage"],
+    entry = ledger.write({**entry_base, "call_id": new_id("call"), **(seen["usage"] or seen["partial"] or {}),
+                          "usage_unknown": not seen["usage"], "usage_partial": bool(seen["partial"]),
                           "cost_source": "ChatGPT plan through Codex: not charged by Thrift (it uses your ChatGPT limits)"
                                          + ("" if seen["usage"] else "; Codex didn't report how much it used"),
                           "latency_ms": int((time.monotonic() - started) * 1000)})

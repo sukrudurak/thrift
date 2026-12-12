@@ -92,6 +92,9 @@ def _verdict(cur, new):
         return "worse", f"passed {new['accepted']}/{new['attempted']} vs {cur['accepted']}/{cur['attempted']}"
     if rn > rc + 1e-9:
         return "better", f"passed {new['accepted']}/{new['attempted']} vs {cur['accepted']}/{cur['attempted']}"
+    if cc is None or cn is None:  # unknown is not "the same": no change in cost or allowance is claimed
+        return "same", ("same pass rate; " + ("allowance use" if what == "allowance" else "cost")
+                        + " is unknown for at least one side, so no saving or extra cost is claimed")
     if cc and cn is not None:
         change = (cn - cc) / cc
         if what == "allowance":
