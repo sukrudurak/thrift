@@ -259,6 +259,19 @@ It reads your local Claude Code session logs and Thrift's own records, with **ze
 
 It also spots the same error repeated, very large tool outputs (which are sent to the model) and Thrift benchmarks that ran while you were coding. Each finding gives an observation, one action and what the records can't tell you. It never claims a percentage of your allowance for one task, and it keeps counts only: no conversation text is saved.
 
+### 📚 CLAUDE.md audit: the right instruction in the right layer
+
+Claude Code reads instructions in layers, and some cost more than others: CLAUDE.md and its `@imports` load in every session, `.claude/rules/` load always unless they have a `paths` field, skills load only their one-line description until used, and hooks and deny rules are enforced rather than just asked for. `thrift-router audit` now checks any project for:
+
+- a CLAUDE.md over about 200 lines, or a large `@import`
+- rule files with no `paths` field, and long rules or skills
+- numbered step-by-step procedures that would be cheaper as skills
+- "never do X" sentences that would be safer as deny rules or a hook
+- instructions that seem to contradict each other
+- `CLAUDE.local.md` missing from `.gitignore`, and an auto-memory `MEMORY.md` near the size Claude Code loads
+
+Each finding shows an estimated token cost per session. Thrift's own repository follows the same advice: a short `CLAUDE.md`, path-scoped rules, `release`, `add-check` and `run-audit` skills, and a PreToolUse hook with deny rules that block reading `.env` files, committing secrets and uploading to PyPI from a laptop.
+
 ### 🪶 Setup Slimmer: what loads every time, and what you actually use
 
 ```bash

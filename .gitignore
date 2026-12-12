@@ -5,3 +5,7 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+
+# personal Claude Code notes
+CLAUDE.local.md
+.claude/settings.local.json

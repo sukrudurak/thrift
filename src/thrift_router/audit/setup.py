@@ -287,7 +287,8 @@ def inventory(project, file_list):
     items = skills_agents_commands(project, plugins)
     servers = mcp_servers(project, plugins)
     words = project_words(project, file_list)
-    findings = check_claude_md(md, project) + check_extensions(items, servers, words)
+    from .claudemd import check_layers
+    findings = check_claude_md(md, project) + check_layers(md, project) + check_extensions(items, servers, words)
     model = next((s.get("model") for s in settings.values() if s.get("model")), None)
     rows = [{"what": f"CLAUDE.md: {Path(f['path']).name} ({f['path']})", "tokens": f["tokens"]} for f in md]
     for kind in ("skill", "agent", "command"):
