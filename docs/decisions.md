@@ -17,3 +17,5 @@ Short records of choices that shape Thrift, newest first.
 - **Releases go through GitHub.** PyPI publishing uses Trusted Publishing from the `publish.yml` workflow, never a local upload.
 
 - **Subscription benchmarks rank by API-equivalent cost (12 December 2026).** Raw tokens made Opus look cheapest in live trial 2. Claude Code reports the API-equivalent cost per run, which weighs models the way allowance does more closely than tokens. It is labelled an estimate; tokens remain the fallback.
+
+- **Nexus stage B starts with ChatGPT as a reviewer, not a builder (12 December 2026).** Asked for by the user after stage A ran live (no Nexus benchmark yet). Outside models only review or add an independent answer, so Claude stays responsible for the work and your checks still decide. Two ways in: the Codex CLI (the user's ChatGPT sign-in, API key variables removed, an empty read-only folder) and the OpenAI API (the user's key, prices given by the user because they can't be read at run time, every call reserved first). Standard library only (urllib, subprocess): no OpenAI SDK. The `--via` option name avoids the global `--backend` flag.

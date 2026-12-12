@@ -20,7 +20,7 @@ Python package `thrift-router` (PyPI), code in `src/thrift_router/`, tests in `t
 - `audit/` the offline audit, Usage X-ray, Setup Slimmer, helpers, handover, drafts
 - `allowance.py` subscription allowance readings and the status-line wrapper
 - `claude_code.py` the subscription backend (`claude -p`)
-- `nexus.py` Nexus stage A (Claude models working together); `agent.py` the cost coach
+- `nexus.py` Nexus (Claude models working together); `guests.py` stage B outside models (off by default); `agent.py` the cost coach
 - `cli.py` all commands; `web.py` and `web/index.html` the dashboard
 - `demo_client.py` simulated answers for `--demo` and tests
 
