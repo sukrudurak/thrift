@@ -19,6 +19,7 @@ cli.py - the thrift-router command.
   thrift-router read FILES -q "..."        a question about many files: read all, retrieve or fan out
   thrift-router model-day [--run]          new Claude model? re-run your saved workloads on it (capped)
   thrift-router agent "cut my costs"       a cost coach: audit, benchmark, report; asks before any change
+  thrift-router nexus run "task"           Claude models working together, only when it beats one model
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -568,6 +569,73 @@ def agent_main(argv):
     print(agent.summary(out))
 
 
+def nexus_main(argv):
+    from . import nexus
+    from .benchmark import load_spec
+    p = argparse.ArgumentParser(prog="thrift-router nexus",
+                                description="Thrift Nexus: Claude models working together, only when it beats one "
+                                            "model. Paid unless --demo, always within your limits.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="start a run")
+    r.add_argument("goal")
+    r.add_argument("--mode", default="auto", choices=nexus.MODES)
+    r.add_argument("--max-usd", type=float, default=nexus.LIMITS["max_usd"], help="money limit (default 1.00)")
+    r.add_argument("--rounds", type=int, default=nexus.LIMITS["max_rounds"], help="review or debate rounds (default 2)")
+    r.add_argument("--max-models", type=int, default=nexus.LIMITS["max_models"], help="how many models may take part")
+    r.add_argument("--models", help="allowed models, for example haiku,sonnet")
+    r.add_argument("--minutes", type=float, default=nexus.LIMITS["max_seconds"] / 60, help="time limit (default 15)")
+    r.add_argument("--check", action="append", default=[], help="a check that must pass (repeat for more)")
+    r.add_argument("--requirements", default="", help="requirements every model is given")
+    r.add_argument("--part", action="append", default=[], help="for parallel: one independent part (repeat)")
+    r.add_argument("--demo", action="store_true", help="simulated responses, no API key, no cost")
+    for name in ("status", "report", "pause", "stop"):
+        x = sub.add_parser(name, help=f"{name} a run (default: the newest)")
+        x.add_argument("run_id", nargs="?")
+    x = sub.add_parser("resume", help="carry on a paused run; finished tasks are never repeated")
+    x.add_argument("run_id", nargs="?")
+    x.add_argument("--retry-unknown", action="store_true", help="send again a task whose outcome is unknown")
+    x.add_argument("--demo", action="store_true")
+    b = sub.add_parser("benchmark", help="compare one model with a Nexus mode on your examples")
+    b.add_argument("--spec", required=True, help="your benchmark file (JSON)")
+    b.add_argument("--mode", default="review", choices=[m for m in nexus.MODES if m not in ("auto", "solo", "recovery")])
+    b.add_argument("--max-usd", type=float, default=2.0)
+    b.add_argument("--demo", action="store_true")
+    args = p.parse_args(argv)
+    try:
+        if args.cmd == "run":
+            t = Thrift(demo=args.demo)
+            limits = {"max_usd": args.max_usd, "max_rounds": args.rounds, "max_models": args.max_models,
+                      "max_seconds": int(args.minutes * 60),
+                      "models": [m.strip() for m in args.models.split(",")] if args.models else None}
+            w = nexus.run(t, args.goal, args.mode, limits=limits, check_names=args.check, required=args.check,
+                          requirements=args.requirements, parts=args.part)
+        elif args.cmd == "resume":
+            w = nexus.resume(Thrift(demo=args.demo), args.run_id, args.retry_unknown)
+        elif args.cmd == "benchmark":
+            out = nexus.benchmark(Thrift(demo=args.demo), load_spec(args.spec), args.mode, args.max_usd)
+            print(f"\n{out['verdict']}: {out['why']}")
+            for name in ("solo", "nexus"):
+                v = out[name]
+                print(f"  {name}: {v['verified']}/{out['cases']} verified · ${v['cost_usd']:.4f} · {v['calls']} calls")
+            return 0
+        else:
+            w = nexus.load(args.run_id)
+            if not w:
+                print("No Nexus run was found.")
+                return 1
+            if args.cmd in ("pause", "stop"):
+                nexus.control(w["run_id"], args.cmd)
+                print(f"{w['run_id']} will {args.cmd} before its next call.")
+                return 0
+    except (BudgetExceeded, CannotEnforceBudget, ValueError) as err:
+        print(f"🛑 {err}")
+        return 1
+    print(nexus.summary(w))
+    if args.cmd == "report" and w.get("result"):
+        print("\n" + w["result"]["answer"])
+    return 0
+
+
 def model_day_main(argv):
     from . import modelday, rules
     p = argparse.ArgumentParser(prog="thrift-router model-day",
@@ -842,6 +910,8 @@ def _dispatch(argv):
         return model_day_main(argv[1:])
     if argv and argv[0] == "agent":
         return agent_main(argv[1:])
+    if argv and argv[0] == "nexus":
+        return nexus_main(argv[1:])
     if argv and argv[0] == "handover":
         return handover_main(argv[1:])
     if argv and argv[0] == "session":

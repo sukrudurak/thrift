@@ -120,7 +120,7 @@ Where each planned feature works:
 
 ## 🤝 Later: Thrift Nexus
 
-- [ ] **19. Thrift Nexus: AI systems working together (planned).** An optional, separate module that decides **when** collaboration beats a single model, and uses it only then. People who only use routing pay nothing extra for it.
+- [ ] **19. Thrift Nexus: AI systems working together.** *(Stage A built 12 December 2026, 0.24.0: `thrift-router nexus run|status|pause|resume|stop|report|benchmark` with all seven modes, limits, a saved workspace and safe resume. Still to do: the dashboard tab, file locking for code changes, live runs, and stage B later.)* An optional, separate module that decides **when** collaboration beats a single model, and uses it only then. People who only use routing pay nothing extra for it.
   - **Decision order:** 1) can it be done locally without AI? 2) can one cheap model do it? 3) is a stronger single model needed? 4) only then use Nexus, 5) validate the result and record it.
   - **Modes:** Solo, Relay (one stage passes to the next), Review (an independent second check), Parallel (independent parts at once), Consensus (independent answers compared, and agreement is not treated as proof), Debate (strictly limited rounds) and Recovery (an unfinished task moves to another allowed model when one fails or reaches its limit).
   - **Shared workspace:** goals, requirements, tasks, decisions, relevant files, test results and structured handovers. Each model gets only what its task needs, never the whole conversation or codebase. Project knowledge comes from Thrift playbook, and chat history from Thrift memory. Unverified or conflicting information never becomes permanent knowledge automatically.
