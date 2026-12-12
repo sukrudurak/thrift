@@ -181,7 +181,8 @@ def test_sent_but_unsaved_attempt_is_unknown_and_not_repeated_unless_asked(tmp_p
     run_benchmark(s, thrift=t, out=out, on_event=lambda m: None)
     lines = (out / "progress.jsonl").read_text().splitlines()
     # simulate a crash: Thrift sent the sonnet request, then stopped before saving its result
-    kept = [ln for ln in lines if not (json.loads(ln).get("event") == "done" and json.loads(ln)["strategy"] == "sonnet")]
+    kept = [ln for ln in lines if not (json.loads(ln).get("event") in ("answered", "done")
+                                       and json.loads(ln)["strategy"] == "sonnet")]
     (out / "progress.jsonl").write_text("\n".join(kept) + "\n")
 
     before = client.creates

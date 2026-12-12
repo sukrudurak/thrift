@@ -65,3 +65,42 @@ def test_text_report(world, tmp_path):
     s = session(tmp_path, [("mcp__github__x", {})])
     text = slimmer.to_text(slimmer.slim(world, sessions=[s]))
     assert "One change to try" in text and "no model calls" in text and "--no-measure" in text
+
+
+
+# ---------------------------------------------------------------- review fixes (PR #2)
+
+def test_skill_undo_uses_the_configured_claude_folder(world, tmp_path):
+    s = session(tmp_path, [("mcp__github__x", {}), ("mcp__figma__y", {}), ("Skill", {"skill": "quiz-maker"})])
+    rec = slimmer.slim(world, sessions=[s])["recommendation"]
+    claude = world.parent / "home" / ".claude"
+    assert str(claude / "skills-off") in rec["do"] and str(claude / "skills") in rec["undo"]
+
+
+@pytest.fixture
+def plugin_world(world, tmp_path):
+    claude = world.parent / "home" / ".claude"
+    plug = tmp_path / "plug"
+    (plug / "commands").mkdir(parents=True); (plug / "agents").mkdir(); (plug / "skills" / "lint").mkdir(parents=True)
+    (plug / "commands" / "review.md").write_text("---\ndescription: Review code\n---\n")
+    (plug / "agents" / "reviewer.md").write_text("---\nname: reviewer\ndescription: Reviews\n---\n")
+    (plug / "skills" / "lint" / "SKILL.md").write_text("---\nname: lint\ndescription: " + "Lints. " * 40 + "\n---\n")
+    (claude / "settings.json").write_text(json.dumps({"enabledPlugins": {"tools@market": True}}))
+    (claude / "plugins").mkdir()
+    (claude / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"plugins": {"tools@market": [{"installPath": str(plug)}]}}))
+    return world
+
+
+def test_namespaced_plugin_commands_and_agents_count_as_used(plugin_world, tmp_path):
+    s = session(tmp_path, [("Task", {"subagent_type": "tools:reviewer"})])
+    s["commands"]["tools:review"] += 1
+    rows = {r["name"]: r for r in slimmer.slim(plugin_world, sessions=[s])["rows"]}
+    assert rows["review"]["used_in"] == 1 and rows["reviewer"]["used_in"] == 1
+
+
+def test_a_plugin_with_a_used_part_is_never_suggested_for_disabling(plugin_world, tmp_path):
+    s = session(tmp_path, [("mcp__github__x", {}), ("mcp__figma__y", {}), ("Skill", {"skill": "quiz-maker"}),
+                           ("Skill", {"skill": "video-editor"}), ("Task", {"subagent_type": "tools:reviewer"})])
+    rec = slimmer.slim(plugin_world, sessions=[s])["recommendation"]
+    assert "lint" not in (rec["change"] or "") and "review" not in (rec["change"] or "")

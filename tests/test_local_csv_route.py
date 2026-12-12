@@ -47,6 +47,8 @@ def test_the_real_bank_passes_every_check():
     (1, {"correct": "5"}, "has no answer"),
     (3, {"answer_2": "Maybe"}, "True and False"),
     (22, {"answer_1": "eighty-seven"}, "not a number"),
+    (11, {"correct": "1,1"}, "listed more than once"),
+    (22, {"answer_2": "eighty-seven"}, "not a number"),           # every accepted number is checked
 ])
 def test_problems_are_found_and_named_by_question(n, change, expected):
     b = bank()
@@ -90,3 +92,13 @@ def test_local_route_is_recommended_with_zero_model_calls(tmp_path):
     local = report["rows"]["local"]
     assert all(r["status"] == "verified" and r["cost_usd"] == 0.0 and r["model_calls"] == 0 for r in local)
     assert report["recommendation"]["strategy"] == "local"
+
+
+
+@pytest.mark.parametrize("kind_row", ["text", "number"])
+def test_a_question_with_no_accepted_answer_fails(kind_row):
+    b = bank()
+    n, row = next((i, r) for i, r in enumerate(b.rows, 1) if r["type"] == kind_row)
+    for c in cc.ANSWER_COLUMNS:
+        row[c] = ""
+    assert any(p["question"] == n and "at least one accepted answer" in p["problem"] for p in cc.check(b))

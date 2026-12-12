@@ -134,11 +134,11 @@
   const $ = s => shadow.querySelector(s);
   const badge = $(".badge"), panel = $(".panel"), list = $(".list");
   const handoverBox = $(".handover"), status = $(".status");
-  let current = { messages: [], available: false };
+  // The open panel keeps its own snapshot: badge refreshes never change what a ticked box points to.
+  let snapshot = { messages: [], available: false };
 
   function read() {
-    current = Core.extractMessages(document, SELECTORS);
-    return current;
+    return Core.extractMessages(document, SELECTORS);
   }
 
   const LEVEL_WORDS = { short: "Short", medium: "Getting long", long: "Long chat" };
@@ -172,7 +172,8 @@
   }
 
   function renderPanel() {
-    const { messages, available } = read();
+    snapshot = read();
+    const { messages, available } = snapshot;
     list.textContent = "";
     updateCount();
     if (!available) {
@@ -221,7 +222,7 @@
       if (!box.checked) return;
       const i = Number(box.dataset.index);
       const sel = shadow.querySelector(`.list select[data-index="${i}"]`);
-      const m = current.messages[i];
+      const m = snapshot.messages[i];
       if (m) out.push({ role: m.role, text: m.text, section: sel.value });
     });
     return out;
@@ -240,7 +241,10 @@
       (shadow.querySelector('.list input') || $(".close")).focus();
     } else {
       panel.hidden = true;
-      handoverBox.value = ""; setStatus(""); // forget everything on close
+      // forget everything on close: the handover, the copied messages, the ticks and the snapshot
+      handoverBox.value = ""; setStatus("");
+      list.textContent = ""; updateCount();
+      snapshot = { messages: [], available: false };
       badge.focus();
     }
   }

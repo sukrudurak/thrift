@@ -22,10 +22,10 @@ from .xray import read_sessions
 UNDO = {
     "mcp": ("In Claude Code, type /mcp, choose '{name}' and disable it for this project.",
             "Turn it back on the same way in /mcp."),
-    "skill-user": ("Move the folder {path} into ~/.claude/skills-off/ (create that folder first).",
-                   "Move the folder back into ~/.claude/skills/."),
-    "skill-project": ("Move the folder {path} into .claude/skills-off/ in this project.",
-                      "Move it back into .claude/skills/."),
+    "skill-user": ("Move the folder {path} into {off} (create that folder first).",
+                   "Move the folder back into {home}."),
+    "skill-project": ("Move the folder {path} into {off} (create that folder first).",
+                      "Move it back into {home}."),
     "plugin": ("Type /plugin in Claude Code and disable the plugin '{plugin}'. This turns off everything in "
                "that plugin, not only '{name}'.", "Enable the plugin again in /plugin."),
     "file": ("Move {path} into a '-off' folder next to it (for example agents-off/).",
@@ -33,8 +33,13 @@ UNDO = {
 }
 
 
-def _used(sessions, key, name):
-    return sum(1 for s in sessions if s[key].get(name))
+def _used(sessions, key, names):
+    return sum(1 for s in sessions if any(s[key].get(n) for n in names))
+
+
+def _namespace(plugin):
+    """'tools@marketplace' -> 'tools', the prefix Claude Code uses in /tools:review and tools:reviewer."""
+    return plugin.split("@", 1)[0]
 
 
 def slim(project, days=14, sessions=None):
@@ -48,16 +53,27 @@ def slim(project, days=14, sessions=None):
         rows.append({"kind": "CLAUDE.md", "name": Path(md["path"]).name, "where": md["path"],
                      "tokens": md["tokens"], "status": "always loaded", "used_in": None, "reversible": None})
     for srv in inv["mcp_servers"]:
-        used = _used(sessions, "mcp_servers", srv["name"])
+        used = _used(sessions, "mcp_servers", [srv["name"]])
         rows.append({"kind": "MCP server", "name": srv["name"], "where": f"{srv['scope']} · {srv['where']}",
                      "tokens": None, "status": _status(used, n), "used_in": used, "reversible": ("mcp", srv)})
+    bare = {}
+    for it in inv["items"]:
+        bare[(it["kind"], it["name"])] = bare.get((it["kind"], it["name"]), 0) + 1
     for it in inv["items"]:
         key = {"skill": "skills", "agent": "agents", "command": "commands"}[it["kind"]]
-        used = _used(sessions, key, it["name"])
+        names = [it["name"]]
+        if it["source"].startswith("plugin "):
+            names = [f"{_namespace(it['source'][7:])}:{it['name']}"]  # plugin names keep their namespace
+            if bare[(it["kind"], it["name"])] == 1:
+                names.append(it["name"])                               # a bare name only when it's unique
+        used = _used(sessions, key, names)
         if it["source"].startswith("plugin "):
             how = ("plugin", {**it, "plugin": it["source"][7:]})
         elif it["kind"] == "skill":
-            how = ("skill-user" if it["source"] == "user" else "skill-project", {**it, "path": str(Path(it["path"]).parent)})
+            folder = Path(it["path"]).parent          # the skill's own folder, wherever it is configured
+            how = ("skill-user" if it["source"] == "user" else "skill-project",
+                   {**it, "path": str(folder), "home": str(folder.parent),
+                    "off": str(folder.parent.parent / "skills-off")})
         else:
             how = ("file", it)
         rows.append({"kind": it["kind"], "name": it["name"], "where": it["source"], "tokens": it["tokens"],
@@ -78,7 +94,15 @@ def recommend(rows, n):
     if n == 0:
         return {"change": None, "why": "No Claude Code sessions were found for this project, so there is no evidence "
                                       "about what you use. Nothing is recommended yet."}
-    unused = [r for r in rows if r["reversible"] and r["used_in"] == 0]
+    # a plugin is turned off as a whole, so never suggest it if any part of it was used
+    used_plugins = {r["reversible"][1].get("plugin") for r in rows
+                    if r["reversible"] and r["reversible"][0] == "plugin" and r["used_in"]}
+    used_plugins |= {r["where"].split(" · ")[0][7:] for r in rows
+                     if r["kind"] == "MCP server" and r["where"].startswith("plugin ") and r["used_in"]}
+    unused = [r for r in rows if r["reversible"] and r["used_in"] == 0
+              and not (r["reversible"][0] == "plugin" and r["reversible"][1].get("plugin") in used_plugins)
+              and not (r["kind"] == "MCP server" and r["where"].startswith("plugin ")
+                       and r["where"].split(" · ")[0][7:] in used_plugins)]
     if not unused:
         return {"change": None, "why": f"Everything configured was used in the {n} sampled session(s)."}
     # MCP servers first: each one adds all of its tool definitions to every request; then by size
@@ -86,7 +110,8 @@ def recommend(rows, n):
     pick = unused[0]
     how, item = pick["reversible"]
     do, undo = UNDO[how]
-    fill = {"name": pick["name"], "path": item.get("path", item.get("where", "")), "plugin": item.get("plugin", "")}
+    fill = {"name": pick["name"], "path": item.get("path", item.get("where", "")), "plugin": item.get("plugin", ""),
+            "home": item.get("home", ""), "off": item.get("off", "")}
     size = ("Its tool definitions are sent with every request (their size isn't in the files: the optional live "
             "measurement can show it)." if pick["kind"] == "MCP server"
             else f"Its name and description add about {pick['tokens']} tokens to every request (estimate).")

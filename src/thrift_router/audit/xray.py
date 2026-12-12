@@ -2,8 +2,9 @@
 xray.py - Usage X-ray: "What happened in this session and what could I change next time?"
 
 Reads the Claude Code session logs on this computer (~/.claude/projects/...) and Thrift's own
-ledger. Zero model calls. It keeps only what it needs to count: tool names, file paths, a short
-fingerprint of error messages and the size of tool output. Conversation text is not saved.
+ledger. Zero model calls. It keeps only what it needs to count: tool names, file paths, short
+fingerprints of error messages and read results, and the size of tool output. Conversation text,
+error text and file contents are not saved.
 
 Every finding has three parts:
   observation  what the records show, in plain numbers ("this file was read 6 times")
@@ -23,7 +24,6 @@ from pathlib import Path
 from .setup import project_transcript_dirs
 
 READ_TOOLS = {"Read"}
-CHANGE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 REPEATED_READS = 3          # an unchanged file read this many times in one session is reported
 REPEATED_ERRORS = 3         # the same error this many times in one session is reported
 LARGE_OUTPUT_CHARS = 20000  # a single tool output this big went into the model's context
@@ -45,26 +45,33 @@ def _text(content):
 
 
 def _fingerprint(text):
-    """A short, stable id for an error message (the first line, without numbers that change)."""
+    """A short, stable id for an error message (the first line, without numbers that change).
+    Only the id is kept: error text can hold private data."""
     first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:300]
     norm = "".join("#" if ch.isdigit() else ch for ch in first)
-    return hashlib.sha1(norm.encode("utf-8", "ignore")).hexdigest()[:10], first[:90]
+    return hashlib.sha1(norm.encode("utf-8", "ignore")).hexdigest()[:10]
 
 
-def read_session(path):
-    """One session file -> counts only. Text of the conversation is not kept."""
+def _content_id(text):
+    return hashlib.sha1(text.encode("utf-8", "ignore")).hexdigest()[:16]
+
+
+def read_session(path, since=None):
+    """One session file -> counts only. Text of the conversation is not kept.
+    since: only entries at or after this time are counted (a resumed old session keeps its old entries)."""
     s = {"file": Path(path).name, "start": None, "end": None, "tools": Counter(), "reads": defaultdict(int),
-         "unchanged_reads": defaultdict(int), "errors": Counter(), "error_example": {}, "large_outputs": [],
+         "unchanged_reads": defaultdict(int), "errors": Counter(), "large_outputs": [],
          "tool_names": {}, "mcp_servers": Counter(), "skills": Counter(), "agents": Counter(), "commands": Counter()}
-    last_change = {}  # file -> index of the last change
-    seen_read = {}    # file -> index of the last read
-    step = 0
+    pending_reads = {}  # tool_use id -> (file, part) until its result arrives
+    last_result = {}    # (file, part) -> fingerprint of the last successful read result
     for raw in Path(path).read_text(encoding="utf-8", errors="ignore").splitlines():
         try:
             row = json.loads(raw)
         except json.JSONDecodeError:
             continue
         when = _time(row)
+        if since and when and when < since:
+            continue
         if when:
             s["start"] = min(s["start"], when) if s["start"] else when
             s["end"] = max(s["end"], when) if s["end"] else when
@@ -79,7 +86,6 @@ def read_session(path):
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "tool_use":
-                step += 1
                 name = block.get("name", "?")
                 s["tools"][name] += 1
                 s["tool_names"][block.get("id")] = name
@@ -87,25 +93,27 @@ def read_session(path):
                 if name.startswith("mcp__") and name.count("__") >= 2:
                     s["mcp_servers"][name.split("__")[1]] += 1
                 elif name == "Skill" and args.get("skill"):
-                    s["skills"][str(args["skill"]).split(":")[-1]] += 1
+                    s["skills"][str(args["skill"]).lstrip("/")] += 1  # plugin skills keep their namespace
                 elif name in ("Task", "Agent") and args.get("subagent_type"):
                     s["agents"][str(args["subagent_type"])] += 1
                 target = args.get("file_path") or args.get("notebook_path")
-                if name in READ_TOOLS and target:
-                    s["reads"][target] += 1
-                    # a read counts as "unchanged" when the file was read before and not changed since
-                    if target in seen_read and last_change.get(target, -1) < seen_read[target]:
-                        s["unchanged_reads"][target] += 1
-                    seen_read[target] = step
-                elif name in CHANGE_TOOLS and target:
-                    last_change[target] = step
+                if name in READ_TOOLS and target:  # counted when its result shows it succeeded
+                    pending_reads[block.get("id")] = (target, (args.get("offset"), args.get("limit")))
             elif block.get("type") == "tool_result":
                 text = _text(block.get("content"))
                 tool = s["tool_names"].get(block.get("tool_use_id"), "?")
+                read = pending_reads.pop(block.get("tool_use_id"), None)
                 if block.get("is_error"):
-                    key, example = _fingerprint(text)
+                    key = (tool, _fingerprint(text))  # grouped per tool
                     s["errors"][key] += 1
-                    s["error_example"].setdefault(key, (tool, example))
+                elif read:
+                    target, part = read
+                    s["reads"][target] += 1
+                    cid = _content_id(text)
+                    # "unchanged" only when the same part came back with exactly the same text
+                    if last_result.get((target, part)) == cid:
+                        s["unchanged_reads"][target] += 1
+                    last_result[(target, part)] = cid
                 if len(text) >= LARGE_OUTPUT_CHARS:
                     s["large_outputs"].append((tool, len(text)))
     return s
@@ -117,16 +125,17 @@ def read_sessions(project, days=7):
     for folder in project_transcript_dirs(project):
         for f in sorted(folder.glob("*.jsonl")):
             if datetime.fromtimestamp(f.stat().st_mtime, timezone.utc) < since:
-                continue
-            s = read_session(f)
-            if s["tools"] or s["errors"]:
+                continue  # not touched since: nothing in it is recent
+            s = read_session(f, since)  # entries are filtered by their own time
+            if s["tools"] or s["errors"] or s["commands"]:
                 out.append(s)
     return out
 
 
 def thrift_calls_during(sessions, ledger_rows):
     """Thrift's own optional calls (benchmarks, comparisons, batches) made while a session was open."""
-    optional = [r for r in ledger_rows if r.get("kind") == "call" and r.get("role") in ("benchmark", "judge", "batch")]
+    optional = [r for r in ledger_rows if r.get("kind") == "call" and
+                (r.get("context") in ("benchmark", "compare") or r.get("role") in ("benchmark", "judge", "batch"))]
     hits = []
     for s in sessions:
         if not (s["start"] and s["end"]):
@@ -161,15 +170,15 @@ def xray(sessions, ledger_rows=(), readings=None):
             if total >= REPEATED_READS and extra >= REPEATED_READS - 1:
                 add("repeated_read",
                     f"{Path(path).name} was read {total} times in session {sid}, and {extra} of those reads came "
-                    "with no change to the file since the read before.",
+                    "returned exactly the same text as the read before.",
                     "Ask Claude to read only the section you need, or keep the key part in your message.",
-                    "Each read puts the file's text into the context. The log does not show whether a later read "
-                    "was needed for a different part of the file.", sid, total)
+                    "Each read puts the file's text into the context. Only reads that succeeded are counted. The "
+                    "log does not show whether you needed the text again.", sid, total)
         for key, count in s["errors"].most_common():
             if count >= REPEATED_ERRORS:
-                tool, example = s["error_example"][key]
+                tool, fid = key
                 add("repeated_error",
-                    f"The same {tool} error appeared {count} times in session {sid}: \"{example}\"",
+                    f"The same {tool} error (fingerprint {fid}) appeared {count} times in session {sid}.",
                     "Stop and look at that error yourself before asking for another repair attempt.",
                     "Similar error messages are grouped by their first line; two different causes can share one.",
                     sid, count * 2)
@@ -192,7 +201,8 @@ def xray(sessions, ledger_rows=(), readings=None):
         for window, r in readings.items():
             if isinstance(r, dict) and r.get("used_percentage") is not None:
                 account.append(f"{'five-hour' if window == 'five_hour' else 'weekly'} window "
-                               f"{r['used_percentage']:.0f}% used")
+                               f"{r['used_percentage']:.0f}% used"
+                               + (" (SIMULATED, not your real usage)" if r.get("source") == "simulated" else ""))
         if account:
             add("account",
                 "Latest account reading: " + ", ".join(account) + ".",

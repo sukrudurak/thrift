@@ -329,7 +329,7 @@ class Budget:
     def has_limits(self):
         return bool(self.cfg.get("daily_usd") or self.cfg.get("monthly_usd"))
 
-    def reserve(self, op, amount, basis, allow_over=False):
+    def reserve(self, op, amount, basis, allow_over=False, labels=None):
         """Reserve 'amount' for one call of 'op'. Raises BudgetExceeded. Returns the reservation id."""
         with locked():
             if not allow_over:
@@ -348,7 +348,7 @@ class Budget:
                         f"and the next call could cost up to ${amount:.4f}. Stopped before spending.")
             res_id = new_id("res")
             self.ledger.write({"kind": "reserve", "res_id": res_id, "op_id": op.op_id, "op_kind": op.kind,
-                               "amount_usd": amount, "basis": basis})
+                               "amount_usd": amount, "basis": basis, **(labels or {})})
             return res_id
 
     def settle(self, res_id, status, actual_usd=None):

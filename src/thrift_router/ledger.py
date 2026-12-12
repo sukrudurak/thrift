@@ -18,6 +18,7 @@ Entry kinds:
 """
 
 import json
+import os
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -39,11 +40,25 @@ def _now():
 
 def write(entry):
     """Append one entry under the lock."""
+    global RESERVATIONS_WRITTEN, CALL_COST_WRITTEN
     entry = {"time": _now().isoformat(timespec="seconds"), **entry}
     with locked():
-        with ledger_file().open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, default=str) + "\n")
+        with ledger_file().open("a+b") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell():  # a half-written line from a crash must not swallow this entry
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    f.write(b"\n")
+            f.write((json.dumps(entry, default=str) + "\n").encode("utf-8"))
+    if entry.get("kind") in ("reserve", "token_reserve"):
+        RESERVATIONS_WRITTEN += 1  # in this process: a request was about to be sent
+    if entry.get("kind") == "call" and entry.get("cost_usd"):
+        CALL_COST_WRITTEN += entry["cost_usd"]  # in this process: recorded spending
     return entry
+
+
+RESERVATIONS_WRITTEN = 0
+CALL_COST_WRITTEN = 0.0
 
 
 def _raw(days=None):
@@ -170,6 +185,7 @@ def held_reservations(days=32):
         else:
             status, detail = "outcome unknown", ""
         held.append({"res_id": e["res_id"], "op_id": e.get("op_id"), "op_kind": e.get("op_kind"),
+                     "run_id": e.get("run_id"),
                      "amount_usd": e["amount_usd"], "status": status, "detail": detail, "time": e["time"]})
     return held
 

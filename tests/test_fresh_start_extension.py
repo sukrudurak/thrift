@@ -82,6 +82,25 @@ def test_full_journey_without_model_calls(browser_ctx):
     page.close()
 
 
+def test_ticked_messages_stay_put_when_the_chat_changes_and_close_forgets_them(browser_ctx):
+    outside = []
+    page = open_page(browser_ctx, MOCK, outside)
+    shadow(page, "r.querySelector('.badge').click()")
+    shadow(page, "r.querySelectorAll('.list input[type=checkbox]')[0].checked = true;")
+    # older messages load above: the badge refreshes, but the ticked box must keep its own message
+    page.evaluate("""document.querySelector('main').insertAdjacentHTML('afterbegin',
+        '<div data-test-render-count="1"><div data-testid="user-message"><p>An older message.</p></div></div>')""")
+    page.wait_for_timeout(2200)
+    shadow(page, "r.querySelector('.build').click()")
+    text = shadow(page, "return r.querySelector('.handover').value")
+    assert "Goal: build a quiz importer" in text and "An older message" not in text
+    shadow(page, "r.querySelector('.close').click()")
+    assert shadow(page, "return r.querySelectorAll('.list *').length") == 0       # copied text gone
+    assert shadow(page, "return r.querySelector('.count').textContent") == ""
+    assert outside == []
+    page.close()
+
+
 def test_unavailable_when_page_changes(browser_ctx):
     outside = []
     page = open_page(browser_ctx, EMPTY, outside)
