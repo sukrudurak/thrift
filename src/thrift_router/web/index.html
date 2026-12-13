@@ -3,43 +3,57 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Thrift · compare model costs</title>
+<title>Thrift · find, test and adopt model savings</title>
 <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 <style>
 :root{
   --bg:#f6f5f1;--panel:#ffffff;--ink:#1d1c1a;--muted:#6b6862;--line:#e4e1da;--soft:#f0eee8;
-  --gold:#c9932b;--gold-soft:#f6ead2;--user:#1d1c1a;--user-ink:#fff;
-  --haiku:#3f9c8f;--sonnet:#3b6fd8;--opus:#7c4ddb;--fable:#c9932b;--other:#8a857c;
-  --good:#2f8f5b;--good-soft:#e3f2e9;--bad:#c0473f;--bad-soft:#f8e4e2;--warn:#b7791f;--warn-soft:#fbefd9;
-  --code-bg:#1e1e1e;--code-ink:#d4d4d4;--radius:14px;
+  --gold:#c9932b;--gold-ink:#8a5f0c;--on-gold:#1d1c1a;--gold-soft:#f6ead2;--user:#1d1c1a;--user-ink:#fff;
+  --haiku:#2f7d72;--sonnet:#3b6fd8;--opus:#7c4ddb;--fable:#9a6b12;--other:#6f6b63;--outside:#0d7f63;
+  --good:#2a7a4d;--good-soft:#e3f2e9;--bad:#b03d35;--bad-soft:#f8e4e2;--warn:#8f5e12;--warn-soft:#fbefd9;
+  --code-bg:#1e1e1e;--code-ink:#d4d4d4;--radius:14px;--focus:#3b6fd8;
 }
 @media (prefers-color-scheme:dark){:root{
   --bg:#131312;--panel:#1c1b19;--ink:#efede8;--muted:#9a968e;--line:#2d2b28;--soft:#242320;
-  --gold-soft:#3a2f1a;--user:#efede8;--user-ink:#131312;--good-soft:#16301f;--bad-soft:#3a1d1a;--warn-soft:#3a2c14;
+  --gold-ink:#e0aa45;--gold-soft:#3a2f1a;--user:#efede8;--user-ink:#131312;--outside:#3fc7a3;--focus:#8fb0f5;
+  --good:#5fbf8a;--good-soft:#16301f;--bad:#e8837b;--bad-soft:#3a1d1a;--warn:#e0aa45;--warn-soft:#3a2c14;
 }}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+html{color-scheme:light dark;scrollbar-color:var(--line) transparent}
+body{margin:0;font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);
+  font-variant-numeric:tabular-nums;accent-color:var(--gold);caret-color:var(--gold-ink);-webkit-text-size-adjust:100%}
+::selection{background:var(--gold-soft);color:var(--ink)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:6px}
+.skip{position:absolute;left:8px;top:-60px;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:8px 12px;color:var(--ink);z-index:5}
+.skip:focus{top:8px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+input[type=checkbox]{width:18px;height:18px;margin:0;flex:none}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.01ms!important}.dots::after{animation:none;content:"…"}}
 header{display:flex;align-items:center;gap:14px;padding:12px 22px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
-.brand{font-weight:700;font-size:19px;white-space:nowrap}.brand span{color:var(--gold)}
+.brand{font-weight:700;font-size:19px;white-space:nowrap}.brand span{color:var(--gold-ink)}
 .tag{color:var(--muted);font-size:13px}
-.badge{background:var(--gold-soft);color:var(--gold);font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}
+.badge{background:var(--gold-soft);color:var(--gold-ink);font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}
 nav{display:flex;gap:4px;margin-left:12px}
-nav button{border:0;background:none;font:inherit;font-weight:600;color:var(--muted);padding:7px 14px;border-radius:9px;cursor:pointer;white-space:nowrap}
+nav button{border:0;background:none;font:inherit;font-weight:600;color:var(--muted);padding:8px 14px;min-height:38px;border-radius:9px;cursor:pointer;white-space:nowrap}
 nav button.on{background:var(--ink);color:var(--bg)}
 nav button:hover:not(.on){background:var(--soft)}
 .grow{flex:1}
 select,button,input,textarea{font:inherit;color:inherit}
-.ghost{background:none;border:1px solid var(--line);border-radius:9px;padding:6px 12px;cursor:pointer}
+.ghost{background:none;border:1px solid var(--line);border-radius:9px;padding:7px 12px;min-height:38px;cursor:pointer}
 .ghost:hover{border-color:var(--gold)}
-.primary{background:var(--gold);color:#fff;border:0;border-radius:10px;padding:9px 18px;font-weight:700;cursor:pointer}
+.primary{background:var(--gold);color:var(--on-gold);border:0;border-radius:10px;padding:9px 18px;min-height:40px;font-weight:700;cursor:pointer;transition:filter .15s,transform .1s}
+.primary:hover:not(:disabled){filter:brightness(1.07)}.primary:active:not(:disabled){transform:translateY(1px)}
 .primary:disabled{opacity:.5;cursor:wait}
-input[type=text],input[type=number]{border:1px solid var(--line);border-radius:9px;padding:8px 11px;background:var(--bg);color:var(--ink);max-width:100%}
+input[type=text],input[type=number]{border:1px solid var(--line);border-radius:9px;padding:8px 11px;min-height:38px;background:var(--bg);color:var(--ink);max-width:100%}
+input[type=text]:hover,input[type=number]:hover,textarea:hover{border-color:var(--muted)}
+::placeholder{color:var(--muted);opacity:1}
 main{max-width:1180px;margin:0 auto;padding:24px 22px 60px}
 section.tab{display:none}section.tab.on{display:block}
-h2{font-size:22px;margin:0 0 4px;letter-spacing:-.01em}
-.lead{color:var(--muted);margin:0 0 18px;max-width:760px}
+h2{font-size:22px;margin:0 0 4px;letter-spacing:-.01em;text-wrap:balance}
+h3{font-size:17px;text-wrap:balance}
+.lead{color:var(--muted);margin:0 0 18px;max-width:68ch;text-wrap:pretty}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;min-width:0}
 .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:18px}
 .toolbar label{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--muted)}
@@ -47,7 +61,7 @@ h2{font-size:22px;margin:0 0 4px;letter-spacing:-.01em}
 .p-high,.p-none,.p-verified{background:var(--good-soft);color:var(--good)}
 .p-medium,.p-low-risk,.p-inconclusive{background:var(--warn-soft);color:var(--warn)}
 .p-low,.p-test,.p-failed{background:var(--bad-soft);color:var(--bad)}
-.p-invest{background:var(--gold-soft);color:var(--gold)}
+.p-invest{background:var(--gold-soft);color:var(--gold-ink)}
 .chips{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
 .stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;min-width:120px}
 .stat b{display:block;font-size:22px;letter-spacing:-.02em}.stat span{font-size:12.5px;color:var(--muted)}
@@ -60,21 +74,23 @@ h2{font-size:22px;margin:0 0 4px;letter-spacing:-.01em}
 .finding .next{margin-top:10px;background:var(--soft);border-radius:9px;padding:8px 10px;font-size:13px}
 .empty{color:var(--muted);text-align:center;padding:40px 10px}
 .checks{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:10px}
-.checks td,.checks th{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
-.checks th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+.checks td,.checks th{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top;overflow-wrap:break-word}
+.checks th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap;overflow-wrap:normal}
+.checks td:first-child,.checks td.num{white-space:nowrap}.checks tr:last-child td{border-bottom:0}
+.scroll{overflow-x:auto;max-width:100%}
 details{margin-top:16px}summary{cursor:pointer;font-weight:600}
 .banner{border-radius:11px;padding:10px 14px;margin-bottom:16px;font-size:14px}
 .b-demo{background:var(--gold-soft)}.b-bad{background:var(--bad-soft)}.b-good{background:var(--good-soft)}.b-warn{background:var(--warn-soft)}
-.rec{border:2px solid var(--gold);background:var(--panel);border-radius:var(--radius);padding:16px 18px;margin-bottom:16px}
+.rec{border:1.5px solid var(--gold);background:var(--panel);border-radius:var(--radius);padding:16px 18px;margin-bottom:16px}
 .rec h3{margin:0 0 6px}
 .bars{display:flex;flex-direction:column;gap:12px}
 .bar .row{display:flex;justify-content:space-between;font-size:14px;margin-bottom:4px;gap:8px}
 .track{height:12px;background:var(--line);border-radius:99px;overflow:hidden}
 .fill{height:100%;border-radius:99px;transition:width .5s}
-.fill.na{background:repeating-linear-gradient(45deg,var(--line),var(--line) 6px,var(--soft) 6px,var(--soft) 12px)!important;width:100%!important}
+.fill.na{background:none!important;width:100%!important;border:1px dashed var(--muted)}
 .sub{color:var(--muted);font-size:12.5px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:16px}
 .meter{margin-bottom:14px}.meter .row{display:flex;justify-content:space-between;font-size:14px;margin-bottom:5px}
 .stack{display:flex;height:12px;border-radius:99px;overflow:hidden;background:var(--line)}
 .stack div{height:100%}
@@ -92,14 +108,15 @@ code,.mono{font-family:ui-monospace,Consolas,"Cascadia Code",monospace;font-size
 .body pre{background:var(--code-bg);color:var(--code-ink);padding:13px 15px;border-radius:10px;overflow:auto;font-size:13px}
 .body :not(pre)>code{background:var(--gold-soft);padding:1px 5px;border-radius:5px}
 .foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:12px;padding-top:9px;font-size:12.5px;color:var(--muted)}
-.foot button{background:none;border:1px solid var(--line);border-radius:7px;padding:2px 8px;cursor:pointer;font-size:12px}
+.foot button{background:none;border:1px solid var(--line);border-radius:8px;padding:5px 10px;min-height:32px;cursor:pointer;font-size:12.5px}
+.foot button:hover,.mode:hover:not(.on),.attach:hover{border-color:var(--gold)}
 .note{max-width:780px;margin:0 auto 14px;background:var(--gold-soft);border-radius:10px;padding:9px 14px;font-size:13.5px}
 .note.error{background:var(--bad-soft)}
 .dots::after{content:"";animation:dots 1.2s steps(4) infinite}
 @keyframes dots{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
 #composer{border-top:1px solid var(--line);padding-top:12px}
 .modes{display:flex;gap:6px;flex-wrap:wrap;margin:0 auto 9px;max-width:780px}
-.mode{border:1px solid var(--line);background:none;border-radius:99px;padding:3px 12px;font-size:13px;cursor:pointer}
+.mode{border:1px solid var(--line);background:none;border-radius:99px;padding:6px 13px;min-height:34px;font-size:13px;cursor:pointer}
 .mode.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .box{display:flex;gap:8px;align-items:flex-end;max-width:780px;margin:0 auto}
 textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padding:11px 13px;background:var(--bg);color:var(--ink);min-height:46px;max-height:200px}
@@ -109,28 +126,31 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
 @media (max-width:860px){
   header{padding:10px 12px;gap:8px}header .tag{display:none}nav{margin-left:0;order:3;width:100%;overflow-x:auto}
   main{padding:16px 12px 50px}.grid2,.grid3{grid-template-columns:1fr}.findings{grid-template-columns:1fr}
-  .finding dl{grid-template-columns:84px 1fr}#chatbox{height:calc(100vh - 210px)}
+  .finding dl{grid-template-columns:84px 1fr}#chatbox{height:calc(100dvh - 210px)}
+  .toolbar input[type=text]{flex:1 1 100%;width:100%}.toolbar .primary{flex:1 1 auto}nav{scrollbar-width:none}
 }
 .nx-meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:12px 0}
-.nx-meter{background:var(--soft);border-radius:11px;padding:10px 12px}.nx-meter b{display:block;font-size:18px}
+.nx-meter{background:var(--soft);border-radius:11px;padding:10px 12px}.nx-meter b{display:block;font-size:18px;letter-spacing:-.01em}
 .nx-meter small{color:var(--muted)}.nx-bar{height:7px;background:var(--line);border-radius:99px;overflow:hidden;margin-top:6px}
 .nx-bar i{display:block;height:100%;background:var(--gold)}.nx-bar i.full{background:var(--bad)}
 .nx-who{display:inline-flex;align-items:center;gap:6px}.nx-dot{width:9px;height:9px;border-radius:50%;background:var(--sonnet)}
-.nx-dot.out{background:#10a37f}.nx-role{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.nx-dot.out{background:var(--outside)}.nx-role{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .nx-flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0}.nx-step{border:1px solid var(--line);border-radius:10px;padding:5px 10px;font-size:13px;background:var(--panel)}
-.nx-step.out{border-color:#10a37f}.nx-arrow{color:var(--muted)}
+.nx-step.out{border-color:var(--outside)}.nx-arrow{color:var(--muted)}
 .nx-scroll{overflow-x:auto;max-width:100%}.nx-scroll table{min-width:560px}
 .nx-checks{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.nx-log{max-height:180px;overflow:auto;font-size:12.5px;background:var(--soft);border-radius:10px;padding:8px 12px;margin:0}
-#tab-nexus table{border-collapse:collapse;width:100%;margin:8px 0}#tab-nexus th,#tab-nexus td{text-align:left;padding:6px 12px;border-bottom:1px solid #e5e7eb}
+#tab-nexus table{border-collapse:collapse;width:100%;margin:8px 0}#tab-nexus th,#tab-nexus td{text-align:left;padding:6px 12px;border-bottom:1px solid var(--line)}#tab-nexus th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
+.nxrow:hover td,.nxrow:focus-visible td{background:var(--soft)}
 </style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <header>
   <div class="brand">🪙 <span>Thrift</span></div>
   <div class="tag">find, test and adopt Claude savings</div>
   <div id="demo" class="badge" hidden>demo mode · simulated responses</div>
-  <nav id="nav">
-    <button data-tab="audit" class="on">🔎 Audit</button>
+  <nav id="nav" aria-label="Sections">
+    <button data-tab="audit" class="on" aria-current="page">🔎 Audit</button>
     <button data-tab="bench">⚖️ Benchmark</button>
     <button data-tab="nexus">🤝 Nexus</button>
     <button data-tab="spend">💷 Spending</button>
@@ -139,16 +159,16 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
   <div class="grow"></div>
 </header>
 
-<main>
+<main id="main">
 <section class="tab on" id="tab-audit">
   <h2>Find likely savings</h2>
   <p class="lead">Reads your project and your Claude Code setup. Nothing is changed and no code is run. The free audit makes no paid calls.</p>
   <div class="toolbar">
-    <input type="text" id="auditPath" size="44" placeholder="project folder">
+    <input type="text" id="auditPath" size="44" placeholder="project folder" aria-label="Project folder">
     <label><input type="checkbox" id="auditMeasure"> also measure Claude Code (4 tiny capped calls, paid)</label>
     <button class="primary" id="auditRun">Run free audit</button>
   </div>
-  <div id="auditOut"><div class="empty">Choose a project folder and run the audit.</div></div>
+  <div id="auditOut" aria-live="polite"><div class="empty">Choose a project folder and run the audit.</div></div>
 </section>
 
 <section class="tab" id="tab-bench">
@@ -156,26 +176,26 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
   <p class="lead">Runs the same inputs through your current setup and cheaper alternatives, then compares the cost per accepted result. Your current setup can win.</p>
   <div class="toolbar">
     <label>Providers <select id="providers" class="ghost"></select></label>
-    <select id="benchExample" class="ghost">
+    <select id="benchExample" class="ghost" aria-label="Benchmark to run">
       <option value="invoices">Example: mixed invoices</option>
       <option value="invoices-hard">Example: hard invoices</option>
       <option value="">My benchmark file…</option>
     </select>
-    <input type="text" id="benchSpec" size="34" placeholder="path to bench.json" hidden>
+    <input type="text" id="benchSpec" size="34" placeholder="path to bench.json" aria-label="Path to your benchmark file" hidden>
     <label><input type="checkbox" id="benchDemo" checked> simulated (free)</label>
     <label>limit $<input type="number" id="benchMax" value="2" min="0.01" step="0.5" style="width:80px"></label>
     <label id="benchPaidBox" hidden><input type="checkbox" id="benchPaid"> I accept paid calls</label>
     <button class="primary" id="benchRun">Run benchmark</button>
   </div>
-  <div id="benchOut"><div class="empty">Run an example to see how a benchmark works.</div></div>
+  <div id="benchOut" aria-live="polite"><div class="empty">Run an example to see how a benchmark works.</div></div>
 </section>
 
 <section class="tab" id="tab-nexus">
   <h2>Claude models working together</h2>
   <p class="lead">Nexus tries one cheap model first and only brings in more when your checks fail. Every call is reserved against your limit before it is sent, and a call whose outcome is unknown is never repeated without your say-so.</p>
   <div class="toolbar">
-    <input type="text" id="nxGoal" size="50" placeholder="the task, for example: Write a Python function that adds two numbers">
-    <select id="nxMode" class="ghost"></select>
+    <input type="text" id="nxGoal" size="50" aria-label="Task for Nexus" placeholder="the task, for example: Write a Python function that adds two numbers">
+    <select id="nxMode" class="ghost" aria-label="Mode"></select>
     <label>check <select id="nxCheck" class="ghost"><option value="">none</option><option>has_code</option><option>code_syntax</option><option>json</option><option>british_spelling</option></select></label>
     <label>limit $<input type="number" id="nxMax" value="0.5" min="0.01" step="0.25" style="width:80px"></label>
     <label id="nxGuestBox" hidden title=""><input type="checkbox" id="nxWith"> ChatGPT reviews</label>
@@ -184,24 +204,25 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
   </div>
   <p class="sub" id="nxGuestNote"></p>
   <div id="nxRuns"><div class="empty">No runs yet.</div></div>
-  <div id="nxDetail"></div>
+  <div id="nxDetail" aria-live="polite"></div>
 </section>
 
 <section class="tab" id="tab-spend">
   <h2>Spending</h2>
   <p class="lead">What Thrift's own calls cost, what is held back by unresolved calls, and the routing rules you saved.</p>
-  <div id="spendOut"><div class="empty">Loading…</div></div>
+  <div id="spendOut" aria-live="polite"><div class="empty">Loading…</div></div>
 </section>
 
 <section class="tab" id="tab-chat">
+  <h2 class="vh">Chat</h2>
   <div id="chatbox">
-    <div id="messages"><div class="empty" id="chatEmpty">Ask anything. Sending a message makes paid calls (budget-limited).</div></div>
+    <div id="messages" aria-live="polite"><div class="empty" id="chatEmpty">Ask anything. Sending a message makes paid calls (budget-limited).</div></div>
     <div id="composer">
       <div class="modes" id="modes"></div>
       <div class="box">
-        <button class="attach" id="attachBtn" title="Attach files (PDF, Word, images, code)">📎</button>
+        <button class="attach" id="attachBtn" title="Attach files (PDF, Word, images, code)" aria-label="Attach files">📎</button>
         <input type="file" id="fileInput" multiple hidden>
-        <textarea id="prompt" rows="1" placeholder="Type your request… (Enter to send, Shift+Enter for a new line)"></textarea>
+        <textarea id="prompt" rows="1" aria-label="Your request" placeholder="Type your request… (Enter to send, Shift+Enter for a new line)"></textarea>
         <button class="primary" id="send" style="height:46px">Send</button>
       </div>
       <div id="chips"></div>
@@ -228,7 +249,8 @@ async function api(path, body) {
 
 $("nav").onclick = e => {
   const b = e.target.closest("button"); if (!b) return;
-  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("nav button").forEach(x => { x.classList.toggle("on", x === b); x === b ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"); });
+  history.replaceState(null, "", "#" + b.dataset.tab); b.scrollIntoView({block: "nearest", inline: "nearest"});
   document.querySelectorAll("section.tab").forEach(s => s.classList.toggle("on", s.id === "tab-" + b.dataset.tab));
   if (b.dataset.tab === "spend") loadSpending();
   if (b.dataset.tab === "nexus") loadNexus();
@@ -248,9 +270,10 @@ async function loadNexus() {
   $("nxGuestNote").textContent = gpt && gpt.on ? "🌐 " + gpt.about + ". " + data.privacy
     : "ChatGPT can join as an independent reviewer (off): thrift-router nexus guests enable chatgpt --via codex";
   $("nxRuns").innerHTML = data.runs.length ? `<div class="nx-scroll"><table><tr><th>Run</th><th>Task</th><th>Mode</th><th>Who</th><th>Status</th><th>Spent or held</th><th>Tasks</th><th>Result</th></tr>` +
-    data.runs.map(r => `<tr class="nxrow" data-id="${esc(r.id)}" style="cursor:pointer"><td class="mono">${esc(r.id)}</td><td>${esc(r.goal)}</td><td>${esc(r.mode)}${r.mode_used ? " → " + esc(r.mode_used) : ""}</td><td>Claude${(r.outside || []).length ? " + ChatGPT" : ""}</td><td>${nxPill(r.running ? "running" : r.status)}</td><td>${money(r.spent_usd)} of ${money(r.max_usd)}</td><td>${r.tasks}</td><td>${esc((r.verdict || "").replace("_", " "))}</td></tr>`).join("") + `</table></div>`
+    data.runs.map(r => `<tr class="nxrow" data-id="${esc(r.id)}" tabindex="0" role="button" aria-label="Open run ${esc(r.id)}" style="cursor:pointer"><td class="mono">${esc(r.id)}</td><td>${esc(r.goal)}</td><td>${esc(r.mode)}${r.mode_used ? " → " + esc(r.mode_used) : ""}</td><td>Claude${(r.outside || []).length ? " + ChatGPT" : ""}</td><td>${nxPill(r.running ? "running" : r.status)}</td><td>${money(r.spent_usd)} of ${money(r.max_usd)}</td><td>${r.tasks}</td><td>${esc((r.verdict || "").replace("_", " "))}</td></tr>`).join("") + `</table></div>`
     : '<div class="empty">No runs yet. Start one above.</div>';
-  document.querySelectorAll(".nxrow").forEach(tr => tr.onclick = () => openNexus(tr.dataset.id));
+  document.querySelectorAll(".nxrow").forEach(tr => { tr.onclick = () => openNexus(tr.dataset.id);
+    tr.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openNexus(tr.dataset.id); } }; });
   if (NX_OPEN) openNexus(NX_OPEN, true);
 }
 const nxMeter = (label, value, sub, pct) => `<div class="nx-meter"><small>${esc(label)}</small><b>${value}</b><small>${esc(sub)}</small>${pct == null ? "" : `<div class="nx-bar"><i class="${pct >= 90 ? "full" : ""}" style="width:${Math.max(2, pct)}%"></i></div>`}</div>`;
@@ -425,17 +448,17 @@ function renderBench(r) {
         <div class="track"><div class="fill${per === null ? " na" : ""}" style="width:${pct}%;background:${colour}"></div></div>
         <div class="sub">accepted ${v.accepted}/${v.attempted}${v.accepted_by_judge ? ` (${v.accepted_by_judge} by judge)` : ""} · failed ${v.failed} · inconclusive ${v.inconclusive}</div></div>`;
     }).join("")}</div><p class="sub">Lower is better. Failed attempts are included in the cost. Compared on shared inputs only.</p></div>
-    <div class="card"><h3 style="margin-top:0">Everything that ran</h3><table class="checks"><tr><th>Strategy</th><th>Spent (all)</th><th>Time</th><th>Models</th></tr>
-      ${Object.entries(r.strategies).map(([s, v]) => `<tr><td>${esc(s)}</td><td>${money(v.total_cost_usd)}${v.unknown_cost_items ? " + unknown" : ""}</td><td>${v.latency_ms_mean ?? "-"} ms</td><td class="mono sub">${esc(v.model_ids.join(", "))}</td></tr>`).join("")}
-    </table><p class="sub">Prices: ${esc(r.pricing_version)}${r.judge_model ? ` · judging (separate): ${money(r.judge_cost_usd)}` : ""}</p>
+    <div class="card"><h3 style="margin-top:0">Everything that ran</h3><div class="scroll"><table class="checks" style="min-width:440px"><tr><th>Strategy</th><th>Spent (all)</th><th>Time</th><th>Models</th></tr>
+      ${Object.entries(r.strategies).map(([s, v]) => `<tr><td>${esc(s)}</td><td class="num">${money(v.total_cost_usd)}${v.unknown_cost_items ? " + unknown" : ""}</td><td class="num">${v.latency_ms_mean ?? "-"} ms</td><td class="mono sub">${esc(v.model_ids.join(", "))}</td></tr>`).join("")}
+    </table></div><p class="sub">Prices: ${esc(r.pricing_version)}${r.judge_model ? ` · judging (separate): ${money(r.judge_cost_usd)}` : ""}</p>
     ${Object.values(r.strategies).some(v => v.monthly_projection) ? `<p class="sub">${Object.entries(r.strategies).filter(([, v]) => v.monthly_projection).map(([s, v]) => `${esc(s)}: about ${money(v.monthly_projection.cost_usd)} a month at ${v.monthly_projection.volume.toLocaleString()} inputs`).join(" · ")} (assumes inputs like this sample; not a measurement)</p>` : ""}
     </div></div>`;
   const fails = strategies.flatMap(s => (r.rows[s] || []).filter(x => x.status !== "verified" && x.status !== "accepted_by_judge").map(x => [s, x]));
-  html += `<details${fails.length ? " open" : ""}><summary>Failures by input (${fails.length})</summary><table class="checks"><tr><th>Strategy</th><th>Input</th><th>Result</th><th>Problem</th></tr>
-    ${fails.map(([s, x]) => `<tr><td>${esc(s)}</td><td>${esc(x.input)}</td><td><span class="pill p-${x.status === "failed" ? "failed" : "inconclusive"}">${esc(x.status)}</span></td><td>${esc(x.problems || "")}</td></tr>`).join("")}</table></details>`;
+  html += `<details${fails.length ? " open" : ""}><summary>Failures by input (${fails.length})</summary><div class="scroll"><table class="checks" style="min-width:560px"><tr><th>Strategy</th><th>Input</th><th>Result</th><th>Problem</th></tr>
+    ${fails.map(([s, x]) => `<tr><td>${esc(s)}</td><td>${esc(x.input)}</td><td><span class="pill p-${x.status === "failed" ? "failed" : "inconclusive"}">${esc(x.status)}</span></td><td>${esc(x.problems || "")}</td></tr>`).join("")}</table></div></details>`;
   const canSave = rec.strategy && rec.status === "ok" && !["baseline", "thrift"].includes(rec.strategy);
   html += `<div class="card" style="margin-top:16px"><b>Adopt the result</b>
-    ${canSave ? `<div class="toolbar" style="margin:10px 0 0"><input type="text" id="ruleName" placeholder="rule name, e.g. extract_invoice_fields" size="34">
+    ${canSave ? `<div class="toolbar" style="margin:10px 0 0"><input type="text" id="ruleName" aria-label="Rule name" placeholder="rule name, e.g. extract_invoice_fields" size="34">
         <button class="primary" id="ruleSave">Save "${esc(rec.strategy)}" as a rule</button></div>
         <p class="sub">The models are pinned. Use it with <code>thrift.ask(text, workload="NAME")</code>; no paid sorting call.${r.demo ? " Saved from a simulated run: re-run it live before relying on it." : ""}</p>`
       : `<p class="sub">${insufficient ? "No rule can be saved from a run with insufficient evidence." : rec.strategy === "baseline" ? "Your current setup won, so there is nothing to change." : rec.strategy === "thrift" ? "The automatic route can't be pinned; benchmark a rule:A>B route to save one." : "Nothing to save."}</p>`}
@@ -542,7 +565,7 @@ async function send(allowOver = false, again = null) {
 $("send").onclick = () => send();
 $("prompt").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
 
-init();
+init().then(() => { const b = document.querySelector(`nav button[data-tab="${location.hash.slice(1)}"]`); if (b && !b.hidden) b.click(); });
 </script>
 </body>
 </html>
