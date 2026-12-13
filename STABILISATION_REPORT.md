@@ -520,5 +520,12 @@ One trap worth recording: a first baseline run reported 151 passed, because the 
 | Full suite, `THRIFT_REQUIRE_READERS=1 python -m pytest -q -rs` (Linux, Python 3.13.18) | **657 passed, 0 failed, 0 skipped** |
 | Focused financial files (12 files) | 264 passed |
 | New review tests on the candidate before the fixes | 3 failed (R1 twice, R2), 4 passed |
-| Build, clean install, CLI and dashboard smoke, cross-platform CI | See the pull request; results are added below once they have run |
+| `python -m build` | Wheel and source package built, both 0.28.0b5; the wheel has 62 files including `config.json`, the dashboard page and the CLI entry point |
+| Fresh virtual environment outside the checkout, wheel installed | Version, demo try-once, demo Nexus review run, `nexus status` ("This run uses API billing."), `reconcile` and `providers` all worked; only the demo ledger was created, no live ledger |
+| Dashboard from the installed wheel, Chromium | Started a Nexus run, opened its detail (billing note shown, verified) and the Spending tab; no page errors |
+| GitHub CI on commit `71745f7` (pull request #44) | **All 14 jobs passed**: Ubuntu, Windows and macOS on Python 3.10 and 3.13, plus the documents job, for both the push and the pull-request runs |
+
+### Release decision
+
+**GO for a pre-release (beta).** Every confirmed finding is fixed with a regression test, the full matrix is green and the package installs cleanly. Sukru approved merging and publishing on 13 December 2026. **Not a stable release:** nothing here has been matched against a real OpenAI invoice or subscription meter, and the limitations above stand.
 

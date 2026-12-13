@@ -1,6 +1,6 @@
 # 🪙 Thrift
 
-**0.28.0b5 beta candidate · [Using Claude, GPT or both](docs/openai.md)**
+**0.28 beta (0.28.0b5) · [Using Claude, GPT or both](docs/openai.md)**
 
 One provider is enough. Claude is the default. With just an OpenAI API key, choose GPT once with `thrift-router providers --use openai` (or `--backend openai`): Thrift never switches to a paid provider by itself. Subscriptions use explicit `--backend claude-code` or `--backend codex`. The benchmark option `--providers both` sends every input to both APIs and shares one spending limit.
 
