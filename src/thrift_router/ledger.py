@@ -377,7 +377,8 @@ def report_data(prices, budget, days=7):
                                                                    "cache_read_input_tokens")) for e in sub),
                     "api_equivalent_usd": round(sum(e.get("api_equivalent_usd") or 0 for e in sub), 6)}
 
-    by_model = defaultdict(lambda: {"cost": 0.0, "calls": 0, "tokens": 0, "unknown": 0, "model_ids": set()})
+    by_model = defaultdict(lambda: {"cost": 0.0, "calls": 0, "tokens": 0, "unknown": 0, "unmeasured": 0,
+                                    "model_ids": set()})
     by_role = defaultdict(float)
     by_day = defaultdict(float)
     for e in calls:
@@ -386,6 +387,8 @@ def report_data(prices, budget, days=7):
         m["tokens"] += (e.get("input_tokens", 0) + e.get("output_tokens", 0)
                         + e.get("cache_creation_input_tokens", 0) + e.get("cache_read_input_tokens", 0))
         m["model_ids"].add(e.get("model_id", "?"))
+        if e.get("usage_unknown") or e.get("outcome") in ("lost", "no_usage"):
+            m["unmeasured"] += 1  # its tokens are not known: never shown as a plain 0
         if e.get("cost_usd") is None:
             m["unknown"] += 1
             continue
@@ -525,6 +528,8 @@ def build_report(prices, budget, days=7):
         # with no money spent (subscription runs), shares follow tokens instead of showing 0% for everyone
         share = m["cost"] / total if total else (m["tokens"] / all_tokens if all_tokens else 0)
         extra = f"  ({m['unknown']} unknown)" if m["unknown"] else ""
+        if m.get("unmeasured"):
+            extra += f"  + {m['unmeasured']} run{'s' if m['unmeasured'] != 1 else ''} with usage unknown"
         lines.append(f"  {name:<18} {_bar(share)} {share:5.1%}  ${m['cost']:.4f}  "
                      f"{m['calls']} call{'s' if m['calls'] != 1 else ''}  {m['tokens']:,} tokens{extra}")
         lines.append(f"  {'':<18} model id(s): {', '.join(m['model_ids'])}")

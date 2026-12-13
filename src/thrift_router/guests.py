@@ -146,7 +146,10 @@ def codex_command(model=None):
     # hermetic: no user config.toml (so no MCP servers, custom providers or profiles), no exec rules and no
     # saved session files; an empty folder and a read-only sandbox (Codex can still read files elsewhere)
     cmd = [find_codex() or "codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--json",
-           "--ephemeral", "--ignore-user-config", "--ignore-rules"]
+           "--ephemeral", "--ignore-user-config", "--ignore-rules",
+           # nobody is there to answer an approval prompt: without this a run that wants to try a command stops
+           # with an error after the request was sent (seen live, 13 December 2026). The sandbox stays read-only.
+           "--config", 'approval_policy="never"']
     if model:
         cmd += ["--model", model]
     return cmd + ["-"]  # the prompt is read from stdin: no command-line length or quoting limits
@@ -169,7 +172,7 @@ def parse_codex(stdout):
     """What `codex exec --json` reported (one JSON event per line): the final message, token usage and whether
     the request reached the model ("turn.started" or anything after it). `usage` is None unless every count is
     a trustworthy number; `partial` keeps the counts that were trustworthy when some were not."""
-    text, usage, partial, dispatched = None, None, None, False
+    text, usage, partial, dispatched, error = None, None, None, False, None
     for line in stdout.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -183,6 +186,10 @@ def parse_codex(stdout):
         kind = str(ev.get("type") or "")
         if kind.startswith(("turn.", "item.")):
             dispatched = True
+        if kind in ("error", "turn.failed"):  # Codex's own reason (for example a usage limit), in its words
+            said = ev.get("error") if isinstance(ev.get("error"), dict) else ev
+            if isinstance(said.get("message"), str) and said["message"].strip():
+                error = " ".join(said["message"].split())[:300]
         item = ev.get("item") if isinstance(ev.get("item"), dict) else {}
         if kind == "item.completed" and item.get("type") in ("agent_message", "assistant_message"):
             text = item.get("text") if isinstance(item.get("text"), str) else text
@@ -201,7 +208,7 @@ def parse_codex(stdout):
                 usage, partial = counts, None
             else:
                 usage, partial = None, {k: v for k, v in counts.items() if v is not None} or None
-    return {"text": text, "usage": usage, "partial": partial, "dispatched": dispatched}
+    return {"text": text, "usage": usage, "partial": partial, "dispatched": dispatched, "error": error}
 
 
 def reserved_codex_call(t, op, g, base, system, prompt, timeout, runner, limit, allow_over=False):
@@ -263,7 +270,7 @@ def _call_codex(t, op, g, base, system, prompt, timeout, runner):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     seen = parse_codex(proc.stdout or "")
-    why = ((getattr(proc, "stderr", "") or "").strip().splitlines()[-1:] or ["no message"])[0][:200]
+    why = seen["error"] or ((getattr(proc, "stderr", "") or "").strip().splitlines()[-1:] or ["no message"])[0][:200]
     if proc.returncode > 0 and not seen["dispatched"] and not seen["usage"]:
         # positive evidence that it stopped before sending (for example not signed in): it exited normally with
         # an error and never started a turn. Codex writes each event line as it happens, so a turn that had

@@ -977,10 +977,15 @@ def main(argv=None):
     """The command line. A missing API key or Claude Code ends with a short message, not a traceback."""
     from .claude_code import ClaudeCodeError
     from .core import NoApiKey
+    import urllib.error
     try:
         return _main(argv)
     except (NoApiKey, ClaudeCodeError) as err:
         sys.exit(f"⚠️ {err}")
+    except urllib.error.HTTPError as err:  # OpenAI answered with an error: say why, without a traceback
+        charged = ("Nothing was charged." if getattr(err, "status_code", None) else
+                   "It may have been processed, so its reserved amount stays held: see thrift-router reconcile.")
+        sys.exit(f"⚠️ OpenAI answered HTTP {err.code} ({err.msg}). {charged}")
 
 
 def _main(argv=None):
