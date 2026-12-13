@@ -278,7 +278,7 @@ async function loadNexus() {
 }
 const nxMeter = (label, value, sub, pct) => `<div class="nx-meter"><small>${esc(label)}</small><b>${value}</b><small>${esc(sub)}</small>${pct == null ? "" : `<div class="nx-bar"><i class="${pct >= 90 ? "full" : ""}" style="width:${Math.max(2, pct)}%"></i></div>`}</div>`;
 const nxCost = t => t.billing === "plan" ? "plan allowance" + (t.tokens != null ? ` · ${t.tokens.toLocaleString()} tokens` : " · usage unknown")
-  : t.cost_usd == null ? "unknown" : money(t.cost_usd) + (t.usage_unknown ? " · usage unknown" : t.tokens != null ? ` · ${t.tokens.toLocaleString()} tokens` : "");
+  : t.billing === "unknown" ? "billing unknown" : t.cost_usd == null ? "unknown" : money(t.cost_usd) + (t.usage_unknown ? " · usage unknown" : t.tokens != null ? ` · ${t.tokens.toLocaleString()} tokens` : "");
 async function openNexus(id, quiet) {
   NX_OPEN = id;
   const {status, data} = await api("/api/nexus/run?id=" + encodeURIComponent(id));

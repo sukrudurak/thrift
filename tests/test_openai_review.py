@@ -290,3 +290,67 @@ def test_m3_playbook_notes_need_their_own_consent_for_openai(env, openai_http, t
     Thrift(backend="openai", config=cfg).ask("salary review", try_once=True, model="gpt-small")
     sent = json.dumps(seen[-1][1])
     assert "confidential" not in sent
+
+
+@pytest.mark.parametrize("details", [[], "", False, {"cache_write_tokens": False}])
+def test_malformed_cache_breakdown_keeps_money_held(env, openai_http, details):
+    env.setenv("OPENAI_API_KEY", "fake")
+    data = json.loads(body())
+    data["usage"]["prompt_tokens_details"] = details
+    openai_http[1]["responder"] = lambda _: json.dumps(data).encode()
+    t = Thrift(backend="openai", config=gpt_config())
+    result = t.ask("offline fixture", model="gpt-small", try_once=True)
+    assert result.answer and len(openai_http[0]) == 1
+    rows = ledger.read_all()
+    assert [e["cost_usd"] for e in rows if e["kind"] == "call"] == [None]
+    assert ledger.spend_summary()["today"] == ledger.held_reservations()[0]["amount_usd"] > 0
+
+
+def test_openai_and_claude_batches_compete_for_one_budget(env, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from thrift_router import BudgetExceeded
+    from thrift_router.accounting import Budget
+
+    env.setenv("OPENAI_API_KEY", "fake")
+    _batch_http(monkeypatch, "in_progress", [])
+    routers = [Thrift(client=DemoClient()), Thrift(backend="openai", config=gpt_config())]
+    amounts = {}
+    ready = Barrier(2)
+    reserve = Budget.reserve
+
+    def arrive(budget, op, amount, *args, **kwargs):
+        amounts[op.op_id] = amount
+        ready.wait(5)
+        budget.cfg["daily_usd"] = max(amounts.values())
+        return reserve(budget, op, amount, *args, **kwargs)
+
+    monkeypatch.setattr(Budget, "reserve", arrive)
+
+    def submit(t):
+        try:
+            return t.batch_submit(["offline fixture"], step=1)
+        except BudgetExceeded:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        batches = list(pool.map(submit, routers))
+    assert batches.count(None) == 1
+    rows = ledger.read_all()
+    assert len([e for e in rows if e["kind"] == "batch_submission"]) == 1
+    holds = [e for e in rows if e["kind"] == "reserve"]
+    assert len(holds) == 1 and ledger.spend_summary()["today"] == holds[0]["amount_usd"] > 0
+
+
+def test_ambiguous_batch_error_keeps_its_reservation(env, monkeypatch, tmp_path):
+    env.setenv("OPENAI_API_KEY", "fake")
+    _batch_http(monkeypatch, "in_progress", [])
+    t = Thrift(backend="openai", config=gpt_config())
+    batch = t.batch_submit(["offline fixture"], step=1)
+    record = json.loads((paths.data_dir() / "batches" / f"{batch}.json").read_text())
+    _batch_http(monkeypatch, "completed", [{"custom_id": next(iter(record["items"])),
+                "response": {"status_code": 500, "body": {"error": {"message": "server error"}}}}])
+    with pytest.raises(ValueError, match="Ambiguous"):
+        t.batch_collect(batch, tmp_path)
+    assert ledger.spend_summary()["today"] == record["reserved_usd"] > 0
+    assert not any(e["kind"] in ("call", "settle") for e in ledger.read_all())

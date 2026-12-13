@@ -141,6 +141,7 @@ class Client:
             raise ValueError("OpenAI's answer was not a JSON object.")
         usage = data.get("usage")
         details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
+        valid_details = details is None or isinstance(details, dict)
         details = details if isinstance(details, dict) else {}
         total = usage.get("prompt_tokens") if isinstance(usage, dict) else None
         output = usage.get("completion_tokens") if isinstance(usage, dict) else None
@@ -148,8 +149,9 @@ class Client:
         # OpenAI's documentation lists cache-write prices for some models but does not name this usage field
         # yet; "cache_write_tokens" is our guess. If OpenAI reports writes under another name they are billed at
         # the plain input price here, so the cost is never under-counted, only possibly over-counted.
-        written = details.get("cache_write_tokens", 0) or 0
-        counts_ok = all(type(n) is int and n >= 0 for n in (total, output, cached, written)) and cached + written <= total
+        written = details.get("cache_write_tokens", 0)
+        counts_ok = (valid_details and all(type(n) is int and n >= 0 for n in (total, output, cached, written))
+                     and cached + written <= total)
         try:
             choice = data["choices"][0]
             text = choice["message"].get("content")
@@ -225,7 +227,7 @@ class Batches:
                 body = response.get("body") or {}
                 if response.get("status_code") == 200:
                     result = SimpleNamespace(type="succeeded", message=self.client.parse(body, body["model"]))
-                elif (row.get("error") or body.get("error")) and not body.get("usage"):
+                elif response.get("status_code") in REFUSED and body.get("error") and not body.get("usage"):
                     result = SimpleNamespace(type="errored")
                 else:
                     raise ValueError("Ambiguous OpenAI batch result. Reservation remains held.")

@@ -416,6 +416,10 @@ class Budget:
             if reserve is None:
                 raise ValueError(f"No reservation {res_id} in this ledger.")
             last = self.ledger.latest_settle(res_id)
+            if (last is not None and last.get("status") == "reconciled"
+                    and last.get("actual_usd") == round(float(actual_usd), 6)
+                    and last.get("source") == str(source).strip()):
+                return last
             if last is not None and last.get("status") != "unknown":
                 raise SettlementConflict(f"Reservation {res_id} is already {last.get('status')}; only an unknown "
                                          "outcome can be reconciled. Nothing was changed.")
