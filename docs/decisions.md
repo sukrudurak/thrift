@@ -33,3 +33,9 @@ Short records of choices that shape Thrift, newest first.
 - **Refuse rather than under-count.** Without a long-context tariff, calls that could pass the flat-price limit are refused. Missing usage is unknown, never zero.
 - **Notes and memory stay with Claude by default.** Sending them to another provider is an explicit setting.
 - **Cross-provider savings need 10 shared inputs** and record the price table used.
+
+## 13 December 2026 · Nexus benchmark on a plan compares tokens
+
+- On a subscription every run costs $0, so a dollar comparison always called the two strategies equal in cost. Plan tokens are compared instead, and unknown tokens mean no comparison, never zero.
+- The first live result (8 of 8 for both, review using about twice the tokens) is reported as it is: Nexus didn't help on those questions. A harder set is needed before any claim that it helps.
+

@@ -1,6 +1,6 @@
 """Thrift - measure model spending (Claude first, OpenAI optional), test cheaper routes and keep every cost accountable."""
 
-__version__ = "0.28.0b2"
+__version__ = "0.28.0b3"
 
 from .accounting import BatchSubmissionUnknown, BudgetExceeded, CannotEnforceBudget  # noqa: E402
 from .core import Result, Thrift  # noqa: E402

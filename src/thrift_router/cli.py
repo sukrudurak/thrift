@@ -688,7 +688,10 @@ def nexus_main(argv):
             print(f"\n{out['verdict']}: {out['why']}")
             for name in ("solo", "nexus"):
                 v = out[name]
-                print(f"  {name}: {v['verified']}/{out['cases']} verified · ${v['cost_usd']:.4f} · {v['calls']} calls")
+                used = ("unknown" if v["used"] is None else
+                        f"{v['used']:,} plan tokens" if out.get("unit") == "tokens" else f"${v['used']:.4f}")
+                print(f"  {name}: {v['verified']}/{out['cases']} verified · {used} · {v['calls']} calls")
+            print(f"  ({out['note']})")
             return 0
         else:
             w = nexus.load(args.run_id)
