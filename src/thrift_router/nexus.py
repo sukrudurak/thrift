@@ -420,7 +420,14 @@ class Run:
             if ln not in attempted:
                 attempted.append(ln)  # counted before it is sent, whether or not it answers
             entry = done or {"id": task_id, "title": title or task_id, "role": role}
-            entry.update({"model": ln, "status": "sent", "sent_at": _now()})
+            # how this attempt is billed is fixed when it is sent, so a task that fails or is interrupted (and a
+            # guest setting changed later) can never be relabelled
+            if ln in self.w["guests"]:
+                how = (guests.settings(self.t.config).get(ln) or {}).get("backend")
+                billing = "plan" if how == "codex" else "api"  # exactly how guests.call chooses
+            else:
+                billing = "plan" if getattr(self.t, "backend", "api") in ("claude-code", "codex") else "api"
+            entry.update({"model": ln, "status": "sent", "sent_at": _now(), "billing": billing})
             if not done:
                 self.w["tasks"].append(entry)
                 done = entry

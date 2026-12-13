@@ -67,6 +67,7 @@ def _text(content):
 
 
 REFUSED = {400, 401, 403, 404, 409, 413, 415, 422, 429}
+NOT_RUN = {"batch_expired": "expired", "batch_cancelled": "cancelled", "batch_canceled": "cancelled"}
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")  # answers that mean the request was not processed
 DEFAULT_TIMEOUT = 600  # seconds: reasoning models can think for minutes; a shorter limit turns paid work into "lost"
 BATCH_MAX_REQUESTS, BATCH_MAX_BYTES = 50_000, 200 * 1024 * 1024  # OpenAI's limits for one batch input file
@@ -228,6 +229,12 @@ class Batches:
                 if response.get("status_code") == 200:
                     result = SimpleNamespace(type="succeeded", message=self.client.parse(body, body["model"]))
                 elif response.get("status_code") in REFUSED and body.get("error") and not body.get("usage"):
+                    result = SimpleNamespace(type="errored")
+                elif (row.get("response") is None and isinstance(row.get("error"), dict)
+                      and NOT_RUN.get(row["error"].get("code")) == data.get("status")):
+                    # OpenAI lists a request it never executed with no response at all and a batch-level code
+                    # ("could not be executed before the completion window expired"). Only that exact shape, on
+                    # a batch that really ended that way, counts as not run; anything else stays ambiguous.
                     result = SimpleNamespace(type="errored")
                 else:
                     raise ValueError("Ambiguous OpenAI batch result. Reservation remains held.")

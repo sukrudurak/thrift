@@ -472,3 +472,53 @@ The isolated checkout started at remote main `f2bfcc17c2d2b31707ea2c48729f7e5773
 | Archive inspection | Both distributions identify thrift-router 0.28.0b5. Wheel CRC, CLI entry point, configuration and dashboard assets checked |
 
 The billing evidence comes from simulated HTTP, CLI event streams, interrupted writes and local ledgers. It does not establish a match to actual invoices or subscription meters. As docs/openai.md states, production reliance on OpenAI spending needs an authorised account trial. Earlier live observations elsewhere in this report belong to the versions named there. This pass tested Linux local storage and process interruption. Power failure, network filesystems, Windows file locking and macOS were outside the executed checks. Historical guest tasks without trustworthy billing evidence remain unknown.
+
+## 0.28.0b5 independent review (Claude, 13 December 2026)
+
+**Scope:** an independent review of the candidate above, which Codex prepared. The earlier claims were treated as claims and re-run. No paid calls and no subscription use: simulated HTTP, simulated Codex event streams and local ledgers only. Nothing was merged, tagged or published.
+
+**Baseline and candidate:** remote `main` was still `f2bfcc17c2d2b31707ea2c48729f7e57738b7c21` (no later changes). The supplied patch applied cleanly on it. The "final local review commit" `e29b4aa` named in the brief was not available, so the review covers the patch as supplied.
+
+### Re-run of the candidate's claims
+
+| Claim | Independent result |
+|---|---|
+| 19 regression cases fail on the baseline | **20 failed** on the baseline source with the candidate's test files (`PYTHONPATH` set to the baseline, version 0.28.0b4 confirmed), 131 passed. All pass on the candidate |
+| 650 passed | 650 passed on the candidate as supplied (Linux, Python 3.13.18) |
+| Recorded costs equal the budget figure | Confirmed on disk: after two questions and a Nexus review run, the sum of call costs equalled `spend_summary()` to six places, with nothing held and every call row carrying its reservation id |
+
+One trap worth recording: a first baseline run reported 151 passed, because the tests imported the installed candidate, not the baseline folder. The figures above are from the corrected run.
+
+### Findings
+
+| Id | Severity | Finding | Root cause and impact | Fix | Regression tests (fail before, pass after) |
+|---|---|---|---|---|---|
+| R1 | Medium | An expired or cancelled OpenAI batch could never be collected when its error file listed the requests that were never run | The candidate tightened the batch result parser so that only an HTTP refusal counts as "not charged". OpenAI lists a request it never executed with `"response": null` and the code `batch_expired`, which then raised "Ambiguous", so finished answers were never recorded and the whole reservation stayed held. Money was over-held, never under-counted, but the batch was stuck | A row with no response at all and `batch_expired` or `batch_cancelled`, on a batch whose final status matches, is recorded as not run. Every other shape stays ambiguous and held | `test_requests_openai_lists_as_never_run_do_not_block_an_ended_batch` (2 cases), `test_other_rows_without_an_answer_still_keep_the_hold` (3 cases, passed before and after: the tightening is kept) |
+| R2 | Low | A ChatGPT task that failed or was interrupted in a new run showed "billing unknown" | Billing was stored only when a task finished. Thrift knew the sign-in or key it used at the moment of sending | Billing is recorded when the task is sent, from the same setting the call uses, and is never recomputed | `test_a_guest_task_that_never_finished_still_shows_how_it_was_billed` |
+| R3 | Checked, no defect | A call interrupted before any settlement now counts against the budget until settled, however old | By design in the candidate. Verified that such a hold is listed and can be settled with `reconcile` | None needed; a test now guards it | `test_an_interrupted_reservation_can_be_cleared_after_it_is_checked` |
+
+### Reviewed with no defect found
+
+- **Ledger isolation:** every money and token entry is written through the object's own ledger; the demo and live tests read both files.
+- **Admission:** money reservations and Codex token holds are checked and written under one file lock; the cross-provider batch race admits exactly one.
+- **Usage trust:** missing, partial, negative, non-finite, boolean and nested-malformed usage all end as unknown with the hold kept.
+- **Settlement:** idempotent; a crash between the settlement and the call record no longer frees money, and is not counted twice once the call row exists.
+- **Double counting:** every settled reservation's call row carries its reservation id (API, OpenAI API, guests), so the new "settlement minus recorded cost" rule cannot add a cost twice.
+- **Guest errors:** a lost Codex or OpenAI outcome is always `charged=True`, so its token hold is kept.
+
+### Limitations found in review (not fixed, by decision)
+
+- **Speed on very large ledgers:** holds are now read from the whole ledger. On a 120,000-line test ledger one budget check took about 0.6 s. Correct, but slower for heavy users; an index is future work.
+- **Behaviour change:** an old interrupted reservation that used to age out after 32 days now reduces today's budget until `thrift-router reconcile` settles it.
+- **`batch_expired` rows are assumed to be free** from OpenAI's wording ("could not be executed"). This has not been checked against a real invoice.
+- **Proposed live check (needs Sukru's approval):** one OpenAI batch of 2 tiny requests on the cheapest configured model, cancelled straight after submission, then collected. Expected cost under $0.01, with `--max-usd 0.05`.
+
+### Verification (actual)
+
+| Check | Result |
+|---|---|
+| Full suite, `THRIFT_REQUIRE_READERS=1 python -m pytest -q -rs` (Linux, Python 3.13.18) | **657 passed, 0 failed, 0 skipped** |
+| Focused financial files (12 files) | 264 passed |
+| New review tests on the candidate before the fixes | 3 failed (R1 twice, R2), 4 passed |
+| Build, clean install, CLI and dashboard smoke, cross-platform CI | See the pull request; results are added below once they have run |
+
