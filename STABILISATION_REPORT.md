@@ -542,3 +542,17 @@ Sukru ran the prepared live check with a real OpenAI key in an isolated Thrift f
 
 **Still unverified:** a billed OpenAI call, a finished batch and a cancelled batch. The check must be repeated once the OpenAI project can make requests (the refusal reason will now be printed). The Codex fix has not been confirmed live.
 
+### Second live run (13 December 2026, 0.28.0b6 from the branch, Windows)
+
+| Check | What OpenAI did | Thrift's record | Result |
+|---|---|---|---|
+| Normal call | Answered | 74 tokens in, 76 out, $0.000045, settled | Matches the price table by hand |
+| Cut-off answer (`max_completion_tokens` reached) | Answered, incomplete | 97 in, 20 out, $0.000020, marked incomplete, failed its "complete" check | Matches by hand |
+| Batch A (2 prompts) | Accepted, in progress when checked | $0.0021 held, not spent | Waiting for OpenAI |
+| Batch B (cancelled straight away) | Accepted, "cancelling" when checked | $0.0021 held, not spent | Waiting for OpenAI |
+| Nexus review with ChatGPT through Codex | Codex ended with code 1 and nothing on stderr | Unknown use, hold kept, run paused, not resent | Safe, but the reason was shown as "no message" |
+
+**The Codex failure was not the approval policy.** Sukru reports that the ChatGPT plan had reached its five-hour usage limit. Thrift's accounting was safe, but its message was useless. Codex gives its reason as a JSON `error` or `turn.failed` event on stdout, and Thrift now shows that reason (`test_codex_reason_is_read_from_its_own_events`). The exact wording Codex prints for a usage limit has not been captured yet, so Thrift still records such a run as unknown use and does not treat it as free.
+
+**Still open:** collecting both batches once OpenAI finishes them, comparing the two billed calls with OpenAI's usage page, and one Codex run after the plan limit resets.
+

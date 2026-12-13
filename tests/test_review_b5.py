@@ -172,3 +172,16 @@ def test_the_report_never_shows_an_unmeasured_run_as_zero_tokens():
     t = Thrift(client=DemoClient())
     text = ledger.build_report(t.prices, t.config["budget"])
     assert "0 tokens  + 1 run with usage unknown" in text
+
+
+def test_codex_reason_is_read_from_its_own_events():
+    """Live finding: a ChatGPT usage limit ended Codex with code 1 and nothing on stderr, so Thrift said
+    "no message". Codex gives its reason as a JSON event; Thrift now shows it."""
+    from thrift_router import guests
+    out = ('{"type":"thread.started","thread_id":"t"}\n{"type":"turn.started"}\n'
+           '{"type":"error","message":"You have hit your usage limit.\\nTry again at 08:00."}\n'
+           '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}')
+    seen = guests.parse_codex(out)
+    assert seen["error"] == "You have hit your usage limit." and seen["dispatched"] and seen["usage"] is None
+    assert guests.parse_codex('{"type":"turn.started"}')["error"] is None
+    assert guests.parse_codex('{"type":"error","message":42}')["error"] is None
