@@ -491,7 +491,8 @@ class Run:
                 continue
             measured = not (call.get("usage_unknown") or call.get("outcome") in ("no_usage", "lost"))
             entry.update({"status": "done", "output": text, "cost_usd": call.get("cost_usd"),
-                          "model_id": call.get("model_id"), "usage_unknown": not measured,
+                          "model_id": call.get("model_id"), "usage_unknown": not measured, "done_at": _now(),
+                          "billing": "plan" if call.get("backend") in ("claude-code", "codex") else "api",
                           # the answer is kept and never sent again; how much it used stays unknown, never 0
                           "tokens": sum(call.get(k) or 0 for k in ("input_tokens", "output_tokens",
                                                                  "cache_creation_input_tokens",
@@ -814,6 +815,50 @@ def summary(w):
     return "\n".join(lines)
 
 
+def _seconds(start, end):
+    try:
+        return round((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds(), 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def view(w):
+    """What the dashboard shows for one run: who did each task, what it used, and how close the run is to its
+    limits. Read-only; it never changes the workspace."""
+    outside = list(w.get("guests") or [])
+    plan_run = w.get("backend") in ("claude-code", "codex")
+    tasks = []
+    for x in w.get("tasks", []):
+        model = x.get("model")
+        guest = model in outside
+        billing = x.get("billing") or ("plan" if plan_run and not guest else None)
+        if guest and not x.get("billing"):
+            billing = "plan" if (guests.settings().get(model) or {}).get("backend") == "codex" else "api"
+        tasks.append({"id": x["id"], "title": x.get("title"), "role": x.get("role"), "model": model,
+                      "model_id": x.get("model_id"), "provider": guests.GUESTS[model]["provider"] if guest else "Anthropic",
+                      "outside": guest, "status": x.get("status"), "cost_usd": x.get("cost_usd"),
+                      "usage_unknown": bool(x.get("usage_unknown")), "tokens": x.get("tokens"),
+                      "billing": billing, "seconds": _seconds(x.get("sent_at"), x.get("done_at")),
+                      "failures": [f.get("error") for f in x.get("failures", [])]})
+    lim = w.get("limits") or {}
+    spent, cap = w.get("spent_usd") or 0.0, lim.get("max_usd") or 0
+    result = w.get("result") or {}
+    return {
+        "tasks": tasks,
+        "spent_pct": min(100, round(100 * spent / cap)) if cap else 0,
+        "models_used": len(w.get("models_attempted", [])), "max_models": lim.get("max_models"),
+        "seconds": w.get("seconds"), "max_seconds": lim.get("max_seconds"),
+        "plan_note": ("Runs on your subscription: plan allowance is used, no API money is charged." if plan_run
+                      else "Runs on the API: every call is paid and reserved against your limit first."),
+        "checks": [{"name": c.get("name"), "status": c.get("status"), "reason": c.get("reason"),
+                    "required": c.get("required")} for c in result.get("checks", [])],
+        "verified": bool(w.get("checks")),
+        "outside": [guests.GUESTS[g]["label"] for g in outside if g in guests.GUESTS],
+        "privacy": guests.PRIVACY if outside else None,
+        "events": (w.get("events") or [])[-12:],
+    }
+
+
 # ------------------------------------------------------------------ proof, not promises
 
 def benchmark(t, spec, mode, max_usd=2.0, say=print):
@@ -837,8 +882,12 @@ def benchmark(t, spec, mode, max_usd=2.0, say=print):
                 res = checks.run_checks(w["result"]["answer"], specs, ctx)
                 w["result"]["verdict"] = checks.verdict(res)
             known = all(x.get("cost_usd") is not None for x in w["tasks"] if x.get("status") != "failed")
+            used = [x for x in w["tasks"] if x.get("status") != "failed"]
+            tokens_known = all(x.get("tokens") is not None for x in used)
             row[name] = {"verdict": (w.get("result") or {}).get("verdict", w["status"]),
                          "cost_usd": w["spent_usd"] if known else None, "cost_complete": known,
+                         "plan": w.get("backend") in ("claude-code", "codex"),
+                         "tokens": sum(x["tokens"] for x in used) if tokens_known else None,
                          "calls": sum(1 for x in w["tasks"] if x.get("status") != "failed"),
                          "seconds": w.get("seconds", 0)}
         rows.append(row)
@@ -848,16 +897,28 @@ def benchmark(t, spec, mode, max_usd=2.0, say=print):
 
 def compare(rows, mode):
     """A careful verdict. Five cases is a minimum for any claim, not proof of one."""
-    out = {"mode": mode, "cases": len(rows), "rows": rows,
-           "note": f"{len(rows)} case(s) are a small sample; no statistical confidence is claimed"}
+    # On a subscription nothing is charged in dollars, so plan tokens are what the two strategies are compared on
+    plan = bool(rows) and all(r[x].get("plan") for r in rows for x in ("solo", "nexus"))
+    unit = "tokens" if plan else "usd"
+    out = {"mode": mode, "cases": len(rows), "rows": rows, "unit": unit,
+           "note": f"{len(rows)} case(s) are a small sample; no statistical confidence is claimed"
+                   + ("; on your plan, use is compared in tokens, not dollars" if plan else "")}
     for name in ("solo", "nexus"):
         ok = sum(1 for r in rows if r[name]["verdict"] == "verified")
-        complete = all(r[name].get("cost_complete", r[name]["cost_usd"] is not None) for r in rows)
-        cost = round(sum(r[name]["cost_usd"] or 0 for r in rows), 6) if complete else None
-        out[name] = {"verified": ok, "cost_usd": cost, "cost_complete": complete,
+        if plan:
+            complete = all(r[name].get("tokens") is not None for r in rows)
+            cost = sum(r[name]["tokens"] for r in rows) if complete else None
+        else:
+            complete = all(r[name].get("cost_complete", r[name]["cost_usd"] is not None) for r in rows)
+            cost = round(sum(r[name]["cost_usd"] or 0 for r in rows), 6) if complete else None
+        out[name] = {"verified": ok, "cost_usd": None if plan else cost, "cost_complete": complete,
+                     "tokens": cost if plan else None, "used": cost,
                      "calls": sum(r[name]["calls"] for r in rows),
-                     "cost_per_verified": round(cost / ok, 6) if ok and cost is not None else None}
+                     "cost_per_verified": round(cost / ok, 6) if ok and cost is not None and not plan else None}
     s, n = out["solo"], out["nexus"]
+
+    def amount(v):
+        return f"{v:,} tokens" if plan else f"${v:.4f}"
 
     def finish(verdict, why):
         out["verdict"], out["why"] = verdict, why
@@ -872,17 +933,17 @@ def compare(rows, mode):
             return finish("better quality, cost incomplete", f"{n['verified']} verified against {s['verified']}, but "
                           "some costs are unknown, so cost can't be compared")
         return finish("incomplete accounting information", "some costs are unknown, so no cost comparison is made")
-    cheaper, dearer = n["cost_usd"] < s["cost_usd"], n["cost_usd"] > s["cost_usd"]
+    cheaper, dearer = n["used"] < s["used"], n["used"] > s["used"]
     if better and cheaper:
         return finish("better quality at lower cost", f"{n['verified']} verified against {s['verified']}")
     if better:
         return finish("better quality at higher cost", f"{n['verified']} verified against {s['verified']}, "
-                      f"costing ${n['cost_usd']:.4f} against ${s['cost_usd']:.4f}")
+                      f"using {amount(n['used'])} against {amount(s['used'])}")
     if same and cheaper:
         return finish("lower cost at equivalent quality", f"both verified {s['verified']}")
     if same:
         calls = ("and one model used fewer calls" if s["calls"] < n["calls"] else
                  "with the same number of calls" if s["calls"] == n["calls"] else "though Nexus used fewer calls")
         return finish("equivalent verified quality", f"both verified {s['verified']}, {calls}; one model is "
-                      "enough" + (" and cheaper" if dearer else ""))
+                      "enough" + (f" and used less ({amount(s['used'])} against {amount(n['used'])})" if dearer else ""))
     return finish("one model is better", f"one model verified {s['verified']} and {mode} verified {n['verified']}")

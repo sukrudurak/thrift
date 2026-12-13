@@ -111,6 +111,15 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
   main{padding:16px 12px 50px}.grid2,.grid3{grid-template-columns:1fr}.findings{grid-template-columns:1fr}
   .finding dl{grid-template-columns:84px 1fr}#chatbox{height:calc(100vh - 210px)}
 }
+.nx-meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:12px 0}
+.nx-meter{background:var(--soft);border-radius:11px;padding:10px 12px}.nx-meter b{display:block;font-size:18px}
+.nx-meter small{color:var(--muted)}.nx-bar{height:7px;background:var(--line);border-radius:99px;overflow:hidden;margin-top:6px}
+.nx-bar i{display:block;height:100%;background:var(--gold)}.nx-bar i.full{background:var(--bad)}
+.nx-who{display:inline-flex;align-items:center;gap:6px}.nx-dot{width:9px;height:9px;border-radius:50%;background:var(--sonnet)}
+.nx-dot.out{background:#10a37f}.nx-role{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.nx-flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0}.nx-step{border:1px solid var(--line);border-radius:10px;padding:5px 10px;font-size:13px;background:var(--panel)}
+.nx-step.out{border-color:#10a37f}.nx-arrow{color:var(--muted)}
+.nx-checks{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.nx-log{max-height:180px;overflow:auto;font-size:12.5px;background:var(--soft);border-radius:10px;padding:8px 12px;margin:0}
 #tab-nexus table{border-collapse:collapse;width:100%;margin:8px 0}#tab-nexus th,#tab-nexus td{text-align:left;padding:6px 12px;border-bottom:1px solid #e5e7eb}
 </style>
 </head>
@@ -168,9 +177,11 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
     <select id="nxMode" class="ghost"></select>
     <label>check <select id="nxCheck" class="ghost"><option value="">none</option><option>has_code</option><option>code_syntax</option><option>json</option><option>british_spelling</option></select></label>
     <label>limit $<input type="number" id="nxMax" value="0.5" min="0.01" step="0.25" style="width:80px"></label>
+    <label id="nxGuestBox" hidden title=""><input type="checkbox" id="nxWith"> ChatGPT reviews</label>
     <label id="nxPaidBox"><input type="checkbox" id="nxPaid"> I accept paid calls</label>
     <button class="primary" id="nxStart">Start</button>
   </div>
+  <p class="sub" id="nxGuestNote"></p>
   <div id="nxRuns"><div class="empty">No runs yet.</div></div>
   <div id="nxDetail"></div>
 </section>
@@ -226,30 +237,53 @@ let NX_OPEN = null, NX_TIMER = null;
 const nxPill = st => `<span class="pill ${st === "done" ? "p-none" : st === "running" ? "p-low-risk" : "p-test"}">${esc(st)}</span>`;
 async function loadNexus() {
   const {data} = await api("/api/nexus");
+  const keep = $("nxMode").value;
   $("nxMode").innerHTML = data.modes.map(m => `<option>${esc(m)}</option>`).join("");
+  if (keep) $("nxMode").value = keep;
   $("nxPaidBox").hidden = data.demo;
-  $("nxRuns").innerHTML = data.runs.length ? `<table><tr><th>Run</th><th>Task</th><th>Mode</th><th>Status</th><th>Spent or held</th><th>Tasks</th><th>Result</th></tr>` +
-    data.runs.map(r => `<tr class="nxrow" data-id="${esc(r.id)}" style="cursor:pointer"><td class="mono">${esc(r.id)}</td><td>${esc(r.goal)}</td><td>${esc(r.mode)}${r.mode_used ? " → " + esc(r.mode_used) : ""}</td><td>${nxPill(r.running ? "running" : r.status)}</td><td>${money(r.spent_usd)} of ${money(r.max_usd)}</td><td>${r.tasks}</td><td>${esc((r.verdict || "").replace("_", " "))}</td></tr>`).join("") + `</table>`
+  const gpt = (data.guests || []).find(g => g.name === "chatgpt");
+  $("nxGuestBox").hidden = !(gpt && gpt.on);
+  $("nxGuestBox").title = gpt ? gpt.about : "";
+  $("nxGuestNote").textContent = gpt && gpt.on ? "🌐 " + gpt.about + ". " + data.privacy
+    : "ChatGPT can join as an independent reviewer (off): thrift-router nexus guests enable chatgpt --via codex";
+  $("nxRuns").innerHTML = data.runs.length ? `<table><tr><th>Run</th><th>Task</th><th>Mode</th><th>Who</th><th>Status</th><th>Spent or held</th><th>Tasks</th><th>Result</th></tr>` +
+    data.runs.map(r => `<tr class="nxrow" data-id="${esc(r.id)}" style="cursor:pointer"><td class="mono">${esc(r.id)}</td><td>${esc(r.goal)}</td><td>${esc(r.mode)}${r.mode_used ? " → " + esc(r.mode_used) : ""}</td><td>Claude${(r.outside || []).length ? " + ChatGPT" : ""}</td><td>${nxPill(r.running ? "running" : r.status)}</td><td>${money(r.spent_usd)} of ${money(r.max_usd)}</td><td>${r.tasks}</td><td>${esc((r.verdict || "").replace("_", " "))}</td></tr>`).join("") + `</table>`
     : '<div class="empty">No runs yet. Start one above.</div>';
   document.querySelectorAll(".nxrow").forEach(tr => tr.onclick = () => openNexus(tr.dataset.id));
   if (NX_OPEN) openNexus(NX_OPEN, true);
 }
+const nxMeter = (label, value, sub, pct) => `<div class="nx-meter"><small>${esc(label)}</small><b>${value}</b><small>${esc(sub)}</small>${pct == null ? "" : `<div class="nx-bar"><i class="${pct >= 90 ? "full" : ""}" style="width:${Math.max(2, pct)}%"></i></div>`}</div>`;
+const nxCost = t => t.billing === "plan" ? "plan allowance" + (t.tokens != null ? ` · ${t.tokens.toLocaleString()} tokens` : " · usage unknown")
+  : t.cost_usd == null ? "unknown" : money(t.cost_usd) + (t.usage_unknown ? " · usage unknown" : t.tokens != null ? ` · ${t.tokens.toLocaleString()} tokens` : "");
 async function openNexus(id, quiet) {
   NX_OPEN = id;
   const {status, data} = await api("/api/nexus/run?id=" + encodeURIComponent(id));
   if (status !== 200) { $("nxDetail").innerHTML = `<div class="banner b-bad">${esc(data.error)}</div>`; return; }
-  const live = data.running;
-  const tasks = data.tasks.map(t => `<tr><td>${esc(t.title)}</td><td>${esc(t.model || "")}</td><td>${nxPill(t.status.replace("_", " "))}</td><td>${t.cost_usd == null ? "unknown" : money(t.cost_usd)}${t.usage_unknown && t.cost_usd != null ? " · usage unknown" : ""}</td></tr>`).join("");
+  const live = data.running, v = data.view;
+  const flow = v.tasks.map(t => `<span class="nx-step ${t.outside ? "out" : ""}"><span class="nx-role">${esc(t.role || "")}</span> ${esc(t.model || "")} ${t.status === "done" ? "✔" : t.status === "sent" ? "…" : "✖"}</span>`).join('<span class="nx-arrow">→</span>');
+  const tasks = v.tasks.map(t => `<tr><td>${esc(t.title)}<div class="nx-role">${esc(t.role || "")}</div></td><td><span class="nx-who"><span class="nx-dot ${t.outside ? "out" : ""}"></span>${esc(t.model || "")}</span><div class="sub">${esc(t.provider)}${t.model_id && t.model_id !== t.model ? " · " + esc(t.model_id) : ""}</div></td><td>${nxPill(String(t.status).replace("_", " "))}${t.failures.length ? `<div class="sub">${esc(t.failures.slice(-1)[0] || "")}</div>` : ""}</td><td>${esc(nxCost(t))}</td><td>${t.seconds == null ? "" : t.seconds + " s"}</td></tr>`).join("");
   const why = (data.decisions || []).map(d => `<li><b>${esc(d.choice)}</b>: ${esc(d.why)}</li>`).join("");
+  const checks = v.checks.map(c => `<span class="pill ${c.status === "passed" ? "p-none" : c.status === "failed" ? "p-test" : "p-low-risk"}" title="${esc(c.reason || "")}">${c.status === "passed" ? "✔" : c.status === "failed" ? "✖" : "•"} ${esc(c.name)}${c.required ? "" : " (optional)"}</span>`).join("");
   const unknown = data.tasks.some(t => t.status === "outcome_unknown");
+  const events = v.events.map(e => `${esc((e.at || "").slice(11, 19))}  ${esc(e.event)}`).join("\n");
   $("nxDetail").innerHTML = `<div class="card" style="margin-top:16px;padding:16px">
     <h3 class="mono">${esc(data.run_id)} ${nxPill(live ? "running" : data.status)}</h3>
     <p>${esc(data.goal)}</p>
-    <p class="sub">Spent or held ${money(data.spent_usd)} of ${money(data.limits.max_usd)} · models tried: ${esc((data.models_attempted || []).join(", ") || "none")}${data.stop_reason ? " · stopped because " + esc(data.stop_reason) : ""}</p>
-    <table><tr><th>Task</th><th>Model</th><th>Status</th><th>Cost</th></tr>${tasks}</table>
+    <p class="sub">${esc(v.plan_note)}${v.outside.length ? " · with " + esc(v.outside.join(", ")) + " as an outside model" : ""}</p>
+    <div class="nx-meters">
+      ${nxMeter("Spent or held", money(data.spent_usd), "of " + money(data.limits.max_usd), v.spent_pct)}
+      ${nxMeter("Models used", `${v.models_used} of ${v.max_models}`, (data.models_attempted || []).join(", ") || "none yet", v.max_models ? Math.round(100 * v.models_used / v.max_models) : null)}
+      ${nxMeter("Time", `${v.seconds ?? 0} s`, "limit " + (v.max_seconds ?? "?") + " s", v.max_seconds ? Math.round(100 * (v.seconds || 0) / v.max_seconds) : null)}
+      ${nxMeter("Mode", esc(data.mode_used || data.mode), data.mode_used && data.mode_used !== data.mode ? "chosen by auto" : "as asked", null)}
+    </div>
+    ${flow ? `<div class="nx-flow">${flow}</div>` : ""}
+    ${data.stop_reason ? `<div class="banner b-warn">⏸ Stopped because ${esc(data.stop_reason)}</div>` : ""}
+    <table><tr><th>Task</th><th>Model</th><th>Status</th><th>Used</th><th>Time</th></tr>${tasks}</table>
     ${why ? `<h4>Why each choice was made</h4><ul>${why}</ul>` : ""}
-    ${data.result ? `<h4>Result: ${esc(data.result.verdict.replace("_", " "))}</h4><div class="body">${md(data.result.answer)}</div>` : ""}
-    ${live && data.lines.length ? `<pre class="sub">${esc(data.lines.slice(-8).join("\n"))}</pre>` : ""}
+    ${data.result ? `<h4>Result: ${esc(data.result.verdict.replace("_", " "))}</h4>${checks ? `<div class="nx-checks">${checks}</div>` : `<p class="sub">No checks were given, so nothing could be verified.</p>`}<div class="body">${md(data.result.answer)}</div>` : ""}
+    ${v.privacy ? `<p class="sub">🌐 ${esc(v.privacy)}</p>` : ""}
+    ${events ? `<details ${live ? "open" : ""}><summary>What happened</summary><pre class="nx-log">${events}</pre></details>` : ""}
+    ${live && data.lines.length ? `<pre class="nx-log">${esc(data.lines.slice(-8).join("\n"))}</pre>` : ""}
     <div class="toolbar">
       ${live ? '<button data-nx="pause">⏸ Pause</button><button data-nx="stop">⏹ Stop</button>' : ""}
       ${!live && data.status !== "done" ? '<button class="primary" data-nx="resume">▶ Resume</button>' : ""}
@@ -269,7 +303,8 @@ const alertNexus = msg => { $("nxDetail").innerHTML = `<div class="banner b-bad"
 $("nxStart").onclick = async () => {
   const check = $("nxCheck").value;
   const {status, data} = await api("/api/nexus/start", {goal: $("nxGoal").value, mode: $("nxMode").value,
-    checks: check ? [check] : [], max_usd: Number($("nxMax").value), accept_paid: $("nxPaid").checked});
+    checks: check ? [check] : [], max_usd: Number($("nxMax").value), accept_paid: $("nxPaid").checked,
+    with: !$("nxGuestBox").hidden && $("nxWith").checked ? ["chatgpt"] : []});
   if (status !== 200) return alertNexus(data.error);
   NX_OPEN = data.id; setTimeout(loadNexus, 400);
 };

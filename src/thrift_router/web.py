@@ -73,7 +73,8 @@ def _nexus_brief(w, state):
     return {"id": w["run_id"], "goal": w["goal"][:120], "mode": w["mode"], "mode_used": w.get("mode_used"),
             "status": w["status"], "spent_usd": w.get("spent_usd"), "max_usd": w["limits"]["max_usd"],
             "tasks": len(w.get("tasks", [])), "verdict": (w.get("result") or {}).get("verdict"),
-            "started_at": w.get("started_at"), "running": bool(live.get("thread") and live["thread"].is_alive())}
+            "started_at": w.get("started_at"), "running": bool(live.get("thread") and live["thread"].is_alive()),
+            "outside": list(w.get("guests") or []), "backend": w.get("backend")}
 
 
 PAID_WAIT = 2.0  # seconds a request waits for another paid action on this page before it is told to try later
@@ -156,15 +157,21 @@ def make_handler(thrift, port, project_dir=None):
                                                    "held": thrift.books.held_reservations()}))
             if url.path == "/api/nexus":
                 from . import nexus
+                cfg = thrift.config
+                outside = [{"name": g, "label": v["label"], "on": nexus.guests.enabled(g, cfg),
+                            "about": nexus.guests.describe(g, cfg)} for g, v in nexus.guests.GUESTS.items()]
                 return self._send(200, _json_safe({"runs": [_nexus_brief(w, state) for w in nexus.runs()[:30]],
-                                                   "demo": thrift.demo, "modes": list(nexus.MODES)}))
+                                                   "demo": thrift.demo, "modes": list(nexus.MODES),
+                                                   "guests": outside, "privacy": nexus.guests.PRIVACY,
+                                                   "backend": getattr(thrift, "backend", "api")}))
             if url.path == "/api/nexus/run":
                 from . import nexus
                 w = nexus.load(query.get("id", [""])[0])
                 if not w:
                     return self._send(404, {"error": "No Nexus run with that id."})
                 live = state["nexus"].get(w["run_id"]) or {}
-                return self._send(200, _json_safe({**w, "summary": nexus.summary(w), "lines": live.get("lines", [])[-60:],
+                return self._send(200, _json_safe({**w, "summary": nexus.summary(w), "view": nexus.view(w),
+                                                   "lines": live.get("lines", [])[-60:],
                                                    "running": bool(live.get("thread") and live["thread"].is_alive())}))
             if url.path == "/api/audit-report":
                 # serve a saved audit report (only files inside the Thrift audits folder)
@@ -397,9 +404,12 @@ def make_handler(thrift, port, project_dir=None):
                     checks_ = [c for c in (body.get("checks") or []) if isinstance(c, str)][:10]
                     limits = {"max_usd": float(body.get("max_usd") or nexus.LIMITS["max_usd"]),
                               "max_rounds": int(body.get("rounds") or nexus.LIMITS["max_rounds"])}
+                    outside = [g for g in (body.get("with") or []) if isinstance(g, str)][:3]
+                    if outside:  # each outside model counts towards the model limit, so leave room for Claude
+                        limits["max_models"] = max(nexus.LIMITS["max_models"], len(outside) + 1)
                     run = nexus.Run(mine, goal, str(body.get("mode") or "auto"), limits=limits, check_names=checks_,
                                     required=checks_, requirements=str(body.get("requirements") or ""),
-                                    say=lines.append)
+                                    say=lines.append, with_guests=outside)
                 else:
                     w = nexus.load(str(body.get("id", "")))
                     if not w:
