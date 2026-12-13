@@ -357,7 +357,7 @@ class Thrift:
             amount, basis, rate_kind = 0.0, f"not bounded: {err}", "unbounded"
 
         sender = self.client
-        if once and hasattr(self.client, "with_options"):
+        if hasattr(self.client, "with_options"):
             sender = self.client.with_options(max_retries=0)
         if timeout and hasattr(sender, "with_options"):
             sender = sender.with_options(timeout=max(1.0, float(timeout)))
@@ -459,11 +459,11 @@ class Thrift:
 
     TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
-    def subscription_tokens_today(self):
+    def subscription_tokens_today(self, backend=None):
         """Tokens used today on the subscription, plus runs reserved but not finished (or lost)."""
         today = ledger._now().date().isoformat()
         rows = [e for e in ledger._raw(2) if str(e.get("time", "")).startswith(today)]
-        backend = "codex" if self.backend == "codex" else "claude-code"
+        backend = backend or ("codex" if self.backend == "codex" else "claude-code")
         rows = [e for e in rows if e.get("kind") != "token_reserve" or e.get("backend", "claude-code") == backend]
         done = {e.get("token_res_id") for e in rows if e.get("kind") == "token_release" or
                 (e.get("kind") == "call" and e.get("backend") == backend
@@ -969,7 +969,7 @@ class Thrift:
         res_id = self.budget.reserve(op, round(total, 6), f"{len(requests)} batch item(s), upper bound "
                                      f"({'; '.join(sorted(bases)) or 'unbounded'})", allow_over_budget)
         local_ref = new_id("batchref")  # usable even if the provider never returns a batch id
-        record = {"id": None, "local_ref": local_ref, "status": "submitting", "op_id": op.op_id, "res_id": res_id,
+        record = {"id": None, "ledger_name": self.ledger_name, "local_ref": local_ref, "status": "submitting", "op_id": op.op_id, "res_id": res_id,
                   "reserved_usd": round(total, 6),
                   "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                   "mode": mode, "step": rung["step"], "task_type": task_type, "effort": effort, "model": model,
@@ -980,72 +980,101 @@ class Thrift:
         folder = paths.data_dir() / "batches"
         folder.mkdir(exist_ok=True)
         ref_file = folder / f"{local_ref}.json"
-        ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        with paths.named_lock(local_ref):
+            paths.atomic_write_text(ref_file, json.dumps(record, indent=2))
 
-        # Batch creation has no provider idempotency key, so a repeat could create a second batch.
-        # Thrift never retries it and turns off the SDK's own automatic retries for this request.
-        sender = self.client.with_options(max_retries=0) if hasattr(self.client, "with_options") else self.client
-        try:
-            batch = sender.messages.batches.create(requests=requests)
-        except Exception as err:
-            code = _status_code(err)
-            if code is not None and 400 <= code < 500 and code not in (408, 409):
-                # a definite rejection (bad request, auth, rate limit...): nothing was accepted
-                self.budget.settle(res_id, "released", 0.0)
-                record.update(status="rejected", reason=f"{type(err).__name__} {code}: {str(err)[:200]}")
-                ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id,
-                              "res_id": res_id, "outcome": "rejected", "reason": record["reason"]})
-                ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
-                raise
-            # timeout, lost connection or server error: the provider may have accepted the batch
-            reason = f"{type(err).__name__}{f' {code}' if code else ''}: {str(err)[:200]}"
-            with locked():
-                self.budget.settle(res_id, "unknown")
-                ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id,
-                              "res_id": res_id, "outcome": "unknown", "reserved_usd": round(total, 6),
-                              "reason": reason})
-            record.update(status="submission_outcome_unknown", reason=reason)
-            ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            raise BatchSubmissionUnknown(
-                f"The batch may or may not have been accepted ({reason}). Its reserved upper bound of "
-                f"${total:.4f} stays held against your budget; this is not confirmed spending. Local reference: "
-                f"{local_ref}. Check your batches in the provider console, then run "
-                f"'thrift-router batch-resolve {local_ref} --batch-id <id>' or '... --not-accepted'.") from err
-        record.update(id=batch.id, status="submitted")
-        if getattr(batch, "input_file_id", None):
-            record["input_file_id"] = batch.input_file_id  # deleted from the provider after collection
-        ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id, "res_id": res_id,
-                      "outcome": "accepted", "batch_id": batch.id})
-        ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
-        (folder / f"{batch.id}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
-        return batch.id
+            # Batch creation has no provider idempotency key, so a repeat could create a second batch.
+            # Thrift never retries it and turns off the SDK's own automatic retries for this request.
+            sender = self.client.with_options(max_retries=0) if hasattr(self.client, "with_options") else self.client
+            try:
+                batch = sender.messages.batches.create(requests=requests)
+            except Exception as err:
+                code = _status_code(err)
+                if code is not None and 400 <= code < 500 and code not in (408, 409):
+                    # a definite rejection (bad request, auth, rate limit...): nothing was accepted
+                    self.budget.settle(res_id, "released", 0.0)
+                    record.update(status="rejected", reason=f"{type(err).__name__} {code}: {str(err)[:200]}")
+                    ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id,
+                                  "res_id": res_id, "outcome": "rejected", "reason": record["reason"]})
+                    paths.atomic_write_text(ref_file, json.dumps(record, indent=2))
+                    raise
+                # timeout, lost connection or server error: the provider may have accepted the batch
+                reason = f"{type(err).__name__}{f' {code}' if code else ''}: {str(err)[:200]}"
+                with locked():
+                    self.budget.settle(res_id, "unknown")
+                    ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id,
+                                  "res_id": res_id, "outcome": "unknown", "reserved_usd": round(total, 6),
+                                  "reason": reason})
+                record.update(status="submission_outcome_unknown", reason=reason)
+                paths.atomic_write_text(ref_file, json.dumps(record, indent=2))
+                raise BatchSubmissionUnknown(
+                    f"The batch may or may not have been accepted ({reason}). Its reserved upper bound of "
+                    f"${total:.4f} stays held against your budget; this is not confirmed spending. Local reference: "
+                    f"{local_ref}. Check your batches in the provider console, then run "
+                    f"'thrift-router batch-resolve {local_ref} --batch-id <id>' or '... --not-accepted'.") from err
+            record.update(id=batch.id, status="submitted")
+            if getattr(batch, "input_file_id", None):
+                record["input_file_id"] = batch.input_file_id  # deleted from the provider after collection
+            ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": op.op_id, "res_id": res_id,
+                          "outcome": "accepted", "batch_id": batch.id})
+            paths.atomic_write_text(folder / f"{batch.id}.json", json.dumps(record, indent=2))
+            paths.atomic_write_text(ref_file, json.dumps(record, indent=2))
+            return batch.id
+
+    def _check_batch_owner(self, record):
+        if record.get("backend", "api") != self.backend:
+            raise ValueError("Select the backend that submitted this batch.")
+        owner = record.get("ledger_name")
+        if owner is None and record.get("res_id"):
+            if any(row.get("kind") == "reserve" and row.get("res_id") == record["res_id"]
+                   for row in ledger._raw()):
+                return
+        if owner != self.ledger_name:
+            raise ValueError("Select the ledger that submitted this batch.")
 
     def batch_resolve(self, local_ref, batch_id=None, not_accepted=False):
         """
         Settle a batch whose submission outcome was unknown, after checking the provider yourself:
         attach the batch id it really received, or confirm it was not accepted (releases the reservation).
         """
+        if not re.fullmatch(r"batchref_[0-9a-f]+", local_ref):
+            raise ValueError("Invalid local batch reference.")
+        if batch_id and not re.fullmatch(r"[A-Za-z0-9_-]+", batch_id):
+            raise ValueError("Invalid provider batch id.")
         folder = paths.data_dir() / "batches"
         ref_file = folder / f"{local_ref}.json"
         if not ref_file.exists():
             raise ValueError(f"Unknown local reference: {local_ref}")
-        record = json.loads(ref_file.read_text(encoding="utf-8"))
-        if record.get("status") != "submission_outcome_unknown":
-            raise ValueError(f"{local_ref} is not waiting for a decision (status: {record.get('status')}).")
-        if not_accepted == bool(batch_id):
-            raise ValueError("Give either a batch id or --not-accepted.")
-        if not_accepted:
-            self.budget.settle(record["res_id"], "released", 0.0, evidence="you confirmed the batch was not accepted")
-            record.update(status="not_accepted")
-            ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": record["op_id"],
-                          "res_id": record["res_id"], "outcome": "not accepted (confirmed by user)"})
-        else:
-            record.update(id=batch_id, status="submitted")
-            ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": record["op_id"],
-                          "res_id": record["res_id"], "outcome": "accepted (confirmed by user)", "batch_id": batch_id})
-            (folder / f"{batch_id}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
-        ref_file.write_text(json.dumps(record, indent=2), encoding="utf-8")
-        return record
+        with paths.named_lock(ref_file.stem), paths.named_lock("batch-resolve"):
+            record = json.loads(ref_file.read_text(encoding="utf-8"))
+            self._check_batch_owner(record)
+            if record.get("status") not in ("submitting", "submission_outcome_unknown"):
+                raise ValueError(f"{local_ref} is not waiting for a decision (status: {record.get('status')}).")
+            if not_accepted == bool(batch_id):
+                raise ValueError("Give either a batch id or --not-accepted.")
+            previous = [e for e in ledger._raw() if e.get("kind") == "batch_submission"
+                        and e.get("res_id") == record["res_id"]]
+            if any(e.get("batch_id") and e["batch_id"] != batch_id for e in previous):
+                raise ValueError("A different outcome is already recorded for this batch.")
+            if batch_id:
+                destination = folder / f"{batch_id}.json"
+                if destination.exists() and json.loads(paths.read_text_shared(destination)).get("res_id") != record["res_id"]:
+                    raise ValueError("That batch id already belongs to another reservation.")
+                final = ledger.latest_settle(record["res_id"])
+                if final and final.get("status") == "released":
+                    raise ValueError("This reservation was already released.")
+            if not_accepted:
+                self.budget.settle(record["res_id"], "released", 0.0, evidence="you confirmed the batch was not accepted")
+                record.update(status="not_accepted")
+                ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": record["op_id"],
+                              "res_id": record["res_id"], "outcome": "not accepted (confirmed by user)"})
+            else:
+                record.update(id=batch_id, status="submitted")
+                ledger.write({"kind": "batch_submission", "local_ref": local_ref, "op_id": record["op_id"],
+                              "res_id": record["res_id"], "outcome": "accepted (confirmed by user)", "batch_id": batch_id})
+                paths.atomic_write_text(folder / f"{batch_id}.json", json.dumps(record, indent=2))
+            paths.atomic_write_text(ref_file, json.dumps(record, indent=2))
+            return record
 
     def _need_api(self):
         if self.backend == "codex":
@@ -1071,17 +1100,15 @@ class Thrift:
         if not record_file.exists():
             raise ValueError(f"Unknown batch: {batch_id}")
         record = json.loads(record_file.read_text(encoding="utf-8"))
-        if record.get("backend", "api") != self.backend:
-            raise ValueError("Select the backend that submitted this batch.")
+        self._check_batch_owner(record)
         if self.batch_status(batch_id)["status"] != "ended":
             return None
         entries = list(self.client.messages.batches.results(batch_id))  # network first, then lock briefly
+        ids = [entry.custom_id for entry in entries]
+        if len(set(ids)) != len(ids) or set(ids) - set(record["items"]):
+            raise ValueError("The batch results don't match what was sent. The reservation stays held.")
         if self.backend == "openai":
             final = self.client.messages.batches.retrieve(batch_id).final_status
-            ids = [entry.custom_id for entry in entries]
-            unknown = set(ids) - set(record["items"])
-            if len(set(ids)) != len(ids) or unknown:
-                raise ValueError("The batch results don't match what was sent. The reservation stays held.")
             missing = set(record["items"]) - set(ids)
             if missing and final == "completed":
                 raise ValueError("OpenAI says the batch completed, but some results are missing. The reservation "
@@ -1090,10 +1117,15 @@ class Thrift:
             # for that work: the rest were not run, so they are recorded as not charged and the hold is released
             entries += [SimpleNamespace(custom_id=m, result=SimpleNamespace(type=f"not run, batch {final}"))
                         for m in sorted(missing)]
-            if any(e.result.type == "succeeded" and getattr(e.result.message, "usage", None) is None
-                   for e in entries):
-                raise ValueError("A batch answer came back without usable usage figures, so its cost can't be "
-                                 "recorded. The reservation stays held.")
+        elif set(ids) != set(record["items"]):
+            raise ValueError("The batch has missing results. The reservation stays held.")
+        for entry in entries:
+            if entry.result.type == "succeeded":
+                if trusted_usage(getattr(entry.result.message, "usage", None)) is None:
+                    raise ValueError("A batch answer came back without usable usage figures. The reservation stays held.")
+            elif entry.result.type not in ("errored", "expired", "canceled") and not (
+                    self.backend == "openai" and entry.custom_id in missing):
+                raise ValueError("Unrecognised batch result. The reservation stays held.")
         out = Path(out_dir or f"thrift-batch-{batch_id[-8:]}")
         out.mkdir(parents=True, exist_ok=True)
         ctx = {"threshold": self.config["confidence_threshold"], "run_code": self.config["run_code"]}
@@ -1120,8 +1152,7 @@ class Thrift:
                 message = entry.result.message
                 text = "".join(b.text for b in message.content if getattr(b, "type", "") == "text")
                 answer, ctx["confidence"] = checks.split_confidence(text)
-                usage = {k: getattr(message.usage, k, 0) or 0 for k in
-                         ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+                usage = trusted_usage(message.usage)
                 priced = price_usage(usage, model, record.get("batch_prices", self.prices), batch=True)
                 cost = priced["cost"]
                 row["cost_usd"] = cost
@@ -1148,10 +1179,11 @@ class Thrift:
                 row["saved_to"] = filetools.save_answer(answer, out / f"{entry.custom_id}_{safe}.md")
                 rows.append(row)
             # once every item is recorded, the batch's reservation is no longer needed
-            recorded_now = ledger.recorded_batch_items(batch_id)
+            priced_items = {e.get("custom_id") for e in ledger._raw() if e.get("kind") == "call"
+                            and e.get("batch_id") == batch_id and e.get("cost_usd") is not None}
             latest = ledger.latest_settle(record.get("res_id"))
             already_released = latest is not None and latest.get("status") == "released"
-            if record.get("res_id") and not already_released and set(record["items"]) <= recorded_now:
+            if record.get("res_id") and not already_released and set(record["items"]) <= priced_items:
                 self.budget.settle(record["res_id"], "released",  # the items now carry their own costs
                                    evidence="every batch item is recorded with its own cost")
         if self.backend == "openai" and set(record["items"]) <= ledger.recorded_batch_items(batch_id):

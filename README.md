@@ -1,6 +1,6 @@
 # 🪙 Thrift
 
-**0.28 beta · [Using Claude, GPT or both](docs/openai.md)**
+**0.28 beta (0.28.0b5) · [Using Claude, GPT or both](docs/openai.md)**
 
 One provider is enough. Claude is the default. With just an OpenAI API key, choose GPT once with `thrift-router providers --use openai` (or `--backend openai`): Thrift never switches to a paid provider by itself. Subscriptions use explicit `--backend claude-code` or `--backend codex`. The benchmark option `--providers both` sends every input to both APIs and shares one spending limit.
 
@@ -195,6 +195,8 @@ Each reservation is settled once: repeating the same settlement does nothing, an
 - The ladder is **Sonnet (high effort) → Opus (medium) → Fable (low)**, using the newest model in each family. Thrift does **not** test every model for every request.
 - A **mode** (`code`, `debug`, `review`, ...) or the **learning log** can start higher immediately. Learning only uses results that passed their required checks or that you marked as accepted (`thrift-router feedback <request id> good|bad`).
 - A failed **required check** gets one retry with the same model when it can usually fix it, otherwise the request moves up. When there are no required checks, low self-reported confidence can move it up, but the result is reported as unverified.
+
+Nexus status and the dashboard report subscription, API and mixed billing from saved tasks. Older guest tasks without a billing record show unknown. Direct Codex calls and Nexus guest turns share the configured daily Codex token cap.
 
 ## ✅ Checks you can trust
 

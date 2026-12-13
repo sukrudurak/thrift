@@ -110,3 +110,54 @@ def test_server_error_is_treated_as_uncertain():
     with pytest.raises(BatchSubmissionUnknown):
         t.batch_submit(ITEMS, mode="write")
     assert ledger.held_reservations()[0]["status"] == "batch submission outcome unknown"
+
+
+@pytest.mark.parametrize("usage", [None, {}, {"input_tokens": 10}, {"input_tokens": True, "output_tokens": 2}])
+def test_batch_accounting_requires_complete_trusted_usage(tmp_path, usage):
+    client = DemoClient()
+    t = Thrift(client=client)
+    batch = t.batch_submit(["one", "two"])
+    results = list(client.messages.batches.results(batch))
+    results[-1].result.message.usage = usage
+    client.messages.batches.results = lambda _: iter(results)
+    hold = entries("reserve")[0]["amount_usd"]
+    with pytest.raises(ValueError, match="usable usage"):
+        t.batch_collect(batch, tmp_path)
+    assert not entries("call") and not entries("settle")
+    assert ledger.spend_summary()["today"] == hold > 0
+
+
+def test_demo_batch_cannot_be_collected_into_live_ledger(tmp_path):
+    demo = Thrift(demo=True)
+    batch = demo.batch_submit(["offline fixture"])
+    live = Thrift(client=DemoClient())
+    with pytest.raises(ValueError, match="ledger"):
+        live.batch_collect(batch, tmp_path)
+    assert not ledger.Books(ledger.LIVE_LEDGER).read_all()
+    demo.batch_collect(batch, tmp_path)
+    assert not demo.budget.ledger.held_reservations()
+
+
+def test_interrupted_batch_can_be_attached_after_restart_without_resubmission(tmp_path, data_dir):
+    class Interrupted(BaseException):
+        pass
+
+    client = DemoClient()
+    create = client.messages.batches.create
+    accepted = []
+
+    def interrupted(requests):
+        accepted.append(create(requests).id)
+        raise Interrupted()
+
+    client.messages.batches.create = interrupted
+    with pytest.raises(Interrupted):
+        Thrift(client=client).batch_submit(["offline fixture"])
+    ref = next((data_dir / "batches").glob("batchref_*.json")).stem
+    fresh = Thrift(client=client)
+    assert len(accepted) == 1 and ledger.spend_summary()["today"] > 0
+    fresh.batch_resolve(ref, batch_id=accepted[0])
+    fresh.batch_collect(accepted[0], tmp_path)
+    fresh.batch_collect(accepted[0], tmp_path)
+    assert len(accepted) == len(entries("call")) == len(entries("settle")) == 1
+    assert ledger.spend_summary()["today"] == entries("call")[0]["cost_usd"]

@@ -133,6 +133,8 @@ def write(entry):
                 if f.read(1) != b"\n":
                     f.write(b"\n")
             f.write((json.dumps(entry, default=str) + "\n").encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
     if entry.get("kind") in ("reserve", "token_reserve"):
         RESERVATIONS_WRITTEN += 1  # in this process: a request was about to be sent
     if entry.get("kind") == "call" and entry.get("cost_usd"):
@@ -185,11 +187,13 @@ def relabel_last_call(role):
 
 # ---------------------------------------------------------------- spending
 
-def _committed(entries):
+def _committed(entries, period=""):
     """
     Money committed: known call costs, plus reservations that are still open
     (in flight) or whose outcome is unknown (a lost response may have been charged).
     """
+    recorded = {e["res_id"]: e["cost_usd"] for e in entries if e.get("kind") == "call"
+                and e.get("res_id") and e.get("cost_usd") is not None}
     settled = {}
     for e in entries:
         if e.get("kind") == "settle":
@@ -197,16 +201,15 @@ def _committed(entries):
     total = 0.0
     for e in entries:
         kind = e.get("kind")
-        if kind == "call" and e.get("cost_usd") is not None:
+        if kind == "call" and e.get("cost_usd") is not None and e["time"].startswith(period):
             total += e["cost_usd"]
         elif kind == "reserve":
             s = settled.get(e["res_id"])
             if s is None or s.get("status") == "unknown":
                 total += e["amount_usd"]          # in flight, or a lost response: keep the full upper bound
-            elif s.get("status") in ("bounded", "reconciled"):
-                # real usage priced at a configured ceiling (an upper bound), or an unknown outcome settled later
-                # from a reliable figure (its call entry still says unknown, so the figure is counted here)
-                total += s.get("actual_usd") or 0
+            elif s.get("status") in ("settled", "bounded", "reconciled") and s["time"].startswith(period):
+                # The process may have stopped between writing the settlement and the call.
+                total += max(0, (s.get("actual_usd") or 0) - recorded.get(e["res_id"], 0))
     return total
 
 
@@ -214,16 +217,15 @@ def spend_summary():
     """Money spent or reserved today and this month, and Fable calls today."""
     now = _now()
     today, month = now.date().isoformat(), now.strftime("%Y-%m")
-    entries = _raw(days=32)
+    entries = _raw()  # a hold is outstanding until settlement, even after a calendar boundary
     return {
-        "today": round(_committed([e for e in entries if e["time"].startswith(today)]), 6),
-        "month": round(_committed([e for e in entries if e["time"].startswith(month)]), 6),
+        "today": round(_committed(entries, today), 6),
+        "month": round(_committed(entries, month), 6),
         "fable_today": sum(1 for e in entries if e.get("kind") == "call" and e["time"].startswith(today)
                            and e.get("line") == "fable"),
         "unknown_calls_month": sum(1 for e in entries if e.get("kind") == "call" and e["time"].startswith(month)
                                    and e.get("cost_usd") is None),
-        "held_month": round(sum(h["amount_usd"] for h in held_reservations()
-                                if h["time"].startswith(month)), 6),
+        "held_month": round(sum(h["amount_usd"] for h in held_reservations()), 6),
     }
 
 
@@ -238,7 +240,7 @@ def op_rows(op_ids, entries=None):
 
 
 def op_committed(op_id):
-    return _committed(op_rows([op_id], _raw(days=32)))
+    return _committed(op_rows([op_id]))
 
 
 def latest_settle(res_id):
@@ -249,7 +251,7 @@ def latest_settle(res_id):
     return found
 
 
-def held_reservations(days=32):
+def held_reservations(days=None):
     """
     Money held but not confirmed as spent: calls in flight, lost responses and
     batches whose submission outcome is unknown. Each is an upper bound.
@@ -446,7 +448,7 @@ def report_data(prices, budget, days=7):
         "subscription": subscription,
         "outside": _outside(calls),
         "provider_reported_cost": round(reported, 6), "estimated_cost": round(estimated, 6),
-        "calculated_cost": round(total - reported - estimated, 6), "held": held_reservations(days),
+        "calculated_cost": round(total - reported - estimated, 6), "held": held_reservations(),
         "unknown_cost_calls": len(unknown), "cost_source": "calculated from returned token usage and configured prices",
         "pricing_version": prices.get("_version", "unversioned"),
         "tokens": sum(e.get("input_tokens", 0) + e.get("output_tokens", 0) + e.get("cache_creation_input_tokens", 0)

@@ -63,28 +63,14 @@ def check_codex():
 
 
 def codex_call(t, op, model, system, messages, role, step, task_type, timeout, extra, limit, allow_over):
-    from . import ledger
-    from .accounting import BudgetExceeded, locked, new_id
     from .openai_api import _text
     prompt = "\n\n".join(m["role"] + ": " + _text(m["content"]) for m in messages)
-    token_id = new_id("tok")
-    cap = int(t.config.get("codex_max_tokens_per_day", 1_000_000))
-    # Codex adds its own instructions and tool descriptions to every run, often thousands of tokens
-    overhead = int(t.config.get("codex_overhead_tokens", 20_000))
-    hold = len((system + prompt).encode()) + overhead + limit
-    with locked():
-        if not allow_over and t.subscription_tokens_today() + hold > cap:
-            raise BudgetExceeded("The daily Codex token cap would be exceeded.")
-        ledger.write(dict(kind="token_reserve", backend="codex", token_res_id=token_id,
-                          op_id=op.op_id, tokens=hold))
-    base = {**(extra or {}), "token_res_id": token_id, "kind": "call", "role": role, "step": step, "op_id": op.op_id,
+    base = {**(extra or {}), "kind": "call", "role": role, "step": step, "op_id": op.op_id,
             "task_type": task_type, "line": model["line"], "effort": None}
     try:
-        return guests._call_codex(t, op, {"model": None if model["id"] == "codex-default" else model["id"]},
-                                  base, system, prompt, timeout, None)
+        return guests.reserved_codex_call(t, op, {"model": None if model["id"] == "codex-default" else model["id"]},
+                                  base, system, prompt, timeout, None, limit, allow_over)
     except guests.GuestError as exc:
-        if not exc.charged:
-            ledger.write(dict(kind="token_release", token_res_id=token_id))
         raise ValueError(str(exc)) from exc
 
 

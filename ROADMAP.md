@@ -4,7 +4,8 @@ Planned work. Nothing here is released yet. Item numbers stay fixed. The actual 
 
 **Principle:** Thrift never relies on other providers, services or third-party tools. Features are built our own way. Other projects may inspire ideas, but Thrift does not use them. The one planned exception is Thrift Nexus stage B (item 19): other AI providers may later join as optional participants, off by default and with a privacy warning. Claude always works on its own. Since 0.28 (beta) the OpenAI API and the Codex CLI can also be chosen as a backend, but only when you choose it; Claude stays the default.
 
-> **0.28.0b2 (12 December 2026, not released):** every finding of the OpenAI integration review (docs/OPENAI_INTEGRATION_REVIEW.md) is fixed and tested offline: no automatic paid provider, incomplete answers kept and marked, long-context tariffs, batch end states, hermetic Codex runs, provider-scoped notes and memory, and evidence rules for cross-provider savings. Still to do: a live trial with a real OpenAI key and a real ChatGPT sign-in.
+> **0.28.0b5 (pre-release, 13 December 2026).** This update builds on the 0.28.0b4 dashboard. It covers historical Nexus billing, shared Codex allowance, batch accounting and restart recovery. See the stabilisation report for offline verification and release gates. The 0.28.0b2 OpenAI integration fixes are included. Production use with a paid OpenAI account still needs live validation.
+
 
 ## 🚀 First release (build order and acceptance checks)
 

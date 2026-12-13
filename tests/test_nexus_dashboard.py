@@ -48,14 +48,14 @@ def test_an_outside_review_shows_its_provider_plan_use_and_the_privacy_note(monk
          "tasks": [{"id": "build", "title": "build by sonnet", "role": "build", "model": "sonnet", "status": "done",
                     "tokens": 900, "sent_at": "2026-12-13T00:00:00+00:00", "done_at": "2026-12-13T00:00:12+00:00"},
                    {"id": "review", "title": "review by chatgpt", "role": "review", "model": "chatgpt",
-                    "status": "done", "tokens": None, "usage_unknown": True}],
+                    "status": "done", "billing": "plan", "tokens": None, "usage_unknown": True}],
          "result": {"verdict": "verified", "checks": [{"name": "code_syntax", "status": "passed", "required": True}]}}
     v = nexus.view(w)
     build, review = v["tasks"]
     assert build["provider"] == "Anthropic" and build["billing"] == "plan" and build["seconds"] == 12.0
     assert review["provider"] == "OpenAI" and review["outside"] and review["billing"] == "plan"
     assert review["usage_unknown"] and review["seconds"] is None
-    assert v["outside"] == ["ChatGPT"] and "OpenAI" in v["privacy"] and "no API money" in v["plan_note"]
+    assert v["outside"] == ["ChatGPT"] and "OpenAI" in v["privacy"] and "no api money" in v["plan_note"].lower()
     assert v["spent_pct"] == 0 and v["models_used"] == 2
 
 
@@ -94,3 +94,34 @@ def test_api_runs_are_still_compared_in_dollars():
         r["solo"]["cost_usd"], r["nexus"]["cost_usd"] = 0.01, 0.03
     out = nexus.compare(rows, "review")
     assert out["unit"] == "usd" and out["solo"]["cost_usd"] == 0.05 and "$0.0500" in out["why"]
+
+
+def test_historical_billing_in_dashboard_and_cli(server, monkeypatch):
+    from thrift_router import paths
+    import json
+    import subprocess
+    import sys
+
+    base, _ = server
+    rid = "nx-abcdef"
+    file = nexus.folder() / rid / "workspace.json"
+    monkeypatch.setattr(guests, "settings", lambda *a: {"chatgpt": {"backend": "codex"}})
+    for primary, guest, expected in [
+        ("claude-code", "api", "both subscription allowance and API billing"),
+        ("api", "plan", "both subscription allowance and API billing"),
+        ("api", "api", "uses API billing"),
+        ("claude-code", "plan", "No API money is charged"),
+        ("claude-code", None, "Billing is unknown"),
+    ]:
+        w = {"run_id": rid, "backend": primary, "status": "done", "goal": "offline fixture",
+             "mode": "review", "guests": ["chatgpt"], "limits": {"max_usd": 1}, "spent_usd": 0,
+             "decisions": [], "checks": [], "tasks": [
+                 {"id": "build", "title": "build", "status": "done", "model": "sonnet"},
+                 {"id": "review", "title": "review", "status": "done", "model": "chatgpt", "billing": guest}]}
+        paths.atomic_write_text(file, json.dumps(w))
+        status, data = call(base, f"/api/nexus/run?id={rid}")
+        assert status == 200 and expected in data["view"]["plan_note"]
+        assert data["view"]["tasks"][1]["billing"] == (guest or "unknown")
+        out = subprocess.run([sys.executable, "-m", "thrift_router", "nexus", "status", rid],
+                             capture_output=True, text=True, check=True)
+        assert expected in out.stdout

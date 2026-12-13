@@ -235,7 +235,7 @@ def test_settling_twice_the_same_way_is_a_no_op_and_a_different_answer_is_refuse
     with pytest.raises(SettlementConflict):
         b.settle(res, "unknown")
     assert len([e for e in rows(ledger.LIVE_LEDGER) if e.get("kind") == "settle"]) == 1
-    assert ledger.Books(ledger.LIVE_LEDGER).spend_summary()["today"] == 0.0  # the call entry carries cost; none here
+    assert ledger.Books(ledger.LIVE_LEDGER).spend_summary()["today"] == 0.2  # a crash before the call row must not free the money
 
 
 def test_an_unknown_outcome_is_only_settled_by_reconciliation_with_a_source():
@@ -249,7 +249,9 @@ def test_an_unknown_outcome_is_only_settled_by_reconciliation_with_a_source():
         b.reconcile(res, 0.1, "")
     with pytest.raises(ValueError):
         b.reconcile(res, float("nan"), "usage page")
-    b.reconcile(res, 0.1, "provider usage page")
+    settled = b.reconcile(res, 0.1, "provider usage page")
+    assert budget().reconcile(res, 0.1, "provider usage page") == settled
+    assert sum(e.get("status") == "reconciled" for e in ledger.read_all()) == 1
     assert ledger.spend_summary()["today"] == pytest.approx(0.1)
     with pytest.raises(SettlementConflict):
         b.reconcile(res, 0.2, "again")
@@ -348,3 +350,63 @@ def test_a_nexus_task_with_unknown_usage_keeps_its_answer_and_is_not_resent_on_r
     nexus.resume(again, w["run_id"], say=lambda m: None)
     calls = [e for e in rows(ledger.LIVE_LEDGER) if e.get("kind") == "call"]
     assert len(calls) == 1  # finished, so nothing was sent again
+
+
+def test_nexus_does_not_resend_if_call_record_write_fails_after_settlement(monkeypatch):
+    from conftest import CountingClient
+
+    client = CountingClient()
+    t = Thrift(client=client)
+    write = ledger.write
+
+    def interrupted(row):
+        if row["kind"] == "call":
+            raise OSError("fixture: failed to append call")
+        return write(row)
+
+    monkeypatch.setattr(ledger, "write", interrupted)
+    w = nexus.run(t, "offline fixture", mode="recovery", say=lambda *_: None)
+    assert w["status"] == "paused" and client.creates == 1
+    monkeypatch.setattr(ledger, "write", write)
+    fresh = Thrift(client=client)
+    nexus.resume(fresh, w["run_id"], say=lambda *_: None)
+    assert client.creates == 1 and client.options["max_retries"] == 0
+    actual = [e["actual_usd"] for e in ledger.read_all() if e["kind"] == "settle"]
+    assert len(actual) == 1 and ledger.spend_summary()["today"] == actual[0] > 0
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_interrupted_demo_run_refuses_live_resume(legacy):
+    demo = Thrift(demo=True)
+    w = nexus.run(demo, GOAL, mode="solo", say=lambda *_: None)
+    w["status"] = "paused"
+    if legacy:
+        w.pop("ledger_name")
+    paths.atomic_write_text(nexus.folder() / w["run_id"] / "workspace.json", json.dumps(w))
+    before = demo.budget.ledger.read_all()
+    live = Thrift(client=DemoClient())
+    with pytest.raises(ValueError, match="ledger"):
+        nexus.resume(live, w["run_id"], say=lambda *_: None)
+    assert demo.budget.ledger.read_all() == before
+    assert not live.budget.ledger.read_all()
+
+
+def test_unresolved_hold_survives_calendar_rollover_and_reconciles_today(monkeypatch, capsys):
+    from datetime import timedelta
+    from thrift_router.cli import reconcile_main
+    from thrift_router import BudgetExceeded
+
+    now = ledger._now()
+    monkeypatch.setattr(ledger, "_now", lambda: now - timedelta(days=65))
+    b = Budget({"budget": {"daily_usd": 1}}, ledger.Books(ledger.LIVE_LEDGER))
+    op = Operation("batch")
+    res = b.reserve(op, 0.8, "fixture")
+    b.settle(res, "unknown")
+    monkeypatch.setattr(ledger, "_now", lambda: now)
+    with pytest.raises(BudgetExceeded):
+        b.reserve(Operation("ask"), 0.3, "fixture")
+    assert ledger.op_committed(op.op_id) == ledger.spend_summary()["month"] == 0.8
+    assert reconcile_main([]) == 0 and res in capsys.readouterr().out
+    b.reconcile(res, 0.25, "fixture statement")
+    assert not ledger.held_reservations()
+    assert ledger.spend_summary()["today"] == ledger.spend_summary()["month"] == 0.25

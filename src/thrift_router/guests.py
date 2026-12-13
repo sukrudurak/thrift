@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 
 from . import ledger, paths
-from .accounting import CannotEnforceBudget, byte_bound, locked, new_id
+from .accounting import BudgetExceeded, CannotEnforceBudget, byte_bound, locked, new_id
 
 GUESTS = {"chatgpt": {"provider": "OpenAI", "backends": ("codex", "api"), "label": "ChatGPT"}}
 PRIVACY = ("Privacy: when ChatGPT takes part, the goal, requirements and the other models' answers for that run "
@@ -134,7 +134,7 @@ def call(t, op, name, system, prompt, max_tokens, role, timeout=None, runner=Non
         op.add(entry)
         return text, entry
     if g.get("backend") == "codex":
-        return _call_codex(t, op, g, base, system, prompt, timeout, runner)
+        return reserved_codex_call(t, op, g, base, system, prompt, timeout, runner, max_tokens)
     return _call_api(t, op, g, base, system, prompt, max_tokens, timeout, opener)
 
 
@@ -202,6 +202,31 @@ def parse_codex(stdout):
             else:
                 usage, partial = None, {k: v for k, v in counts.items() if v is not None} or None
     return {"text": text, "usage": usage, "partial": partial, "dispatched": dispatched}
+
+
+def reserved_codex_call(t, op, g, base, system, prompt, timeout, runner, limit, allow_over=False):
+    """Direct and guest Codex turns share a daily allowance in the operation's ledger."""
+    if runner is None:
+        from .providers import check_codex
+        try:
+            check_codex()
+        except (ValueError, OSError, subprocess.SubprocessError) as err:
+            raise GuestError(f"Could not verify the Codex sign-in: {err}") from err
+    cap = int(t.config.get("codex_max_tokens_per_day", 1_000_000))
+    overhead = int(t.config.get("codex_overhead_tokens", 20_000))
+    hold = len((system + prompt).encode()) + overhead + limit
+    token_id = new_id("tok")
+    with locked():
+        if not allow_over and t.subscription_tokens_today("codex") + hold > cap:
+            raise BudgetExceeded("The daily Codex token cap would be exceeded.")
+        ledger.write(dict(kind="token_reserve", backend="codex", token_res_id=token_id,
+                          op_id=op.op_id, tokens=hold))
+    try:
+        return _call_codex(t, op, g, {**base, "token_res_id": token_id}, system, prompt, timeout, runner)
+    except GuestError as err:
+        if not err.charged:
+            ledger.write(dict(kind="token_release", token_res_id=token_id))
+        raise
 
 
 def _call_codex(t, op, g, base, system, prompt, timeout, runner):
@@ -324,7 +349,9 @@ def _call_api(t, op, g, base, system, prompt, max_tokens, timeout, opener):
     details = u.get("prompt_tokens_details") if isinstance(u, dict) else None
     prompt_t = _count(u.get("prompt_tokens")) if isinstance(u, dict) else None
     output_t = _count(u.get("completion_tokens")) if isinstance(u, dict) else None
-    cached = _count((details or {}).get("cached_tokens", 0)) if isinstance(details or {}, dict) else None
+    if details is None:
+        details = {}
+    cached = _count(details.get("cached_tokens", 0)) if isinstance(details, dict) else None
     if prompt_t is None or output_t is None or cached is None or cached > prompt_t:
         return unknown("OpenAI's answer had no usable usage figures", outcome="no_usage", model=model,
                        text=text or None)

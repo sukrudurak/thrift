@@ -565,3 +565,31 @@ def test_dashboard_spending_shows_unknown_subscription_usage(tmp_path):
         assert data["subscription"]["unknown_runs"] == 1
     finally:
         httpd.shutdown()
+
+
+def test_guest_with_unmeasured_codex_usage_keeps_its_token_hold():
+    from thrift_router import BudgetExceeded
+
+    guests.enable("chatgpt", "codex")
+    t = thrift(demo=False)
+    t.config.update(codex_overhead_tokens=100, codex_max_tokens_per_day=605)
+    seen = []
+    runner = fake_runner(codex_out("ok", usage=False), seen=seen)
+    _, call = guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=runner)
+    assert call["usage_unknown"] and t.subscription_tokens_today("codex") == 602
+    with pytest.raises(BudgetExceeded):
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 500, "nexus-review", runner=runner)
+    assert len(seen) == 1 and len(ledger.held_reservations()) == 0
+
+
+def test_codex_guest_rejects_stored_api_login_before_dispatch(monkeypatch):
+    from test_openai_review import fake_codex
+
+    guests.enable("chatgpt", "codex")
+    t = thrift(demo=False)
+    seen = []
+    fake_codex(monkeypatch, seen=seen, login="Logged in using an API key")
+    with pytest.raises(guests.GuestError, match="ChatGPT sign-in"):
+        guests.call(t, op_for(t), "chatgpt", "s", "p", 10, "review")
+    assert all(x["cmd"][1] != "exec" for x in seen)
+    assert not any(e["kind"] in ("token_reserve", "call") for e in ledger.read_all())

@@ -340,7 +340,7 @@ class Run:
                       "allowed": allowed, "checks": list(check_names), "required": list(required),
                       "status": "new", "started_at": _now(), "tasks": [], "decisions": [], "handovers": [],
                       "events": [], "op_ids": [], "models_attempted": [], "spent_usd": 0.0, "seconds": 0.0,
-                      "result": None, "backend": getattr(t, "backend", "api"), "guests": with_guests}
+                      "result": None, "ledger_name": t.ledger_name, "backend": getattr(t, "backend", "api"), "guests": with_guests}
         _upgrade(self.w)
         self.dir = folder() / self.w["run_id"]
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -420,7 +420,14 @@ class Run:
             if ln not in attempted:
                 attempted.append(ln)  # counted before it is sent, whether or not it answers
             entry = done or {"id": task_id, "title": title or task_id, "role": role}
-            entry.update({"model": ln, "status": "sent", "sent_at": _now()})
+            # how this attempt is billed is fixed when it is sent, so a task that fails or is interrupted (and a
+            # guest setting changed later) can never be relabelled
+            if ln in self.w["guests"]:
+                how = (guests.settings(self.t.config).get(ln) or {}).get("backend")
+                billing = "plan" if how == "codex" else "api"  # exactly how guests.call chooses
+            else:
+                billing = "plan" if getattr(self.t, "backend", "api") in ("claude-code", "codex") else "api"
+            entry.update({"model": ln, "status": "sent", "sent_at": _now(), "billing": billing})
             if not done:
                 self.w["tasks"].append(entry)
                 done = entry
@@ -472,7 +479,8 @@ class Run:
                     raise Stopped("paused", f"task {task_id} on {ln} ended with an unexpected error "
                                             f"({type(err).__name__}). It may have been processed, so it is not "
                                             "repeated automatically. Resume with --retry-unknown to send it again.")
-                if any(c.get("outcome") == "lost" for c in new):
+                if any(c.get("outcome") == "lost" for c in new) or (not new and not isinstance(
+                        getattr(err, "status_code", None), int)):
                     entry["status"] = "outcome_unknown"
                     self.event(f"{task_id}: outcome unknown on {ln} ({type(err).__name__})")
                     raise Stopped("paused", f"task {task_id} on {ln} ended without an answer ({type(err).__name__}). "
@@ -725,6 +733,15 @@ class Run:
             fresh = load(self.w["run_id"])  # read again under the lock: another process may have moved it on
             if fresh:
                 keep_retry = self.w.get("retry_unknown")
+                owner = fresh.get("ledger_name")
+                if owner is None:
+                    other = ledger.DEMO_LEDGER if self.t.ledger_name == ledger.LIVE_LEDGER else ledger.LIVE_LEDGER
+                    if any(e.get("kind") == "op" and e.get("run_id") == fresh["run_id"]
+                           for e in ledger.Books(other)._raw()):
+                        owner = other
+                if owner and owner != self.t.ledger_name:
+                    raise ValueError("Resume this run with the ledger that started it.")
+                fresh["ledger_name"] = self.t.ledger_name
                 self.w = _upgrade(fresh)
                 self.w["retry_unknown"] = keep_retry
                 if fresh["status"] == "done":
@@ -799,6 +816,7 @@ def summary(w):
              f"Goal: {w['goal'][:200]}",
              f"Spent or held ${w['spent_usd']:.4f} of ${w['limits']['max_usd']:.2f} · {len(w['tasks'])} task(s) · "
              f"{len(w.get('models_attempted', []))} model(s) tried · {w.get('seconds', 0)} s"]
+    lines.append(view(w)["plan_note"])
     for x in w["tasks"]:
         cost = f"${x['cost_usd']:.4f}" if x.get("cost_usd") is not None else "cost unknown"
         if x.get("usage_unknown") and x.get("cost_usd") is not None:
@@ -826,20 +844,29 @@ def view(w):
     """What the dashboard shows for one run: who did each task, what it used, and how close the run is to its
     limits. Read-only; it never changes the workspace."""
     outside = list(w.get("guests") or [])
-    plan_run = w.get("backend") in ("claude-code", "codex")
+    primary = {"claude-code": "plan", "codex": "plan", "api": "api"}.get(w.get("backend"), "unknown")
     tasks = []
     for x in w.get("tasks", []):
         model = x.get("model")
         guest = model in outside
-        billing = x.get("billing") or ("plan" if plan_run and not guest else None)
-        if guest and not x.get("billing"):
-            billing = "plan" if (guests.settings().get(model) or {}).get("backend") == "codex" else "api"
+        billing = x.get("billing") or ("unknown" if guest else primary)
+        if billing not in ("api", "plan"):
+            billing = "unknown"
         tasks.append({"id": x["id"], "title": x.get("title"), "role": x.get("role"), "model": model,
                       "model_id": x.get("model_id"), "provider": guests.GUESTS[model]["provider"] if guest else "Anthropic",
                       "outside": guest, "status": x.get("status"), "cost_usd": x.get("cost_usd"),
                       "usage_unknown": bool(x.get("usage_unknown")), "tokens": x.get("tokens"),
                       "billing": billing, "seconds": _seconds(x.get("sent_at"), x.get("done_at")),
                       "failures": [f.get("error") for f in x.get("failures", [])]})
+    methods = {task["billing"] for task in tasks} or {primary}
+    if "unknown" in methods:
+        note = "Billing is unknown for some or all of this run."
+    elif methods == {"api", "plan"}:
+        note = "This run uses both subscription allowance and API billing."
+    elif methods == {"plan"}:
+        note = "This run uses subscription allowance. No API money is charged."
+    else:
+        note = "This run uses API billing."
     lim = w.get("limits") or {}
     spent, cap = w.get("spent_usd") or 0.0, lim.get("max_usd") or 0
     result = w.get("result") or {}
@@ -848,8 +875,7 @@ def view(w):
         "spent_pct": min(100, round(100 * spent / cap)) if cap else 0,
         "models_used": len(w.get("models_attempted", [])), "max_models": lim.get("max_models"),
         "seconds": w.get("seconds"), "max_seconds": lim.get("max_seconds"),
-        "plan_note": ("Runs on your subscription: plan allowance is used, no API money is charged." if plan_run
-                      else "Runs on the API: every call is paid and reserved against your limit first."),
+        "plan_note": note,
         "checks": [{"name": c.get("name"), "status": c.get("status"), "reason": c.get("reason"),
                     "required": c.get("required")} for c in result.get("checks", [])],
         "verified": bool(w.get("checks")),
