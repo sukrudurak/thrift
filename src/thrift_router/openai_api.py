@@ -73,6 +73,15 @@ DEFAULT_TIMEOUT = 600  # seconds: reasoning models can think for minutes; a shor
 BATCH_MAX_REQUESTS, BATCH_MAX_BYTES = 50_000, 200 * 1024 * 1024  # OpenAI's limits for one batch input file
 
 
+def _why(err):
+    """The reason OpenAI gave for an error, as short text. Falls back to nothing when the body can't be read."""
+    try:
+        detail = json.loads(err.read().decode("utf-8", "replace")).get("error") or {}
+        return " ".join(str(detail.get(k)) for k in ("code", "message") if detail.get(k))[:400] or "no reason given"
+    except Exception:  # noqa: BLE001 - the reason is a courtesy; the status code decides what happens
+        return "no reason given"
+
+
 class Client:
     def __init__(self, key):
         self.key = key or os.environ.get("OPENAI_API_KEY")
@@ -129,6 +138,7 @@ class Client:
             with urllib.request.urlopen(request, timeout=timeout or getattr(self, "timeout", DEFAULT_TIMEOUT)) as response:
                 return [json.loads(line) for line in response if line.strip()] if lines else json.load(response)
         except urllib.error.HTTPError as err:
+            err.msg = f"{err.msg}: {_why(err)}"  # OpenAI's own reason (no quota, unknown model...), never the key
             if err.code in REFUSED:  # OpenAI refused it: not processed, nothing charged
                 err.status_code = err.code
             raise  # 408, 5xx and anything else after sending: the core keeps the outcome unknown

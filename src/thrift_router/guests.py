@@ -146,7 +146,10 @@ def codex_command(model=None):
     # hermetic: no user config.toml (so no MCP servers, custom providers or profiles), no exec rules and no
     # saved session files; an empty folder and a read-only sandbox (Codex can still read files elsewhere)
     cmd = [find_codex() or "codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--json",
-           "--ephemeral", "--ignore-user-config", "--ignore-rules"]
+           "--ephemeral", "--ignore-user-config", "--ignore-rules",
+           # nobody is there to answer an approval prompt: without this a run that wants to try a command stops
+           # with an error after the request was sent (seen live, 13 December 2026). The sandbox stays read-only.
+           "--config", 'approval_policy="never"']
     if model:
         cmd += ["--model", model]
     return cmd + ["-"]  # the prompt is read from stdin: no command-line length or quoting limits

@@ -529,3 +529,16 @@ One trap worth recording: a first baseline run reported 151 passed, because the 
 
 **GO for a pre-release (beta).** Every confirmed finding is fixed with a regression test, the full matrix is green and the package installs cleanly. Sukru approved merging and publishing on 13 December 2026. **Not a stable release:** nothing here has been matched against a real OpenAI invoice or subscription meter, and the limitations above stand.
 
+## First live OpenAI run (13 December 2026, 0.28.0b5, Windows) - fixed in 0.28.0b6
+
+Sukru ran the prepared live check with a real OpenAI key in an isolated Thrift folder. **No billing comparison was possible yet:** OpenAI refused every API request, so nothing was billed.
+
+| What happened live | Thrift's accounting | Problem found | Fix in 0.28.0b6 | Test |
+|---|---|---|---|---|
+| Two chat calls answered HTTP 429 | Correct: each reservation was released, nothing held, nothing spent | The command ended in a Python traceback and OpenAI's reason (for example no quota) was never shown | The reason from OpenAI's error body is added to the message, and the command line ends with one clear line that says whether anything could have been charged | `test_a_refused_openai_call_says_why_without_a_traceback`, `test_a_server_error_is_reported_as_possibly_charged_and_stays_held` |
+| Two batch submissions answered HTTP 400 | Correct: recorded as rejected, reservations released | Same traceback and hidden reason | Same fix | as above |
+| Nexus review with ChatGPT through Codex 0.177.4: Sonnet built, the Codex turn ended with code 1 after it had started | Correct: recorded as unknown use, its 22,873-token hold kept, the run paused and was not resent | Codex stopped because it wanted an approval nobody could give | Codex runs with `approval_policy="never"`; the sandbox stays read-only | `test_codex_never_waits_for_an_approval_nobody_can_give` |
+| Report after the run | - | The lost Codex run was listed as "1 call  0 tokens" | Runs whose usage is unknown are marked "+ N run(s) with usage unknown" | `test_the_report_never_shows_an_unmeasured_run_as_zero_tokens` |
+
+**Still unverified:** a billed OpenAI call, a finished batch and a cancelled batch. The check must be repeated once the OpenAI project can make requests (the refusal reason will now be printed). The Codex fix has not been confirmed live.
+

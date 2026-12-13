@@ -116,3 +116,57 @@ def test_an_interrupted_reservation_can_be_cleared_after_it_is_checked():
     assert ledger.spend_summary()["today"] == 0.4
     b.reconcile(res, 0.0, "provider usage page: the request never arrived")
     assert not ledger.held_reservations() and ledger.spend_summary()["today"] == 0.0
+
+
+# Found in the first live run (13 December 2026)
+
+def _refusal(code, body):
+    import urllib.error
+    return urllib.error.HTTPError("https://api.openai.com/v1/chat/completions", code, "Too Many Requests", {},
+                                  io.BytesIO(json.dumps(body).encode()))
+
+
+def test_a_refused_openai_call_says_why_without_a_traceback(env, monkeypatch, capsys):
+    """Live: OpenAI answered 429 and the command ended in a traceback that hid OpenAI's reason."""
+    from thrift_router import cli, providers
+    def send(request, timeout):
+        raise _refusal(429, {"error": {"code": "insufficient_quota", "message": "You exceeded your current quota."}})
+    monkeypatch.setattr("urllib.request.urlopen", send)
+    paths.atomic_write_text(paths.user_config_file(), json.dumps(gpt_config()))
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["--backend", "openai", "--try-once", "--model", "gpt-small", "What is 2+2?"])
+    text = str(stop.value)
+    assert "429" in text and "insufficient_quota" in text and "exceeded your current quota" in text
+    assert "Nothing was charged" in text and "Traceback" not in text and "fake" not in text
+    rows = ledger.read_all()
+    assert [e["status"] for e in rows if e["kind"] == "settle"] == ["released"]
+    assert ledger.spend_summary()["today"] == 0 and not ledger.held_reservations()
+    del providers
+
+
+def test_a_server_error_is_reported_as_possibly_charged_and_stays_held(env, monkeypatch):
+    from thrift_router import cli
+    def send(request, timeout):
+        raise _refusal(500, {"error": {"message": "server error"}})
+    monkeypatch.setattr("urllib.request.urlopen", send)
+    paths.atomic_write_text(paths.user_config_file(), json.dumps(gpt_config()))
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["--backend", "openai", "--try-once", "--model", "gpt-small", "What is 2+2?"])
+    assert "stays held" in str(stop.value) and "Nothing was charged" not in str(stop.value)
+    assert ledger.spend_summary()["today"] > 0 and len(ledger.held_reservations()) == 1
+
+
+def test_codex_never_waits_for_an_approval_nobody_can_give():
+    """Live: a Codex review stopped with code 1 because it asked for approval to run a command."""
+    cmd = guests.codex_command()
+    assert cmd[cmd.index("--config") + 1] == 'approval_policy="never"' and "read-only" in cmd and cmd[-1] == "-"
+
+
+def test_the_report_never_shows_an_unmeasured_run_as_zero_tokens():
+    """Live: a lost Codex run appeared as '1 call  0 tokens'."""
+    ledger.write({"kind": "call", "call_id": "c1", "role": "nexus-review", "model_id": "codex-default",
+                  "model_name": "ChatGPT (via Codex)", "backend": "codex", "cost_usd": 0.0, "usage_unknown": True,
+                  "outcome": "lost", "line": "chatgpt"})
+    t = Thrift(client=DemoClient())
+    text = ledger.build_report(t.prices, t.config["budget"])
+    assert "0 tokens  + 1 run with usage unknown" in text
