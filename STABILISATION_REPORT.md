@@ -443,3 +443,32 @@ One existing test was changed, and not weakened. `test_full_route_benchmark_incl
 - **CI:** Windows, macOS and Ubuntu on 3.10 and 3.13. Results are on the pull request.
 - **Build, clean install, and CLI and dashboard smoke:** recorded in the pull request description.
 - **Not performed:** live OpenAI or Codex calls, live allowance use, and dashboard use on Windows.
+
+## 0.28.0b5 beta candidate, 13 December 2026
+
+**Release decision: NO-GO for publication pending the repository's release matrix.** The offline Linux checks below passed on the candidate. The release skill calls for the Tests workflow on Ubuntu, Windows and macOS with Python 3.10 and 3.13. The Windows and macOS jobs and the hosted workflow have not run for this commit. The task authorises preparation only. No provider calls, subscription usage, push, PR, tag or publication took place. This is an implementation and verification pass by the same author.
+
+The isolated checkout started at remote main `f2bfcc17c2d2b31707ea2c48729f7e57738b7c21`, version 0.28.0b4. Commit `0481441` already integrated review 6. Inspection and existing tests confirmed the object-bound ledger, locked admission, conservative usage handling, reconciliation and Nexus recovery paths were present. No earlier PR was reapplied. The local implementation commit is `823b23e44c131a2fbf81515b32297e654573c250`. Version metadata and the release notes in README.md, ROADMAP.md and docs/now.md designate the next unpublished beta.
+
+### Corrections and evidence
+
+- Incomplete or malformed batch usage, unmatched items and ambiguous provider error results retain their holds. Collection validates the results before adding item costs. Only items with persisted costs can support release. OpenAI nested cache figures use type checks before pricing.
+- Batch recovery records carry their ledger, use atomic file replacement, and serialize submission and manual recovery for the same reference. Older records can establish ownership by reservation ID. An interrupted submission can be attached to a confirmed provider ID after restart. The fixture counts one provider submission across recovery and repeated collection.
+- Money held for unresolved work survives a change of day or month and remains visible to reconciliation. A final settlement remains counted if the process stops before the matching call record. Matching reconciliation retries return the recorded evidence. Ledger appends flush and fsync. Nexus pauses on an unclassified primary error after dispatch and SDK automatic retries are disabled for individual paid calls.
+- Live and demo Nexus resume checks use the saved ledger and, for older runs, evidence from the other ledger. Existing concurrent agent, Nexus, dashboard, benchmark and cross-process tests inspect on-disk entries. A new barrier test races an OpenAI batch against a Claude batch under one shared allowance and observes one admitted submission, one reservation and the matching balance.
+- Codex direct and guest turns share token admission. A successful unmeasured guest answer keeps its hold. Production subprocess dispatch checks the ChatGPT login, including guest use. The offline fixtures cover API-key login refusal, partial and missing usage, successful answers, totals and ranking.
+- Nexus CLI status and the dashboard derive run billing from stored tasks. Tests cover API only, subscription only, both mixed directions and missing historical guest billing. A changed guest setting cannot relabel completed work. A legacy primary task can use its saved run backend. The dashboard marks unmeasured plan usage as unknown.
+
+### Commands and results
+
+| Check | Result |
+|---|---|
+| `git ls-remote origin refs/heads/main` and `git rev-parse HEAD` before edits | Same SHA, recorded above |
+| Selected regression cases on a separate baseline checkout with the candidate test files, then on the candidate | 19 failed on the baseline, all 19 passed on the candidate |
+| `python -m pytest -q tests/test_{financial_integrity,batch_submission,nexus_dashboard,nexus_guests,openai_review,nexus,nexus_safety,usage_trust,accounting}.py` (Bash) | 243 passed on Linux/Python 3.12.14 |
+| `THRIFT_REQUIRE_READERS=1 python -m pytest -q -rs`, with Playwright Chromium installed | 650 passed separately on Linux/Python 3.10.22, 3.12.14 and 3.13.5. No skips in these runs |
+| `uv build --out-dir /workspace/thrift-dist` | sdist built, wheel built from that sdist |
+| Fresh virtual environment, `uv pip install --python <venv>/bin/python /workspace/thrift-dist/*.whl`, then entry points from a temporary directory outside the checkout | Installed version, demo try-once, Nexus run and status, reconcile, and dashboard passed. Chromium started a run, opened its detail and spending, and displayed all five historical billing fixtures. The CLI showed the same billing. Two demo money reservations matched two settlements, with no live ledger created |
+| Archive inspection | Both distributions identify thrift-router 0.28.0b5. Wheel CRC, CLI entry point, configuration and dashboard assets checked |
+
+The billing evidence comes from simulated HTTP, CLI event streams, interrupted writes and local ledgers. It does not establish a match to actual invoices or subscription meters. As docs/openai.md states, production reliance on OpenAI spending needs an authorised account trial. Earlier live observations elsewhere in this report belong to the versions named there. This pass tested Linux local storage and process interruption. Power failure, network filesystems, Windows file locking and macOS were outside the executed checks. Historical guest tasks without trustworthy billing evidence remain unknown.
