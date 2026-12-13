@@ -133,8 +133,9 @@ def test_a_refused_openai_call_says_why_without_a_traceback(env, monkeypatch, ca
         raise _refusal(429, {"error": {"code": "insufficient_quota", "message": "You exceeded your current quota."}})
     monkeypatch.setattr("urllib.request.urlopen", send)
     paths.atomic_write_text(paths.user_config_file(), json.dumps(gpt_config()))
+    monkeypatch.setenv("THRIFT_BACKEND", "openai")  # restored after the test, unlike the --backend flag
     with pytest.raises(SystemExit) as stop:
-        cli.main(["--backend", "openai", "--try-once", "--model", "gpt-small", "What is 2+2?"])
+        cli.main(["--try-once", "--model", "gpt-small", "What is 2+2?"])
     text = str(stop.value)
     assert "429" in text and "insufficient_quota" in text and "exceeded your current quota" in text
     assert "Nothing was charged" in text and "Traceback" not in text and "fake" not in text
@@ -150,8 +151,9 @@ def test_a_server_error_is_reported_as_possibly_charged_and_stays_held(env, monk
         raise _refusal(500, {"error": {"message": "server error"}})
     monkeypatch.setattr("urllib.request.urlopen", send)
     paths.atomic_write_text(paths.user_config_file(), json.dumps(gpt_config()))
+    monkeypatch.setenv("THRIFT_BACKEND", "openai")  # restored after the test, unlike the --backend flag
     with pytest.raises(SystemExit) as stop:
-        cli.main(["--backend", "openai", "--try-once", "--model", "gpt-small", "What is 2+2?"])
+        cli.main(["--try-once", "--model", "gpt-small", "What is 2+2?"])
     assert "stays held" in str(stop.value) and "Nothing was charged" not in str(stop.value)
     assert ledger.spend_summary()["today"] > 0 and len(ledger.held_reservations()) == 1
 
