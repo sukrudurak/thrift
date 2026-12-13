@@ -119,6 +119,7 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
 .nx-dot.out{background:#10a37f}.nx-role{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .nx-flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0}.nx-step{border:1px solid var(--line);border-radius:10px;padding:5px 10px;font-size:13px;background:var(--panel)}
 .nx-step.out{border-color:#10a37f}.nx-arrow{color:var(--muted)}
+.nx-scroll{overflow-x:auto;max-width:100%}.nx-scroll table{min-width:560px}
 .nx-checks{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.nx-log{max-height:180px;overflow:auto;font-size:12.5px;background:var(--soft);border-radius:10px;padding:8px 12px;margin:0}
 #tab-nexus table{border-collapse:collapse;width:100%;margin:8px 0}#tab-nexus th,#tab-nexus td{text-align:left;padding:6px 12px;border-bottom:1px solid #e5e7eb}
 </style>
@@ -246,8 +247,8 @@ async function loadNexus() {
   $("nxGuestBox").title = gpt ? gpt.about : "";
   $("nxGuestNote").textContent = gpt && gpt.on ? "🌐 " + gpt.about + ". " + data.privacy
     : "ChatGPT can join as an independent reviewer (off): thrift-router nexus guests enable chatgpt --via codex";
-  $("nxRuns").innerHTML = data.runs.length ? `<table><tr><th>Run</th><th>Task</th><th>Mode</th><th>Who</th><th>Status</th><th>Spent or held</th><th>Tasks</th><th>Result</th></tr>` +
-    data.runs.map(r => `<tr class="nxrow" data-id="${esc(r.id)}" style="cursor:pointer"><td class="mono">${esc(r.id)}</td><td>${esc(r.goal)}</td><td>${esc(r.mode)}${r.mode_used ? " → " + esc(r.mode_used) : ""}</td><td>Claude${(r.outside || []).length ? " + ChatGPT" : ""}</td><td>${nxPill(r.running ? "running" : r.status)}</td><td>${money(r.spent_usd)} of ${money(r.max_usd)}</td><td>${r.tasks}</td><td>${esc((r.verdict || "").replace("_", " "))}</td></tr>`).join("") + `</table>`
+  $("nxRuns").innerHTML = data.runs.length ? `<div class="nx-scroll"><table><tr><th>Run</th><th>Task</th><th>Mode</th><th>Who</th><th>Status</th><th>Spent or held</th><th>Tasks</th><th>Result</th></tr>` +
+    data.runs.map(r => `<tr class="nxrow" data-id="${esc(r.id)}" style="cursor:pointer"><td class="mono">${esc(r.id)}</td><td>${esc(r.goal)}</td><td>${esc(r.mode)}${r.mode_used ? " → " + esc(r.mode_used) : ""}</td><td>Claude${(r.outside || []).length ? " + ChatGPT" : ""}</td><td>${nxPill(r.running ? "running" : r.status)}</td><td>${money(r.spent_usd)} of ${money(r.max_usd)}</td><td>${r.tasks}</td><td>${esc((r.verdict || "").replace("_", " "))}</td></tr>`).join("") + `</table></div>`
     : '<div class="empty">No runs yet. Start one above.</div>';
   document.querySelectorAll(".nxrow").forEach(tr => tr.onclick = () => openNexus(tr.dataset.id));
   if (NX_OPEN) openNexus(NX_OPEN, true);
@@ -278,7 +279,7 @@ async function openNexus(id, quiet) {
     </div>
     ${flow ? `<div class="nx-flow">${flow}</div>` : ""}
     ${data.stop_reason ? `<div class="banner b-warn">⏸ Stopped because ${esc(data.stop_reason)}</div>` : ""}
-    <table><tr><th>Task</th><th>Model</th><th>Status</th><th>Used</th><th>Time</th></tr>${tasks}</table>
+    <div class="nx-scroll"><table><tr><th>Task</th><th>Model</th><th>Status</th><th>Used</th><th>Time</th></tr>${tasks}</table></div>
     ${why ? `<h4>Why each choice was made</h4><ul>${why}</ul>` : ""}
     ${data.result ? `<h4>Result: ${esc(data.result.verdict.replace("_", " "))}</h4>${checks ? `<div class="nx-checks">${checks}</div>` : `<p class="sub">No checks were given, so nothing could be verified.</p>`}<div class="body">${md(data.result.answer)}</div>` : ""}
     ${v.privacy ? `<p class="sub">🌐 ${esc(v.privacy)}</p>` : ""}
