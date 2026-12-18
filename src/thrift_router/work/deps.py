@@ -209,8 +209,9 @@ def audit(project=".", security=False, config=None):
     for d in decl:
         seen.setdefault((d["lang"], _norm(d["name"])), []).append(d)
     for (lang, key), items in seen.items():
-        if len(items) > 1:
-            specs = sorted({i["spec"] for i in items})
+        specs = sorted({i["spec"] for i in items})
+        files = {i["where"].split(" ")[0] for i in items}
+        if len(items) > 1 and (len(specs) > 1 or len(files) > 1):
             report["duplicated"].append({"name": items[0]["name"], "where": [i["where"] for i in items],
                                          "specs": specs, "conflict": len(specs) > 1})
     py_used = {n.lower() for n in list(used["python"]) + list(used["python_optional"])}
