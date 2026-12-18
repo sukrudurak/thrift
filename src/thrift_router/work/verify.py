@@ -11,7 +11,8 @@ Checks finished work against its brief and gives one of five statuses:
 
 It never says VERIFIED without command output to show for it. Placeholder detection reads only the lines
 the change added: TODO and FIXME notes, NotImplementedError, functions whose body is only `pass`, `...`
-or a constant success value, and words such as "placeholder", "stub" or "lorem ipsum". Zero model calls.
+or a constant success value, and stock phrases such as lorem ipsum in comments or strings. A line that
+mentions such words on purpose can say so with the comment "thrift-verify: ignore". Zero model calls.
 Idea from astra-verify-done (MIT, see NOTICE).
 """
 
@@ -23,9 +24,28 @@ from ..audit.scan import SKIP_DIRS as SKIP
 from . import common
 
 STATUSES = ("VERIFIED", "PARTIALLY IMPLEMENTED", "FAILED", "BLOCKED", "UNVERIFIED")
-PLACEHOLDER = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b|NotImplementedError|not implemented( yet)?|placeholder|"
-                         r"lorem ipsum|coming soon|\bstub(bed)?\b|dummy (data|value|implementation)|"
-                         r"fake (data|implementation)", re.I)
+# a marker in a comment, or a stock phrase in a comment or a string: an identifier or a sentence that merely
+# talks about placeholders (like this one) is not one
+MARKER = re.compile(r"(#|//|/\*|<!--|^\s*\*)\s*(TODO|FIXME|XXX|HACK)\b")
+PHRASE = re.compile(r"\b(not implemented( yet)?|coming soon|lorem ipsum|placeholder (text|data|value|content|"  # thrift-verify: ignore
+                    r"implementation)|stub(bed)? (implementation|function|data)|dummy (data|value|implementation)|"
+                    r"fake (data|implementation)|implement (this|me) later)\b", re.I)
+
+
+IGNORE = "thrift-verify: ignore"  # put this on a line that mentions such words on purpose
+
+
+def _is_placeholder(text):
+    if IGNORE in text:
+        return False
+    if MARKER.search(text):
+        return True
+    m = PHRASE.search(text)
+    if not m:
+        return False
+    before = text[: m.start()]
+    return bool(re.search(r"(#|//|/\*|<!--)", before) or before.count('"') % 2 == 1 or before.count("'") % 2 == 1)
+TEST_FILE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")
 STOP = {"the", "and", "with", "that", "this", "from", "into", "should", "must", "when", "every", "have", "will",
         "passes", "pass", "works", "described", "goal", "above", "new", "failures", "command", "proof", "it's"}
 
@@ -70,11 +90,12 @@ def placeholders(project, added):
     root = Path(project)
     found = []
     for f, lines in added.items():
-        if Path(f).suffix in (".md", ".txt", ".rst") or "/fixtures/" in f:
+        if Path(f).suffix in (".md", ".txt", ".rst", ".json") or "/fixtures/" in f:
             continue
         line_set = {n for n, _ in lines}
+        fixtures = bool(TEST_FILE.search(f))  # tests write such text on purpose, as test data
         for n, text in lines:
-            if PLACEHOLDER.search(text) and not re.search(r"(PLACEHOLDER|placeholder)\s*=\s*re\.compile", text):
+            if not fixtures and _is_placeholder(text):
                 found.append({"file": f, "line": n, "kind": "placeholder", "text": text.strip()[:120]})
         if f.endswith(".py") and (root / f).is_file():
             try:
@@ -108,7 +129,7 @@ def _empty_kind(fn):
     if isinstance(b, ast.Pass) or (isinstance(b, ast.Expr) and isinstance(b.value, ast.Constant) and b.value.value is ...):
         return "empty function"
     if isinstance(b, ast.Raise) and "NotImplementedError" in ast.dump(b):
-        return "not implemented"
+        return "not implemented"  # thrift-verify: ignore
     if isinstance(b, ast.Return) and isinstance(b.value, (ast.Constant, ast.Dict)):
         v = ast.dump(b.value)
         if re.search(r"value=True|'ok'|'success'|\"ok\"|'done'", v):
@@ -123,7 +144,6 @@ def _stem(w):
     return w
 
 
-TEST_FILE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")
 ASSERTION = re.compile(r"\bassert\b|\bexpect\(|\bassert[A-Z]\w*\(|\bself\.assert|\bpytest\.raises\b|\bshould\b")
 
 

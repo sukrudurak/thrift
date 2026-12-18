@@ -129,3 +129,5 @@ A local-model agent can do the work with `"executor": "command"` and `"executor_
 | FAILED | A check failed |
 | BLOCKED | No check could run (refused, missing or timed out) |
 | UNVERIFIED | Nothing to check against, or nothing changed |
+
+A line that mentions words such as "not implemented" on purpose (an error message, say) can end with the comment `thrift-verify: ignore`, so Thrift Verify doesn't count it as placeholder code.

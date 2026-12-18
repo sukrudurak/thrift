@@ -166,3 +166,14 @@ def test_weakening_a_test_to_make_it_pass_is_never_verified(tmp_path):
     r = verify.run(root, b)
     assert r["status"] == "PARTIALLY IMPLEMENTED" and r["weakened_tests"][0]["assertions_after"] == 0
     assert "lost assertions" in r["why"]
+
+
+def test_code_that_only_talks_about_placeholders_is_not_flagged(tmp_path):
+    root = make_repo(tmp_path / "p")
+    b = brief.build(REQ, root)
+    add_multiply(root)
+    with (root / "calc.py").open("a", encoding="utf-8") as f:
+        f.write('\ndef find_placeholders(text):\n    """Report placeholder words in text."""\n    return "TODO" in text\n')
+    (root / "page.html").write_text('<input placeholder="search">\n<!-- TODO: real search -->\n', encoding="utf-8")
+    r = verify.run(root, b)
+    assert [(p["file"], p["kind"]) for p in r["placeholders"]] == [("page.html", "placeholder")]

@@ -222,7 +222,7 @@ thrift-router work status                                            # everythin
 - **Providers:** `claude-code` (your Claude plan; it may read and edit files, never run a shell or browse), `codex` (your ChatGPT plan, only if you turned it on), `command` (a program you allow, such as a local-model agent) and `demo`. Codex can build while Claude reviews through Nexus. There is no Gemini adapter yet.
 - **Safety:** commands from documents or models are never run; your own proof commands must pass a check (no shell operators, no publish, push, upload, deploy or delete); commands run without API keys in their environment. Text from files and other models goes to a model wrapped as data, and wiki entries that read like instructions to an AI are refused or left out. Every action is kept in an audit history.
 - **Ideas from** [101 percent of Astra 6.3](https://github.com/51bodila/101-percent-of-astra-6.3) by 51bodila (MIT), which collects guidance from OpenAI, Andrej Karpathy and others. Thrift's code is its own; see `src/thrift_router/work/NOTICE`. More in [USER_GUIDE.md](USER_GUIDE.md).
-- **Status:** built and tested offline with simulated executors and models (91 new tests). Not yet tried live with a real Claude Code or Codex run.
+- **Status:** built and tested offline with simulated executors and models (94 new test cases). Not yet tried live with a real Claude Code or Codex run.
 
 ## 🧭 How the automatic route works (and what it doesn't do)
 
