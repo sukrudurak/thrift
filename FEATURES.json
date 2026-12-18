@@ -1,0 +1,468 @@
+{
+ "features": [
+  {
+   "id": "optimiser",
+   "name": "Thrift Instruction Optimiser",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/instructions.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/instructions.py::plan"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_planning.py::test_optimiser_cuts_generic_rules_nags_and_duplicates_but_keeps_real_rules"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_planning.py::test_apply_makes_a_backup_and_restore_puts_it_back"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Instruction Optimiser"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work instructions --help"
+    }
+   ]
+  },
+  {
+   "id": "brief",
+   "name": "Thrift Task Brief",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/brief.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/brief.py::build"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_planning.py::test_brief_has_goal_constraints_non_goals_done_and_a_proof_command"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_planning.py::test_brief_records_assumptions_instead_of_asking"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Task Brief"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work brief --help"
+    }
+   ]
+  },
+  {
+   "id": "engine",
+   "name": "Thrift Specification Engine",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/spec.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/spec.py::build"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_planning.py::test_spec_reads_the_architecture_and_versions_itself"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Specification Engine"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work spec --help"
+    }
+   ]
+  },
+  {
+   "id": "persistent",
+   "name": "Thrift Persistent",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/queue.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/queue.py::Queue"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_queue_overnight.py::test_queue_works_through_authorised_tasks_and_only_verified_counts_as_done"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_queue_overnight.py::test_the_same_failure_twice_blocks_the_task_instead_of_looping"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_queue_overnight.py::test_an_interrupted_task_is_picked_up_again"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Thrift Persistent"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work queue --help"
+    }
+   ]
+  },
+  {
+   "id": "overnight",
+   "name": "Thrift Overnight",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/overnight.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/overnight.py::Overnight"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_queue_overnight.py::test_overnight_keeps_improvements_reverts_the_rest_and_protects_the_judge"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Thrift Overnight"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work overnight --help"
+    }
+   ]
+  },
+  {
+   "id": "router",
+   "name": "Thrift Intelligent Effort Router",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/route.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/route.py::analyse"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_planning.py::test_router_replaces_the_paid_receptionist_only_when_switched_on_and_sure"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_planning.py::test_router_estimates_without_spending"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::effort router"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work route Fix-the-typo"
+    }
+   ]
+  },
+  {
+   "id": "verify",
+   "name": "Thrift Verify",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/verify.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/verify.py::run"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_verify_wiki_retro.py::test_verified_needs_passing_checks_and_evidence"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_verify_wiki_retro.py::test_placeholders_make_it_partial_even_when_tests_pass"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Thrift Verify"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work verify --help"
+    }
+   ]
+  },
+  {
+   "id": "retro",
+   "name": "Thrift Retro",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/retro.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/retro.py::observe"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_verify_wiki_retro.py::test_retro_counts_repeats_and_turns_them_into_a_lesson"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_verify_wiki_retro.py::test_a_lesson_becomes_one_reviewed_line_in_claude_md_and_a_wiki_page"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Thrift Retro"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work retro --help"
+    }
+   ]
+  },
+  {
+   "id": "wiki",
+   "name": "Thrift Wiki",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/wiki.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/wiki.py::retrieve"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_verify_wiki_retro.py::test_wiki_records_and_retrieves_only_matching_sections_within_a_budget"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_verify_wiki_retro.py::test_wiki_lint_finds_missing_files_and_outdated_entries"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Thrift Wiki"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work wiki --help"
+    }
+   ]
+  },
+  {
+   "id": "guardian",
+   "name": "Thrift Architecture Guardian",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/guard.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/guard.py::check"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_guardians.py::test_guardian_reports_api_breaks_duplicates_new_folders_and_rewrites"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_guardians.py::test_guardian_enforces_recorded_rules"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Architecture Guardian"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work guard --help"
+    }
+   ]
+  },
+  {
+   "id": "auditor",
+   "name": "Thrift Feature Parity Auditor",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/parity.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/parity.py::audit"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_guardians.py::test_parity_auditor_counts_criteria_and_never_rounds_up"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Feature Parity Auditor"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work parity --help"
+    }
+   ]
+  },
+  {
+   "id": "guardian",
+   "name": "Thrift Regression Guardian",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/regress.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/regress.py::compare"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_guardians.py::test_regression_guardian_finds_new_failures_and_restores_only_its_own_files"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Regression Guardian"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work regress --help"
+    }
+   ]
+  },
+  {
+   "id": "auditor",
+   "name": "Thrift Dependency Auditor",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/deps.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/deps.py::audit"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_guardians.py::test_dependency_auditor_finds_unused_undeclared_duplicates_licences_and_native_options"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Dependency Auditor"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work deps --help"
+    }
+   ]
+  },
+  {
+   "id": "guardian",
+   "name": "Thrift Release Guardian",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/work/release.py"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/release.py::check"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_guardians.py::test_release_guardian_needs_every_check_and_never_calls_a_beta_production_ready"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::Release Guardian"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work release --help"
+    }
+   ]
+  },
+  {
+   "id": "nexus-pipeline",
+   "name": "Nexus integration (work start)",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/pipeline.py::start"
+    },
+    {
+     "type": "symbol",
+     "value": "src/thrift_router/work/pipeline.py::second_opinion"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_pipeline.py::test_second_opinion_goes_through_nexus_with_the_change_as_data"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_pipeline.py::test_codex_can_build_and_claude_can_review"
+    },
+    {
+     "type": "doc",
+     "value": "README.md::work start"
+    },
+    {
+     "type": "command",
+     "value": "python -m thrift_router work start --help"
+    }
+   ]
+  },
+  {
+   "id": "dashboard",
+   "name": "Dashboard Work tab",
+   "kind": "native",
+   "criteria": [
+    {
+     "type": "file",
+     "value": "src/thrift_router/web/index.html"
+    },
+    {
+     "type": "test",
+     "value": "tests/test_work_pipeline.py::test_work_tab_adds_runs_and_controls_tasks"
+    },
+    {
+     "type": "doc",
+     "value": "src/thrift_router/web/index.html::tab-work"
+    }
+   ]
+  }
+ ]
+}

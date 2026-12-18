@@ -39,3 +39,15 @@ Short records of choices that shape Thrift, newest first.
 - On a subscription every run costs $0, so a dollar comparison always called the two strategies equal in cost. Plan tokens are compared instead, and unknown tokens mean no comparison, never zero.
 - The first live result (8 of 8 for both, review using about twice the tokens) is reported as it is: Nexus didn't help on those questions. A harder set is needed before any claim that it helps.
 
+
+## 18 December 2026 · Thrift Work (0.29.0b1)
+
+- **One command group and one tab, not fourteen tools.** Sukru asked for every capability to stay under the Thrift name and work through Nexus, memory and Subscription Saver. They live in `src/thrift_router/work/`, share one settings block (`work`), one state folder per project, the ledger and the budgets, and each can be switched off.
+- **Ideas, not code, from "101 percent of Astra 6.3" (MIT).** It is a set of instruction files for Codex. Thrift turns the ideas into its own deterministic code; the licence text is kept in `work/NOTICE`.
+- **Local first.** Brief, spec, effort router, verify, wiki, retro and the five guardians make no model calls. Only `work start`, `work queue run` and `work overnight run` use an executor.
+- **The work executor keeps your project's protections.** Unlike Thrift's text-only subscription calls (which run in an empty folder with no settings or hooks), the work executor must edit your project, so it runs there with your CLAUDE.md, hooks and deny rules switched on. It may read and edit files but never run a shell or browse; Thrift runs the checks itself afterwards.
+- **VERIFIED needs evidence.** Passing commands, evidence for every requirement in the change, no placeholders and no weakened tests. Anything less is PARTIALLY IMPLEMENTED, FAILED, BLOCKED or UNVERIFIED.
+- **Commands from documents or models never run.** Proof commands are your own and pass a check; test commands are built by Thrift from the project type, never copied from a file.
+- **A second model only when justified.** `work start` asks Nexus for a second opinion for the hardest tier or complex work in risky files, never by default.
+- **The effort router doesn't replace the receptionist by default.** It is a heuristic; replacing a paid call changes behaviour for existing users, so it is opt-in (`work settings --route-in-ask on`).
+- **No Gemini.** Removed from Thrift Work's scope at Sukru's request (18 December 2026). Providers are Claude Code, Codex (opt-in) and a program you allow.

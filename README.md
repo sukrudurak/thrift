@@ -189,6 +189,41 @@ thrift-router reconcile res_abc123 0.0042 --source "OpenAI usage page"
 Each reservation is settled once: repeating the same settlement does nothing, and a different answer is refused. If you turn ChatGPT off before resuming, its task moves to a Claude model.
 - **Status:** built and tested offline in 0.27.0 (reviewed and fixed in 0.27.1 and 0.27.2) with fake Codex and API responses. Not yet tried live.
 
+### 🧰 Thrift Work: plan, run, check and remember (0.29.0b1, pre-release)
+
+Fourteen capabilities in one command group, `thrift-router work`, and one 🧰 Work tab on the dashboard. They share Thrift's budgets, ledger, Subscription Saver, Nexus and memory, so nothing is set up or paid for twice. Only `work start`, `work queue run` and `work overnight run` make model calls, through the executor you chose (your Claude plan through Claude Code by default). Everything else is local and free.
+
+```bash
+thrift-router work start "Add a --json option to the rules report"   # brief → work → verify → remember
+thrift-router work queue add "Add CSV export" --authorise            # Thrift Persistent: keeps going on its own
+thrift-router work queue run                                         # stops at your limits, never loops
+thrift-router work verify --proof "python -m pytest -q"              # VERIFIED only with evidence
+thrift-router work status                                            # everything at a glance
+```
+
+| Capability | Command | What it does |
+|---|---|---|
+| Instruction Optimiser | `work instructions` | Cuts duplicate, generic and outdated lines from CLAUDE.md and AGENTS.md, shows the diff and the tokens saved per request, applies only with `--apply` after a backup, undoes with `--restore`. Never cuts commands, paths, do-not rules or security rules; contradictions are reported for you to settle. |
+| Task Brief | `work brief` | Turns a rough request into Goal, Context, Constraints, Done when, a proof command and blocker rules, from the request and your files only. Doesn't repeat rules the AI already loads. Gaps become written assumptions, not questions. |
+| Specification Engine | `work spec` | For bigger work: reads the architecture first (modules, importers, public names, tests), then writes stages, dependencies and risks to `docs/specs/NAME/vN.md`. A changed plan becomes a new version with a diff. |
+| Thrift Persistent | `work queue` | A task queue with authorisation, dependencies, checkpoints and resume after a crash. Only VERIFIED is done; a failure is retried with the report attached; the same failure twice blocks the task. Stops at task, time, plan-token or money limits, or when Subscription Saver says so. |
+| Thrift Overnight | `work overnight run` | Pushes one number (test time, bundle size, a score): baseline first, one commit per try on its own branch, kept only if the number improves, reset with `git reset --keep` otherwise. A try that edits the judge or a file outside your list is discarded. Never merges or pushes. |
+| Effort router | `work route` | Reads how hard a task is (no model call) and picks the model line and effort, with a cost estimate. With `work settings --route-in-ask on` it replaces the paid receptionist call in ordinary requests whenever it is sure (in a simulated run of six requests it saved three of six receptionist calls). |
+| Thrift Verify | `work verify` | Runs the proof command and the tests, reads the change for placeholders (TODO, `pass`, NotImplementedError, fake success values) and looks for evidence of every requirement. Statuses: VERIFIED, PARTIALLY IMPLEMENTED, FAILED, BLOCKED, UNVERIFIED. |
+| Thrift Retro | `work retro` | Failures become fingerprinted observations; a repeat becomes a lesson you can edit or delete. A lesson can become one reviewed line in CLAUDE.md (diff, backup, restore) and a wiki page. Secrets are refused. |
+| Thrift Wiki | `work wiki` | Project knowledge in `docs/wiki` (decisions, gotchas, how-tos, features, tasks, dependencies, lessons). A task gets only the few sections that match it, within a token budget: about 1,350 tokens on average instead of about 41,000 for the same documents pasted whole (measured on this repository's own documents). Lint finds missing files and entries older than the code they describe. |
+| Architecture Guardian | `work guard` | Compares a change with a snapshot: removed public names, changed parameters, duplicated functions, new top-level folders, rewrites, and the rules in `docs/architecture-rules.json`. |
+| Feature Parity Auditor | `work parity` | Checks `FEATURES.json` criteria (files, symbols, tests, docs, commands) and gives a completion percentage by a documented rule. Unchecked criteria count as not met. |
+| Regression Guardian | `work regress` | Records a baseline of every test and compares later runs: new failures, fixes, missing and slower tests. Recovery restores only files changed since the baseline that you hadn't already changed, and only with `--apply`. |
+| Dependency Auditor | `work deps` | Unused, undeclared and duplicated dependencies, installed sizes, licences against your project's licence, and standard-library alternatives. `--security` runs pip-audit or npm audit if you have them. |
+| Release Guardian | `work release` | Version consistency, tests, build, coverage, docs, critical notes, migrations and release notes. READY only when everything passed; a beta is never called production-ready. It never publishes. |
+
+- **Nexus integration:** `work start` takes the matching wiki sections, writes the brief, writes a spec only for complex work, lets one executor do the work, verifies it, and asks for a second opinion through a Nexus run only when it is justified (complex work in risky files, or the hardest tier, or `--second-opinion always`). One fix round follows when verification or the review found a problem. Each stage's overhead in tokens is shown next to the executor's own usage.
+- **Providers:** `claude-code` (your Claude plan; it may read and edit files, never run a shell or browse), `codex` (your ChatGPT plan, only if you turned it on), `command` (a program you allow, such as a local-model agent) and `demo`. Codex can build while Claude reviews through Nexus.
+- **Safety:** commands from documents or models are never run; your own proof commands must pass a check (no shell operators, no publish, push, upload, deploy or delete); commands run without API keys in their environment. Text from files and other models goes to a model wrapped as data, and wiki entries that read like instructions to an AI are refused or left out. Every action is kept in an audit history.
+- **Ideas from** [101 percent of Astra 6.3](https://github.com/51bodila/101-percent-of-astra-6.3) by 51bodila (MIT), which collects guidance from OpenAI, Andrej Karpathy and others. Thrift's code is its own; see `src/thrift_router/work/NOTICE`. More in [USER_GUIDE.md](USER_GUIDE.md).
+- **Status:** built and tested offline with simulated executors and models (94 new test cases). Not yet tried live with a real Claude Code or Codex run.
+
 ## 🧭 How the automatic route works (and what it doesn't do)
 
 - An open-ended request is first **sorted by Haiku** (a small paid call). Haiku chooses the starting step but **doesn't answer** the request.
