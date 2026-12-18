@@ -4,7 +4,7 @@ Branch `thrift-work-integration`, 18 December 2026, Linux (Python 3.13). Thrift 
 
 ## Overall: PARTIALLY VERIFIED
 
-Everything that can be checked offline was checked and passed. It is **not** fully verified because no real executor run (Claude Code or Codex doing real work) has been made, and the CI run on Windows and macOS is still to come.
+Everything that can be checked offline was checked and passed. It is **not** fully verified because no real executor run (Claude Code or Codex doing real work) has been made.
 
 ## Evidence
 
@@ -18,6 +18,7 @@ Everything that can be checked offline was checked and passed. It is **not** ful
 | Architecture Guardian | this branch against a snapshot of `main` | no public name removed or changed, no new top-level folder, no rewrite; 1 low note (`rank` exists in both the playbook and long-context mode: long-context mode now calls the playbook's, so it is a thin wrapper) |
 | Release Guardian | `work release --build` | **READY** as a pre-release: version consistent, tests pass, wheel and sdist build, CHANGELOG entry, no critical notes, no migration files. Not production-ready: it is a beta and coverage is not measured |
 | Dependency Auditor | `work deps` | no new dependency; nothing unused or undeclared; licences fit MIT |
+| CI (pull request #46) | GitHub Actions: Ubuntu, Windows and macOS on Python 3.10 and 3.13, plus the documents and push runs | **14 of 14 passed** |
 | Lint | `pyflakes` on all new and changed files | clean (one older unused import in `web.py` left as it was) |
 | Dashboard | Playwright on Chrome at 1280 px, 390 px and in dark mode | no page errors; no sideways scroll; the queue ran from the page; see `docs/evidence/work-tab.png` |
 | Token measurements | `python tools/work_token_benchmark.py` | reproducible; see TOKEN_EFFICIENCY_REPORT.md |
@@ -54,6 +55,5 @@ Everything that can be checked offline was checked and passed. It is **not** ful
 ## Not verified
 
 - A real Claude Code or Codex run doing work (every executor test uses a fake runner). The Claude Code flags were checked against Claude Code 2.1.352's help text.
-- Windows and macOS: CI runs them when the branch is pushed.
 - Answer quality and real token use with Thrift Work against without it (see TOKEN_EFFICIENCY_REPORT.md).
 - The Gemini adapter (not built).
