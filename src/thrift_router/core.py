@@ -701,7 +701,10 @@ class Thrift:
                 names = m["checks"]
                 required = list(m.get("required_checks", []))
             else:
-                step, task_type, reason = self._sort(op, prompt, file_names, sess, allow_over_budget)
+                from .work import route as work_route
+                local = None if sess and sess.last_task_type else work_route.ask_route(prompt, file_names, cfg)
+                # a confident local reading replaces the paid receptionist call; otherwise the receptionist decides
+                step, task_type, reason = local or self._sort(op, prompt, file_names, sess, allow_over_budget)
                 request = prompt
                 by_type = cfg["checks_by_task_type"]
                 names = by_type.get(task_type, by_type["default"])
