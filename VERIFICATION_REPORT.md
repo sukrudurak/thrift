@@ -2,9 +2,9 @@
 
 Branch `thrift-work-integration`, 18 December 2026, Linux (Python 3.13). Thrift Work was used to check itself wherever it could. Statuses use Thrift Verify's own words.
 
-## Overall: PARTIALLY VERIFIED
+## Overall: VERIFIED for Claude Code; Codex not tried live
 
-Everything that can be checked offline was checked and passed. It is **not** fully verified because no real executor run (Claude Code or Codex doing real work) has been made.
+Everything that can be checked offline was checked and passed, and a first live run with Claude Code on your plan verified three real tasks (below). The Codex executor and Thrift Overnight have not been run live yet.
 
 ## Evidence
 
@@ -52,7 +52,20 @@ Everything that can be checked offline was checked and passed. It is **not** ful
 4. Thrift Verify flagged code that only talks about placeholders (33 false alarms on this branch). Made precise, with a test and an explicit ignore marker.
 5. The Work endpoint could report a finished run as still running. Fixed by reading the run flag first.
 
+## First live run (18 December 2026, Windows, Claude Code 2.1.346, your Claude plan)
+
+A tiny sample project, Thrift 0.29.0b1 from PyPI, nothing charged (`cost_usd` 0 on every call).
+
+| Step | Result | Time | Tokens (Claude Code's own usage) |
+|---|---|---|---|
+| `work start`: add multiply with a test | **VERIFIED** (proof `python -m pytest -q` passed) | 15 s | 8 in, 986 out, 19,723 cache write, 101,540 cache read |
+| Queue task 1: subtract with a test | **VERIFIED**, first try | 9 s | 8 in, 1,022 out, 14,330 cache write, 96,322 cache read |
+| Queue task 2: divide with ValueError on zero, with tests | **VERIFIED**, first try | 9 s | 6 in, 1,194 out, 14,623 cache write, 68,460 cache read |
+| Tests afterwards | 5 passed | | |
+
+The queue ran both tasks without being told to continue, stopped by itself ("no authorised task left") and recorded every call in the ledger. Thrift's own brief added about 287 tokens; nearly all of each run's tokens were Claude Code reading its own system prompt and tools from cache.
+
 ## Not verified
 
-- A real Claude Code or Codex run doing work (every executor test uses a fake runner). The Claude Code flags were checked against Claude Code 2.1.352's help text.
+- A live Codex executor run, a live Thrift Overnight run and a live second opinion through Nexus.
 - Answer quality and real token use with Thrift Work against without it (see TOKEN_EFFICIENCY_REPORT.md).
