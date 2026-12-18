@@ -14,8 +14,9 @@ deploys: at the end it prints the commands for you to run yourself once you agre
   migration   when migration or schema files changed since the last tag, a migration guide or a
               CHANGELOG note says so
 
-Verdict: READY only when every check passed. A check that could not run makes it UNVERIFIED, never READY.
-A pre-release version number (a, b, rc, dev, -beta) can be READY but is never called production-ready.
+Verdict: READY only when every check passed (coverage may be missing for READY). A check that could not
+run makes it UNVERIFIED, never READY. Production-ready needs READY, a final version number (not a, b, rc,
+dev or -beta) and measured coverage of at least 70%.
 """
 
 import re
@@ -130,6 +131,8 @@ def check(project=".", build=False, run_tests=True, config=None):
         ("; README present" if (root / "README.md").exists() else "; no README"))
     critical = []
     for f in common.project_files(root, {".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".cs", ".php", ".rb"}):
+        if verify.TEST_FILE.search(f):
+            continue  # tests hold example text on purpose
         for i, ln in enumerate(common.read_text(root / f).splitlines(), 1):
             if re.search(r"(#|//|/\*)\s*(TODO|FIXME)\b.*\b(critical|security|blocker)\b", ln, re.I):
                 critical.append(f"{f}:{i}")
@@ -141,7 +144,7 @@ def check(project=".", build=False, run_tests=True, config=None):
     tag = last_tag(root)
     if tag:
         _, changed = common.git(["diff", "--name-only", tag], root)
-        mig = [f for f in changed.splitlines() if re.search(r"migrat|schema", f, re.I)]
+        mig = [f for f in changed.splitlines() if re.search(r"migrat|schema", f, re.I) and not f.endswith(".md")]
         guide = (root / "MIGRATION_GUIDE.md").exists() and "MIGRATION_GUIDE.md" in changed
         mentioned = bool(re.search(r"(?i)migrat", ch[:4000]))
         add("migration", "pass" if not mig or guide or mentioned else "fail",
@@ -155,7 +158,10 @@ def check(project=".", build=False, run_tests=True, config=None):
     verdict = "NOT READY" if fails else "UNVERIFIED" if unverified else "READY"
     pre = bool(version and PRE.search(version.split(".")[-1]))
     report = {"at": common.now(), "version": version, "verdict": verdict, "pre_release": pre,
-              "production_ready": verdict == "READY" and not pre, "checks": checks, "since_tag": tag,
+              # production-ready also needs measured coverage: an unmeasured suite can't vouch for it
+              "production_ready": verdict == "READY" and not pre and
+              next(c for c in checks if c["name"] == "coverage")["status"] == "pass",
+              "checks": checks, "since_tag": tag,
               "notes": notes(root, tag),
               "next_steps": ([f"git tag v{version}", "git push --tags", "then publish with your own release process"]
                              if verdict == "READY" else [])}
