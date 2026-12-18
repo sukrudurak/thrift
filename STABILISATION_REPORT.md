@@ -556,3 +556,21 @@ Sukru ran the prepared live check with a real OpenAI key in an isolated Thrift f
 
 **Still open:** collecting both batches once OpenAI finishes them, comparing the two billed calls with OpenAI's usage page, and one Codex run after the plan limit resets.
 
+
+## One-week pilot review (12–18 December 2026, Windows)
+
+Collected on 18 December 2026 from the normal Thrift data folder on Sukru's PC (read-only: `--report --days 7`, `session status`, `allowance status`, `rules`, the ledger and the saved Nexus runs). Thrift 0.29.0b1 was installed at the time of the review.
+
+| Question | Finding | Evidence |
+|---|---|---|
+| Did any optional job pause wrongly? | No. No job paused at all: allowance pausing is off (no `allowance keep` limits set), and no ledger entry or Nexus run mentions a pause. | 0 pause entries; 24 Nexus runs, all `done` |
+| Did any resumed job repeat a call? | No. | 93 calls, 0 duplicate `call_id`; 92 token reservations, each closed by exactly one call; 0 open holds; no task id repeated inside any of the 24 Nexus runs |
+| Did status-line readings arrive? | **No.** The wrapper is installed (`allowance_statusline.py`, and `session status` says the status line is set up), but `allowance_readings.json` is still empty, so the forecast says "insufficient data". | `allowance_readings.json` = `{}` |
+| How much allowance did Thrift use? | 92 Claude Code runs, 165,468 tokens (about $0.51 at API prices, not charged), plus 1 Codex run of 15,689 tokens on the ChatGPT plan. No API money: $0.0000. Haiku 43%, Sonnet 41.5%, Opus 6.9%, ChatGPT 8.7% of tokens. | `--report --days 7` |
+| When was Thrift used? | Only on 12–13 December (setup day, benchmarks and Nexus trials). The normal data folder shows no use after 13 December 00:14 UTC. The Thrift Work live check on 18 December ran in its own isolated folder, so it is not in these figures. | ledger time range |
+
+**Why no readings, most likely:** Claude Code runs the status line only in interactive terminal sessions. Thrift's own runs use `claude -p`, which never shows a status line, and there is no sign of an interactive Claude Code session since setup. The wrapper itself is covered by tests. This could not be confirmed from the PC because Claude Code's own folder is not readable from this session. Next step: open one interactive `claude` session in a terminal, send one message, then run `thrift-router allowance status`.
+
+**Bugs found:** none. No code change was needed, so no release came out of this review.
+
+**Rule to tidy:** a test rule, `trial-tickets` (Haiku for a one-word ticket label), was saved on 12 December during the trial. It has seen 0 requests since, so it shows "insufficient evidence". It can be removed if it is not wanted.
