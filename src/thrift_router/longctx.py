@@ -19,7 +19,7 @@ import math
 from pathlib import Path
 
 from .accounting import price_usage
-from .playbook import _tokens
+from .playbook import rank as playbook_rank
 
 CHARS_PER_TOKEN = 4
 CHUNK_TOKENS = 1500
@@ -66,23 +66,11 @@ def chunks(files, size=CHUNK_TOKENS):
 
 
 def rank(question, parts, k=RETRIEVE_K):
-    """BM25 over the parts. Returns the best k, best first."""
-    docs = [_tokens(name + " " + text) for name, text in parts]
-    if not docs:
+    """BM25 over the parts (the playbook's own ranking). Returns the best k, best first."""
+    if not parts:
         return []
-    avg = sum(map(len, docs)) / len(docs)
-    q = set(_tokens(question))
-    scored = []
-    for (name, text), d in zip(parts, docs):
-        s = 0.0
-        for term in q:
-            tf = d.count(term)
-            if tf:
-                df = sum(1 for x in docs if term in x)
-                s += math.log(1 + (len(docs) - df + 0.5) / (df + 0.5)) * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * len(d) / avg))
-        scored.append((s, name, text))
-    scored.sort(key=lambda x: -x[0])
-    return [(n, t) for s, n, t in scored[:k] if s > 0] or [(n, t) for s, n, t in scored[:1]]
+    found = playbook_rank(question, list(parts), lambda p: p[0] + " " + p[1], k=k, min_score=1e-12)
+    return [p for _, p in found] or [tuple(parts[0])]
 
 
 def _cost(t, model, input_tokens, output_tokens=OUTPUT_TOKENS):

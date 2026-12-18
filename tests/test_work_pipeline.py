@@ -12,7 +12,7 @@ import pytest
 from thrift_router import Thrift, allowance, nexus
 from thrift_router.cli import main
 from thrift_router.web import make_handler
-from thrift_router.work import executors, pipeline, queue, wiki
+from thrift_router.work import executors, pipeline, wiki
 from work_helpers import add_multiply, make_repo
 
 REQ = "Add a multiply function to calc.py that returns the product of two numbers."
@@ -148,11 +148,11 @@ def test_work_tab_adds_runs_and_controls_tasks(server):
     assert status == 200 and not added["task"]["authorised"]
     assert call(base, "/api/work/queue-authorise", {})[1]["ids"] == [added["task"]["id"]]
     assert call(base, "/api/work/queue-run", {})[0] == 200
-    for _ in range(100):
-        d = call(base, "/api/work")[1]
-        if not d["live"]["running"]:
-            break
+    for _ in range(600):  # the run includes the project's own test suite, so give it up to a minute
         time.sleep(0.1)
+        d = call(base, "/api/work")[1]
+        if not d["live"]["running"] and d["queue"]["counts"].get("pending") is None:
+            break
     assert d["queue"]["counts"] == {"unverified": 1} and any("Queue stopped" in ln for ln in d["live"]["lines"])
     assert call(base, "/api/work/setting", {"capability": "deps", "on": False})[0] == 200
     assert call(base, "/api/work")[1]["settings"]["enabled"]["deps"] is False

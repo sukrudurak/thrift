@@ -95,7 +95,7 @@ def test_the_test_command_is_built_by_thrift_not_copied_from_files(tmp_path):
 
 
 def test_invalid_settings_are_refused_clearly():
-    from thrift_router.work import executors, route
+    from thrift_router.work import executors
     with pytest.raises(executors.ExecutorError, match="Unknown executor"):
         executors.make({}, "skynet")
     with pytest.raises(executors.ExecutorError, match="executor_command"):

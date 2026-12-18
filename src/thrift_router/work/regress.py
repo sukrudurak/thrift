@@ -17,7 +17,6 @@ earlier changes are never touched. Zero model calls.
 
 import re
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 from . import common
 

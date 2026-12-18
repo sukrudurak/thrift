@@ -70,7 +70,7 @@ def refresh_architecture(root):
     by_size = sorted(arch["modules"].items(), key=lambda x: -x[1]["lines"])[:15]
     used = sorted(arch["importers"].items(), key=lambda x: -len(x[1]))[:8]
     text = ["# Architecture", "", "Written by Thrift from the code. Refresh it with: thrift-router work wiki "
-            "--refresh", "", f"- Languages: " + ", ".join(f"{k} ({v} files)" for k, v in arch["languages"].items()),
+            "--refresh", "", "- Languages: " + ", ".join(f"{k} ({v} files)" for k, v in arch["languages"].items()),
             f"- Tests: {len(arch['tests'])} files" + (f"; run with `{' '.join(arch['test_command'])}`"
                                                        if arch["test_command"] else ""),
             *[f"- Entry point: {e}" for e in arch["entry_points"]], "", "## Largest modules",

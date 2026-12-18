@@ -21,7 +21,7 @@ A pre-release version number (a, b, rc, dev, -beta) can be READY but is never ca
 import re
 from pathlib import Path
 
-from . import common, regress, verify
+from . import common, verify
 
 PRE = re.compile(r"(a|b|rc|dev|alpha|beta|pre|-)\d*", re.I)
 

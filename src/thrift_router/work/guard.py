@@ -28,6 +28,11 @@ from pathlib import Path
 from . import common
 
 RULES_FILE = "docs/architecture-rules.json"
+# names a project uses by convention in many modules (one per module): never a sign of duplicated work
+CONVENTIONAL = {"main", "run", "build", "load", "save", "check", "plan", "init", "add", "remove", "to_text",
+                "to_markdown", "to_dict", "folder", "settings", "find", "compare", "available", "dumps", "loads",
+                "summary", "status", "setup", "start", "stop", "write", "read", "get", "set", "update", "parse",
+                "render", "report", "make", "create", "delete", "list", "show", "help", "test", "slug"}
 
 
 def _py_api(text):
@@ -130,10 +135,11 @@ def check(project=".", baseline=None):
                              "what": f"same body as {old_bodies[h]}: reuse it instead"})
     for name in now["api"]:
         f, short = name.split("::")
-        if name not in base["api"] and "." not in short and any(o != f for o in old_names.get(short, [])):
+        others = [o for o in old_names.get(short, []) if o != f]
+        if name not in base["api"] and "." not in short and short not in CONVENTIONAL and len(others) == 1:
             findings.append({"kind": "duplicate", "severity": "low", "where": name,
-                             "what": f"a function called {short} already exists in "
-                                     f"{', '.join(o for o in old_names[short] if o != f)}"})
+                             "what": f"a function called {short} already exists in {others[0]}: check it isn't "
+                                     "the same job"})
     for folder in sorted(set(now["folders"]) - set(base["folders"])):
         findings.append({"kind": "structure", "severity": "medium", "where": folder + "/",
                          "what": "new top-level folder: check it fits the existing layout"})

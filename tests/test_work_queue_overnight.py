@@ -80,7 +80,7 @@ def test_limits_stop_the_queue(tmp_path):
 def test_pause_and_cancel_are_respected(tmp_path):
     root = make_repo(tmp_path / "p")
     q = queue.Queue(root)
-    t1 = q.add("First task for calc.py", authorise=True)
+    q.add("First task for calc.py", authorise=True)
     t2 = q.add("Second task for calc.py", authorise=True)
 
     def act(text, p):
@@ -97,7 +97,7 @@ def test_dependencies_wait_for_the_earlier_task(tmp_path):
     root = make_repo(tmp_path / "p")
     q = queue.Queue(root)
     t1 = q.add("Add a multiply function to calc.py that returns the product.", authorise=True)
-    t2 = q.add("Add a test for multiply", after=[t1["id"]], authorise=True)
+    q.add("Add a test for multiply", after=[t1["id"]], authorise=True)
     order = []
 
     def act(text, p):
