@@ -222,7 +222,7 @@ def is_git(project):
 PROGRAMS = {"python", "python3", "py", "pytest", "npm", "npx", "pnpm", "yarn", "node", "deno", "bun", "go",
             "cargo", "make", "mvn", "gradle", "gradlew", "dotnet", "ruby", "rspec", "bundle", "rake", "php",
             "phpunit", "composer", "tsc", "eslint", "ruff", "mypy", "flake8", "black", "jest", "vitest",
-            "thrift-router", "git"}
+            "thrift-router", "git", "pip-audit"}
 GIT_READ_ONLY = {"status", "diff", "log", "show", "rev-parse", "ls-files", "describe"}
 # words that make a command change things outside the project or spend money: never run by Thrift
 FORBIDDEN_WORDS = {"publish", "unpublish", "upload", "deploy", "push", "login", "adduser", "twine", "release",
