@@ -1,5 +1,5 @@
 {
-  "commit": "734c49e",
+  "commit": "20a5b81",
   "measured": {
     "instructions": {
       "messy_sample": {
@@ -8,15 +8,15 @@
         "saved_per_request": 52
       },
       "thrift_repo": {
-        "before": 1316,
-        "after": 1316,
+        "before": 1373,
+        "after": 1373,
         "saved_per_request": 0
       }
     },
     "knowledge": {
-      "documents_pasted_whole": 41009,
-      "whole_wiki": 27712,
-      "retrieved_average": 1352,
+      "documents_pasted_whole": 41234,
+      "whole_wiki": 27942,
+      "retrieved_average": 1348,
       "retrieval_budget": 1500,
       "per_query": [
         {
@@ -37,7 +37,7 @@
         {
           "query": "How does Subscription Saver decide to pause?",
           "sections": 2,
-          "tokens": 1316
+          "tokens": 1294
         },
         {
           "query": "Which checks make a release ready?",
@@ -116,15 +116,15 @@
     "comparison": {
       "task": "Add a --json option to the rules report so scripts can read it. Do not change the text output.",
       "standard": {
-        "tokens": 42866,
+        "tokens": 43148,
         "what": "instruction files + project documents pasted whole + request + rules repeated in the prompt"
       },
       "existing_thrift": {
-        "tokens": 1339,
+        "tokens": 1396,
         "what": "instruction files + request (no project knowledge, no brief)"
       },
       "thrift_with_work": {
-        "tokens": 2929,
+        "tokens": 2982,
         "what": "optimised instruction files + matching wiki sections + brief"
       },
       "note": "prompt side only, one request; the existing set-up sends less because it sends no project knowledge at all: the new set-up adds knowledge at about 3.3% of the cost of pasting the documents"

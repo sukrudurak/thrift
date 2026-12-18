@@ -8,7 +8,7 @@ Reproduce every number in this report with:
 python tools/work_token_benchmark.py --out docs/evidence/work-token-benchmark.json
 ```
 
-No model calls, no network and no API key are needed. The corpus is this repository's own documents (README.md, ROADMAP.md, STABILISATION_REPORT.md, docs/decisions.md) and its own CLAUDE.md files, so the results only change when those files change. The raw results are in `docs/evidence/work-token-benchmark.json`.
+No model calls, no network and no API key are needed. The corpus is this repository's own documents (README.md, ROADMAP.md, STABILISATION_REPORT.md, docs/decisions.md) and its own CLAUDE.md files, so the results only change when those files change (they grow as the documents grow; the figures below are from the commit named in the JSON file). The raw results are in `docs/evidence/work-token-benchmark.json`.
 
 ## How tokens are counted
 
@@ -32,9 +32,9 @@ Text sizes are measured exactly in characters and shown as tokens with Thrift's 
 
 ## 2. Measured results
 
-**Instruction files (loaded with every request).** A typical over-written CLAUDE.md (the sample in the tests) went from about 100 to 48 tokens: about 52 tokens saved on every request. Thrift's own instruction files (about 1,316 tokens with the `@docs/now.md` import) had nothing to cut. That is a correct result, not a failure: the optimiser does not invent savings.
+**Instruction files (loaded with every request).** A typical over-written CLAUDE.md (the sample in the tests) went from about 100 to 48 tokens: about 52 tokens saved on every request. Thrift's own instruction files (about 1,400 tokens with the `@docs/now.md` import) had nothing to cut. That is a correct result, not a failure: the optimiser does not invent savings.
 
-**Project knowledge.** Pasting this repository's four main documents whole costs about 41,000 tokens. The same knowledge as a wiki is about 27,700 tokens, and Thrift Wiki retrieved on average about 1,350 tokens (2–4 sections) for six real questions, within its 1,500-token budget. That is about 3.3% of pasting the documents. Whether the retrieved sections were enough to answer each question well was **not** measured.
+**Project knowledge.** Pasting this repository's four main documents whole costs about 41,000 tokens. The same knowledge as a wiki is about 27,900 tokens, and Thrift Wiki retrieved on average about 1,350 tokens (2–4 sections) for six real questions, within its 1,500-token budget. That is about 3.3% of pasting the documents. Whether the retrieved sections were enough to answer each question well was **not** measured.
 
 **The paid receptionist call.** In a simulated run of six requests, ask() made six receptionist calls normally and three with the effort router switched on (it was confident about three requests and decided locally). That is a measured halving of receptionist calls on this set. The token figures for those calls (1,316 against 663) come from the demo client and are simulated.
 
@@ -46,14 +46,14 @@ Task: "Add a --json option to the rules report so scripts can read it. Do not ch
 
 | Set-up | Tokens (estimate) | What goes in |
 |---|---|---|
-| Standard AI development without Thrift | about 42,900 | instruction files + the project documents pasted whole + the request + the rules repeated in the prompt |
-| Existing Thrift | about 1,340 | instruction files + the request |
-| Thrift with Thrift Work | about 2,930 | optimised instruction files + the matching wiki sections + the brief |
+| Standard AI development without Thrift | about 43,100 | instruction files + the project documents pasted whole + the request + the rules repeated in the prompt |
+| Existing Thrift | about 1,400 | instruction files + the request |
+| Thrift with Thrift Work | about 2,980 | optimised instruction files + the matching wiki sections + the brief |
 
 How to read this honestly:
 
 - Against pasting everything, Thrift Work sends about 93% fewer prompt tokens.
-- Against existing Thrift it sends **more** (about 1,600 tokens), because existing Thrift sends no project knowledge at all. Whether that knowledge saves more tokens later (fewer wrong turns, fewer files read by the agent, fewer retries) is the real question, and it is **not measured yet**.
+- Against existing Thrift it sends **more** (about 1,590 tokens), because existing Thrift sends no project knowledge at all. Whether that knowledge saves more tokens later (fewer wrong turns, fewer files read by the agent, fewer retries) is the real question, and it is **not measured yet**.
 - These are prompt-side figures for one request. Agents also read files, call tools and write; none of that is in this table.
 
 ## 4. Not measured

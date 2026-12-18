@@ -175,10 +175,12 @@ def make_handler(thrift, port, project_dir=None):
                                                    "running": bool(live.get("thread") and live["thread"].is_alive())}))
             if url.path == "/api/work":
                 from .work import pipeline as work_pipeline
-                st = work_pipeline.status(project_dir)
                 live = state.get("work") or {}
-                st["live"] = {"running": bool(live.get("thread") and live["thread"].is_alive()),
-                              "lines": live.get("lines", [])[-40:]}
+                # read "is it running" before the saved state: a run that has stopped has written its final state
+                running = bool(live.get("thread") and live["thread"].is_alive())
+                lines = list(live.get("lines", []))[-40:]
+                st = work_pipeline.status(project_dir)
+                st["live"] = {"running": running, "lines": lines}
                 st["demo"] = thrift.demo
                 return self._send(200, _json_safe(st))
             if url.path == "/api/audit-report":

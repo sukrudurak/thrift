@@ -154,7 +154,7 @@ def test_work_tab_adds_runs_and_controls_tasks(server):
         if not d["live"]["running"] and d["queue"]["counts"].get("pending") is None:
             break
     finished = {k: v for k, v in d["queue"]["counts"].items() if k in ("done", "unverified", "failed", "blocked")}
-    assert sum(finished.values()) == 1 and sum(d["queue"]["counts"].values()) == 1, d["queue"]["counts"]
+    assert sum(finished.values()) == 1 and sum(d["queue"]["counts"].values()) == 1, (d["queue"]["counts"], d["live"])
     assert any("Queue stopped" in ln for ln in d["live"]["lines"])
     assert call(base, "/api/work/setting", {"capability": "deps", "on": False})[0] == 200
     assert call(base, "/api/work")[1]["settings"]["enabled"]["deps"] is False
