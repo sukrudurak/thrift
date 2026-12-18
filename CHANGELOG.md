@@ -2,7 +2,7 @@
 
 Newest first. Earlier versions are described in the [GitHub releases](https://github.com/sukrudurak/thrift/releases) and in STABILISATION_REPORT.md.
 
-## 0.29.0b1 (pre-release, not published)
+## 0.29.0b1 (pre-release, 18 December 2026)
 
 ### Added
 - **Thrift Work** (`thrift-router work …` and the dashboard's 🧰 Work tab): fourteen capabilities that share Thrift's budgets, ledger, Subscription Saver, Nexus, playbook and memory.
