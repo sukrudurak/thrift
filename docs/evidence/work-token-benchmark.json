@@ -1,5 +1,5 @@
 {
-  "commit": "0cfc1ab",
+  "commit": "734c49e",
   "measured": {
     "instructions": {
       "messy_sample": {
@@ -14,9 +14,9 @@
       }
     },
     "knowledge": {
-      "documents_pasted_whole": 38835,
-      "whole_wiki": 27196,
-      "retrieved_average": 1281,
+      "documents_pasted_whole": 41009,
+      "whole_wiki": 27712,
+      "retrieved_average": 1352,
       "retrieval_budget": 1500,
       "per_query": [
         {
@@ -42,7 +42,7 @@
         {
           "query": "Which checks make a release ready?",
           "sections": 4,
-          "tokens": 1015
+          "tokens": 1439
         },
         {
           "query": "How are reservations settled after a lost response?",
@@ -56,7 +56,7 @@
         {
           "request": "Fix the typo in README.md",
           "request_tokens": 6,
-          "brief_tokens": 235,
+          "brief_tokens": 20,
           "tier": "simple"
         },
         {
@@ -74,7 +74,7 @@
         {
           "request": "Rename the variable total to subtotal in report.py",
           "request_tokens": 12,
-          "brief_tokens": 247,
+          "brief_tokens": 26,
           "tier": "simple"
         },
         {
@@ -91,7 +91,7 @@
         }
       ],
       "rules_not_repeated_tokens": 518,
-      "average_overhead": 237
+      "average_overhead": 164
     },
     "spec": {
       "request": "Refactor the ledger across modules for concurrency and migrate existing files",
@@ -116,7 +116,7 @@
     "comparison": {
       "task": "Add a --json option to the rules report so scripts can read it. Do not change the text output.",
       "standard": {
-        "tokens": 40692,
+        "tokens": 42866,
         "what": "instruction files + project documents pasted whole + request + rules repeated in the prompt"
       },
       "existing_thrift": {
@@ -124,7 +124,7 @@
         "what": "instruction files + request (no project knowledge, no brief)"
       },
       "thrift_with_work": {
-        "tokens": 2858,
+        "tokens": 2929,
         "what": "optimised instruction files + matching wiki sections + brief"
       },
       "note": "prompt side only, one request; the existing set-up sends less because it sends no project knowledge at all: the new set-up adds knowledge at about 3.3% of the cost of pasting the documents"

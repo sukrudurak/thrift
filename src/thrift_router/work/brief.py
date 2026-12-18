@@ -104,12 +104,22 @@ def build(request, project=".", proof=None, extra_context=None):
              "may_decide": ["names, small helper functions and file layout inside the files above",
                             "how to test it, as long as the proof command passes"],
              "assumptions": assumptions, "analysis": a}
-    brief["markdown"] = to_markdown(brief, extra_context)
+    # a one-line fix gets a one-line-sized brief: the full template would cost more than it saves
+    brief["markdown"] = compact(brief) if a["tier"] == "simple" and not extra_context else to_markdown(brief, extra_context)
     brief["tokens"] = common.tokens(brief["markdown"])
     d = common.state_dir(root) / "briefs"
     common.write_json(d / f"{brief['id']}.json", brief)
     common.audit(root, "brief", "built", id=brief["id"], tokens=brief["tokens"], tier=a["tier"])
     return brief
+
+
+def compact(b):
+    lines = [b["goal"]]
+    lines += [f"Keep: {c}" for c in b["constraints"][:3]]
+    if b["proof"]:
+        lines.append(f"Done when `{b['proof']}` passes.")
+    lines.append("Change only what this needs; say which files changed.")
+    return "\n".join(lines)
 
 
 def to_markdown(b, extra_context=None):
