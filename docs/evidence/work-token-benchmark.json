@@ -1,0 +1,138 @@
+{
+  "commit": "0cfc1ab",
+  "measured": {
+    "instructions": {
+      "messy_sample": {
+        "before": 100,
+        "after": 48,
+        "saved_per_request": 52
+      },
+      "thrift_repo": {
+        "before": 1316,
+        "after": 1316,
+        "saved_per_request": 0
+      }
+    },
+    "knowledge": {
+      "documents_pasted_whole": 38835,
+      "whole_wiki": 27196,
+      "retrieved_average": 1281,
+      "retrieval_budget": 1500,
+      "per_query": [
+        {
+          "query": "Why does Nexus stop instead of repeating a call whose outcome is unknown?",
+          "sections": 2,
+          "tokens": 1324
+        },
+        {
+          "query": "How is a batch with expired rows collected?",
+          "sections": 3,
+          "tokens": 1498
+        },
+        {
+          "query": "What does the Codex sign-in check do?",
+          "sections": 2,
+          "tokens": 1254
+        },
+        {
+          "query": "How does Subscription Saver decide to pause?",
+          "sections": 2,
+          "tokens": 1316
+        },
+        {
+          "query": "Which checks make a release ready?",
+          "sections": 4,
+          "tokens": 1015
+        },
+        {
+          "query": "How are reservations settled after a lost response?",
+          "sections": 2,
+          "tokens": 1278
+        }
+      ]
+    },
+    "brief": {
+      "rows": [
+        {
+          "request": "Fix the typo in README.md",
+          "request_tokens": 6,
+          "brief_tokens": 235,
+          "tier": "simple"
+        },
+        {
+          "request": "Add a --json option to the rules report so scripts can read it. Do not change the text output.",
+          "request_tokens": 23,
+          "brief_tokens": 261,
+          "tier": "medium"
+        },
+        {
+          "request": "Refactor the ledger across modules for concurrency and migrate existing files",
+          "request_tokens": 19,
+          "brief_tokens": 261,
+          "tier": "complex"
+        },
+        {
+          "request": "Rename the variable total to subtotal in report.py",
+          "request_tokens": 12,
+          "brief_tokens": 247,
+          "tier": "simple"
+        },
+        {
+          "request": "Write a test for the allowance forecast",
+          "request_tokens": 9,
+          "brief_tokens": 242,
+          "tier": "medium"
+        },
+        {
+          "request": "Find the root cause of the intermittent race condition in batch collection and prove the fix",
+          "request_tokens": 23,
+          "brief_tokens": 268,
+          "tier": "hardest"
+        }
+      ],
+      "rules_not_repeated_tokens": 518,
+      "average_overhead": 237
+    },
+    "spec": {
+      "request": "Refactor the ledger across modules for concurrency and migrate existing files",
+      "spec_tokens": 302,
+      "added_to_the_executor_prompt": 30
+    },
+    "router_in_ask": {
+      "requests": 6,
+      "receptionist_calls_off": 6,
+      "receptionist_calls_on": 3,
+      "receptionist_tokens_off_simulated": 1316,
+      "receptionist_tokens_on_simulated": 663,
+      "decisions": [
+        "simple (local)",
+        "medium (receptionist)",
+        "complex (receptionist)",
+        "simple (local)",
+        "medium (receptionist)",
+        "hardest (local)"
+      ]
+    },
+    "comparison": {
+      "task": "Add a --json option to the rules report so scripts can read it. Do not change the text output.",
+      "standard": {
+        "tokens": 40692,
+        "what": "instruction files + project documents pasted whole + request + rules repeated in the prompt"
+      },
+      "existing_thrift": {
+        "tokens": 1339,
+        "what": "instruction files + request (no project knowledge, no brief)"
+      },
+      "thrift_with_work": {
+        "tokens": 2858,
+        "what": "optimised instruction files + matching wiki sections + brief"
+      },
+      "note": "prompt side only, one request; the existing set-up sends less because it sends no project knowledge at all: the new set-up adds knowledge at about 3.3% of the cost of pasting the documents"
+    }
+  },
+  "not_measured": [
+    "tokens a model spends reasoning and writing (needs live runs)",
+    "answer quality with and without the extra context (needs a benchmark with checks)",
+    "Claude Code's own system prompt and tool definitions (outside Thrift's control)"
+  ]
+}

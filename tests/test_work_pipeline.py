@@ -102,6 +102,8 @@ def test_command_line_covers_the_capabilities(tmp_path, capsys):
     assert main(P + ["queue", "run", "--demo"]) == 0
     assert main(P + ["guard", "--snapshot"]) == 0 and main(P + ["guard"]) == 0
     assert main(P + ["deps"]) == 0
+    assert main(P + ["regress", "--baseline"]) == 0 and "Baseline: exit 0" in capsys.readouterr().out
+    assert main(P + ["regress"]) == 0 and "no regressions" in capsys.readouterr().out
     assert main(P + ["status"]) == 0
     out = capsys.readouterr().out
     assert "Thrift Work in" in out and "queue:" in out

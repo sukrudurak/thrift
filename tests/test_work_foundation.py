@@ -142,3 +142,13 @@ def test_tasks_added_from_many_threads_are_all_kept(tmp_path):
     for t in threads:
         t.join()
     assert len(q.load()["tasks"]) == 12
+
+
+def test_git_configuration_survives_the_clean_environment(monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.directory")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "*")
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    env = common.clean_env()
+    assert env["GIT_CONFIG_KEY_0"] == "safe.directory" and "OPENAI_API_KEY" not in env and "GITHUB_TOKEN" not in env

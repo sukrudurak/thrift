@@ -107,7 +107,7 @@ class ClaudeCodeExecutor:
 
     def run(self, brief_text, project, line="sonnet", effort="medium", timeout=1800, op_id=None, hold=60_000):
         res = guard(self.config, self.backend, hold)
-        env = {k: v for k, v in os.environ.items() if k not in BILLING_ENV and not common.SECRET_ENV.search(k)}
+        env = {k: v for k, v in os.environ.items() if k not in BILLING_ENV and not common.secret_name(k)}
         started = time.monotonic()
         try:
             if self.runner:

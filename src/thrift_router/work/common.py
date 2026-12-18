@@ -267,6 +267,8 @@ def validate_command(cmd, source="user", config=None):
         raise CommandRefused(f"'{argv[0]}' is not on Thrift's list of test and build programs. Add it with "
                              f"work settings --allow-program {prog} if you trust it.")
     words = {a.lower().lstrip("-") for a in argv[1:]}
+    if prog == "thrift-router" or "thrift_router" in argv:
+        words -= {"release"}  # Thrift's own Release Guardian only checks; it never publishes
     bad = sorted(words & FORBIDDEN_WORDS)
     if bad:
         raise CommandRefused(f"The command contains '{bad[0]}'. Thrift never publishes, uploads, deploys, pushes "
@@ -285,12 +287,18 @@ def validate_command(cmd, source="user", config=None):
     return argv
 
 
-SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)", re.I)
+SECRET_ENV = re.compile(r"(API_?KEY|ACCESS_KEY|PRIVATE_KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL|(^|_)TOKEN($|_)|"
+                        r"(^|_)AUTH(_|$)|_PAT$)", re.I)
+
+
+def secret_name(name):
+    # git's own GIT_CONFIG_KEY_n settings are configuration, not secrets: removing them breaks git
+    return bool(SECRET_ENV.search(name)) and not name.upper().startswith("GIT_CONFIG_")
 
 
 def clean_env():
     """The environment for commands Thrift starts: no API keys, tokens or passwords."""
-    env = {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k)}
+    env = {k: v for k, v in os.environ.items() if not secret_name(k)}
     env["PYTHONDONTWRITEBYTECODE"] = "1"  # a stale .pyc must never make a quick re-measure read old code
     return env
 

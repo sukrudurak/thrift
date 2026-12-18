@@ -141,7 +141,7 @@ def _parser():
     pa.add_argument("--write", help="also write the matrix to this Markdown file")
     rg = sub.add_parser("regress", help="Regression Guardian")
     rg.add_argument("--baseline", action="store_true")
-    rg.add_argument("--cmd", help="the test command (default: detected)")
+    rg.add_argument("--cmd", dest="test_cmd", help="the test command (default: detected)")
     rg.add_argument("--recover", nargs="+", metavar="FILE")
     rg.add_argument("--apply", action="store_true")
     dp = sub.add_parser("deps", help="Dependency Auditor")
@@ -341,7 +341,7 @@ def _run(args, root):
         return 0
     if c == "regress":
         if args.baseline:
-            b = regress.baseline(root, args.cmd, config)
+            b = regress.baseline(root, args.test_cmd, config)
             print(f"📏 Baseline: exit {b['code']}, {len(b['tests'] or {})} tests by name, {b['seconds']} s")
             return 0
         if args.recover:
