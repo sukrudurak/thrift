@@ -105,17 +105,16 @@ def _notes(root):
             yield {"path": p, "rel": f"{k}/{p.name}", "title": title.group(1) if title else p.stem, "text": text}
 
 
-def search(query, root=None, k=3, min_score=0.5):
-    """Own keyword ranking (BM25): titles count three times. Returns the best notes, best first."""
-    root = Path(root) if root else folder()
-    notes = list(_notes(root))
-    if not notes:
+def rank(query, items, text_of, k=3, min_score=0.5):
+    """Own keyword ranking (BM25) over any items. text_of(item) gives the text to search. Best first."""
+    items = list(items)
+    if not items:
         return []
-    docs = [_tokens((n["title"] + " ") * 3 + n["text"]) for n in notes]
-    avg = sum(map(len, docs)) / len(docs)
+    docs = [_tokens(text_of(it)) for it in items]
+    avg = (sum(map(len, docs)) / len(docs)) or 1
     q = set(_tokens(query))
     scored = []
-    for n, d in zip(notes, docs):
+    for it, d in zip(items, docs):
         score = 0.0
         for term in q:
             tf = d.count(term)
@@ -125,9 +124,16 @@ def search(query, root=None, k=3, min_score=0.5):
             idf = math.log(1 + (len(docs) - df + 0.5) / (df + 0.5))
             score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * len(d) / avg))
         if score >= min_score:
-            scored.append((score, n))
+            scored.append((score, it))
     scored.sort(key=lambda x: -x[0])
-    return [dict(n, score=round(s, 2)) for s, n in scored[:k]]
+    return [(round(s, 2), it) for s, it in scored[:k]]
+
+
+def search(query, root=None, k=3, min_score=0.5):
+    """Own keyword ranking (BM25): titles count three times. Returns the best notes, best first."""
+    root = Path(root) if root else folder()
+    found = rank(query, _notes(root), lambda n: (n["title"] + " ") * 3 + n["text"], k, min_score)
+    return [dict(n, score=s) for s, n in found]
 
 
 def context_for(query, config=None, k=None, max_chars=6000):

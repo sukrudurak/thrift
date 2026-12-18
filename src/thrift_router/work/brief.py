@@ -88,13 +88,15 @@ def build(request, project=".", proof=None, extra_context=None):
         words = sorted({w.lower() for w in VAGUE.findall(req) if isinstance(w, str)})
         assumptions.append(f"Vague words ({', '.join(words)}): read in the narrowest sensible way.")
     if not done:
-        done = ["The goal above works as described."]
+        done = ["It works as asked: " + goal[0].lower() + goal[1:]]
         assumptions.append("No measurable finish line was given, so 'done' is the goal plus the proof command.")
     if proof_text:
         done.append(f"`{proof_text}` passes, with no new failures.")
     else:
         assumptions.append("No test command was found: verification will be by reading the change and running it.")
+    code, head = common.git(["rev-parse", "HEAD"], root)
     brief = {"id": "b-" + common.fingerprint(req, common.now())[:10], "created": common.now(), "request": req,
+             "base": head.strip() if code == 0 else None,
              "goal": goal, "context": {"files": files, "errors": errors[:6], "links": links[:6],
                                        "loaded_instructions": loaded,
                                        "knowledge": [label for label, _ in (extra_context or [])]},
