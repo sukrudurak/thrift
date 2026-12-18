@@ -84,7 +84,7 @@ def declared(project):
 
 
 def _dep(spec, where, lang, dev):
-    name = re.split(r"[<>=!~;\[ @]", spec.strip(), 1)[0]
+    name = re.split(r"[<>=!~;\[ @]", spec.strip(), maxsplit=1)[0]
     return {"name": name, "spec": spec.strip(), "where": where, "lang": lang, "dev": dev}
 
 
