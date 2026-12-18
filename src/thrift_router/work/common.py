@@ -290,7 +290,9 @@ SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)", r
 
 def clean_env():
     """The environment for commands Thrift starts: no API keys, tokens or passwords."""
-    return {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k)}
+    env = {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k)}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # a stale .pyc must never make a quick re-measure read old code
+    return env
 
 
 def run_command(cmd, cwd, timeout=900, source="user", config=None):
