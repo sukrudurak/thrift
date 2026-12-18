@@ -123,6 +123,29 @@ def _stem(w):
     return w
 
 
+TEST_FILE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")
+ASSERTION = re.compile(r"\bassert\b|\bexpect\(|\bassert[A-Z]\w*\(|\bself\.assert|\bpytest\.raises\b|\bshould\b")
+
+
+def weakened_tests(project, added, base=None):
+    """Test files the change touched that now hold fewer assertions than before (or were skipped)."""
+    root = Path(project)
+    out = []
+    for f in added:
+        if not TEST_FILE.search(f):
+            continue
+        code, old = common.git(["show", f"{base or 'HEAD'}:{f}"], root)
+        if code != 0:
+            continue  # a new test file can only add checks
+        new = common.read_text(root / f) if (root / f).exists() else ""
+        before, after = len(ASSERTION.findall(old)), len(ASSERTION.findall(new))
+        skips = len(re.findall(r"@pytest\.mark\.skip|\.skip\(|xfail|@unittest\.skip", new)) - \
+            len(re.findall(r"@pytest\.mark\.skip|\.skip\(|xfail|@unittest\.skip", old))
+        if after < before or skips > 0:
+            out.append({"file": f, "assertions_before": before, "assertions_after": after, "new_skips": max(0, skips)})
+    return out
+
+
 def _keywords(text):
     return {_stem(w) for w in re.findall(r"[a-z][a-z0-9_.-]{3,}", text.lower()) if w not in STOP and _stem(w) not in STOP}
 
@@ -173,6 +196,7 @@ def run(project=".", brief=None, proof=None, tests=True, base=None, timeout=900,
             blocked.append(f"{label}: could not start ({r['tail'][:120]})")
     added = changed(root, base)
     found = placeholders(root, added) if added else []
+    weaker = weakened_tests(root, added, base) if added else []
     items = requirement_evidence(b.get("done_when", []), added or {})
     outside = []
     if added and b.get("context", {}).get("files"):
@@ -186,13 +210,13 @@ def run(project=".", brief=None, proof=None, tests=True, base=None, timeout=900,
         status = "BLOCKED"
     elif not ran or added == {}:
         status = "UNVERIFIED"
-    elif blocked or found or any(not i["met"] for i in items):
+    elif blocked or found or weaker or any(not i["met"] for i in items):
         status = "PARTIALLY IMPLEMENTED"
     else:
         status = "VERIFIED"
     report = {"id": "v-" + common.fingerprint(root, common.now())[:10], "at": common.now(), "status": status,
               "brief_id": b.get("id"), "base": base, "commands": evidence, "blocked": blocked,
-              "placeholders": found, "requirements": items, "changed_files": sorted(added or {}),
+              "placeholders": found, "weakened_tests": weaker, "requirements": items, "changed_files": sorted(added or {}),
               "outside_brief": outside, "git": added is not None}
     report["why"] = _why(report)
     common.write_json(common.state_dir(root) / "verify" / f"{report['id']}.json", report)
@@ -219,6 +243,8 @@ def _why(r):
             parts.append(f"{len(miss)} requirement(s) with no evidence in the change")
         if r["blocked"]:
             parts.append("some checks could not run")
+        if r.get("weakened_tests"):
+            parts.append(f"{len(r['weakened_tests'])} test file(s) lost assertions or gained skips")
         return "The checks pass, but " + " and ".join(parts) + "."
     return "Every check passed, every requirement has evidence in the change and no placeholder was added."
 
@@ -246,6 +272,10 @@ def to_markdown(r):
     if r["placeholders"]:
         L += ["", "## Placeholder code added"] + [f"- {p['file']}:{p['line']} {p['kind']}: {p['text']}"
                                                   for p in r["placeholders"][:20]]
+    if r.get("weakened_tests"):
+        L += ["", "## Tests that got weaker (a check that was removed can't fail)"] + [
+            f"- {w['file']}: {w['assertions_before']} → {w['assertions_after']} assertions"
+            + (f", {w['new_skips']} new skip(s)" if w["new_skips"] else "") for w in r["weakened_tests"]]
     if r["outside_brief"]:
         L += ["", "## Changed outside the brief's files (check these were meant)"] + [f"- {f}" for f in r["outside_brief"]]
     L += ["", f"Files changed: {len(r['changed_files'])}. Not covered: anything the commands above don't exercise "

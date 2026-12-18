@@ -154,3 +154,15 @@ def test_a_lesson_becomes_one_reviewed_line_in_claude_md_and_a_wiki_page(tmp_pat
     assert "Add a test" not in (root / "CLAUDE.md").read_text(encoding="utf-8")
     retro.promote(root, lesson["id"])
     assert "Add a test for every new function." in (root / "docs" / "wiki" / "lessons.md").read_text(encoding="utf-8")
+
+
+def test_weakening_a_test_to_make_it_pass_is_never_verified(tmp_path):
+    root = make_repo(tmp_path / "p")
+    b = brief.build(REQ, root)
+    add_multiply(root, with_test=False)
+    (root / "tests" / "test_calc.py").write_text(
+        "import sys, pathlib\nsys.path.insert(0, str(pathlib.Path(__file__).parent.parent))\n"
+        "from calc import add, multiply\n\ndef test_add():\n    add(1, 2)\n", encoding="utf-8")
+    r = verify.run(root, b)
+    assert r["status"] == "PARTIALLY IMPLEMENTED" and r["weakened_tests"][0]["assertions_after"] == 0
+    assert "lost assertions" in r["why"]
