@@ -23,6 +23,7 @@ cli.py - the thrift-router command.
   thrift-router model-day [--run]          new Claude model? re-run your saved workloads on it (capped)
   thrift-router agent "cut my costs"       a cost coach: audit, benchmark, report; asks before any change
   thrift-router nexus run "task"           Claude models working together, only when it beats one model
+  thrift-router work start "task"          brief, work, verify and remember: Thrift Work (see work --help)
   thrift-router --batch prompts.txt           many requests at half price (never retried automatically)
   thrift-router batch-resolve REF --batch-id ID | --not-accepted   settle a batch with an unknown outcome
   thrift-router --web                         open the web page
@@ -1100,6 +1101,9 @@ def _dispatch(argv):
         return agent_main(argv[1:])
     if argv and argv[0] == "memory":
         return memory_main(argv[1:])
+    if argv and argv[0] == "work":
+        from .work import cli as work_cli
+        return work_cli.main(argv[1:])
     if argv and argv[0] == "nexus":
         return nexus_main(argv[1:])
     if argv and argv[0] == "handover":

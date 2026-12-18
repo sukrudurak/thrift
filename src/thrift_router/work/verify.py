@@ -40,8 +40,9 @@ def changed(project, base=None):
     files = [n for n in names.splitlines() if n.strip()] if code == 0 else []
     _, untracked = common.git(["ls-files", "--others", "--exclude-standard"], root)
     files += [n for n in untracked.splitlines() if n.strip() and n not in files]
+    own = tuple(common.settings()[k].strip("/") + "/" for k in ("wiki_dir", "spec_dir"))
     files = [f for f in files if not any(part in SKIP or part.startswith(".pytest") for part in f.split("/"))
-             and Path(f).suffix not in (".pyc", ".pyo")]
+             and Path(f).suffix not in (".pyc", ".pyo") and not f.startswith(own)]  # Thrift's own notes aren't evidence
     added = {}
     for f in files:
         if not (root / f).is_file():
@@ -115,13 +116,21 @@ def _empty_kind(fn):
     return None
 
 
+def _stem(w):
+    for end in ("ing", "ed", "es", "s"):
+        if len(w) > len(end) + 3 and w.endswith(end):
+            return w[: -len(end)]
+    return w
+
+
 def _keywords(text):
-    return {w for w in re.findall(r"[a-z][a-z0-9_-]{3,}", text.lower()) if w not in STOP}
+    return {_stem(w) for w in re.findall(r"[a-z][a-z0-9_.-]{3,}", text.lower()) if w not in STOP and _stem(w) not in STOP}
 
 
 def requirement_evidence(items, added):
     """For each 'done when' item: which changed lines mention its key words (evidence, not proof)."""
-    corpus = {f: " ".join(t for _, t in lines).lower() + " " + f.lower() for f, lines in added.items()}
+    corpus = {f: " ".join(_stem(w) for w in re.findall(r"[a-z][a-z0-9_.-]*", (" ".join(t for _, t in lines) + " " + f).lower()))
+              for f, lines in added.items()}
     out = []
     for item in items:
         if item.startswith("`") and "passes" in item:
@@ -129,8 +138,8 @@ def requirement_evidence(items, added):
         words = _keywords(item.replace("`", " "))
         hits = []
         for f, text in corpus.items():
-            matched = sorted(w for w in words if w in text)
-            if words and len(matched) >= max(1, round(len(words) * 0.5)):
+            matched = sorted(w for w in words if re.search(rf"\b{re.escape(w)}", text))
+            if words and len(matched) >= max(1, -(-len(words) // 3)):
                 hits.append(f"{f} ({', '.join(matched[:4])})")
         out.append({"item": item, "evidence": hits[:4], "met": bool(hits)})
     return out
