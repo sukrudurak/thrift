@@ -192,7 +192,7 @@ def test_todays_token_cap_stops_a_run_before_it_starts(tmp_path, monkeypatch):
 def test_codex_is_never_chosen_unless_you_turned_it_on():
     with pytest.raises(executors.ExecutorError, match="Codex is off"):
         executors.make({}, "codex")
-    assert executors.available({})["gemini"] is False
+    assert set(executors.available({})) == {"claude-code", "codex", "command", "api"}
 
 
 def _bench_repo(tmp_path):

@@ -259,5 +259,4 @@ def available(config=None):
            "codex": bool(guests.find_codex()) and guests.enabled("chatgpt", config),
            "command": bool(common.settings(config).get("executor_command")),
            "api": bool(os.environ.get("ANTHROPIC_API_KEY"))}
-    out["gemini"] = False  # not built: Thrift has no Gemini adapter (see FEATURE_MATRIX.md)
     return out

@@ -132,12 +132,12 @@ Where each planned feature works:
   - **Safety:** task ownership, file locking, checkpoints and controlled merges so models never overwrite each other. Instructions from files, tools or other models are treated as untrusted data, and destructive or risky actions need your approval.
   - **Dashboard and commands:** a Nexus tab showing models, mode, tasks, progress, costs, limits and *why* each choice was made, with pause, resume, cancel and reassign. Commands such as `thrift-router nexus run`, `status`, `pause`, `resume`, `stop`, `report` and `benchmark`.
   - **Stage A (first): Claude only.** Claude models collaborate with each other (for example Opus plans, Sonnet builds, Haiku checks) using the modes above. It follows the principle at the top: no other providers.
-  - **Stage B (later): other providers join.** ChatGPT, Gemini and others can join through separate adapters, each optional and off by default, with a clear privacy warning that data leaves Anthropic's API. A Claude or ChatGPT subscription is never assumed to include API access. Stage B starts only after stage A is proven in benchmarks.
+  - **Stage B (later): other providers join.** ChatGPT and other providers can join through separate adapters, each optional and off by default, with a clear privacy warning that data leaves Anthropic's API. A Claude or ChatGPT subscription is never assumed to include API access. Stage B starts only after stage A is proven in benchmarks.
   - Reuses the router, audit, benchmark, Thrift memory, Thrift playbook, Subscription Saver, Fresh Start and Thrift Agent (item 16) instead of duplicating them.
 
 ## 🧰 Thrift Work
 
 - [x] **20. Thrift Work: plan, run, check and remember.** *(Built 18 December 2026 on branch `thrift-work-integration`, 0.29.0b1, not merged or published. Tested offline with simulated executors; not yet tried live.)* Fourteen capabilities in one command group and one dashboard tab, all sharing Thrift's limits, ledger, Subscription Saver, Nexus and memory: Instruction Optimiser, Task Brief, Specification Engine, Thrift Persistent, Thrift Overnight, effort router, Thrift Verify, Thrift Retro, Thrift Wiki, Architecture Guardian, Feature Parity Auditor, Regression Guardian, Dependency Auditor and Release Guardian. Ideas from "101 percent of Astra 6.3" (MIT).
-  - Still to do: a live run of `work start` and the queue with Claude Code on a real project; a three-way benchmark (plain, existing Thrift, Thrift Work) with checks and plan tokens; a decision on a Gemini adapter.
+  - Still to do: a live run of `work start` and the queue with Claude Code on a real project; a three-way benchmark (plain, existing Thrift, Thrift Work) with checks and plan tokens.
 
 Ideas and feedback are welcome in [Issues](https://github.com/sukrudurak/thrift/issues).

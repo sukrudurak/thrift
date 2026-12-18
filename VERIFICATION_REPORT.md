@@ -14,7 +14,7 @@ Everything that can be checked offline was checked and passed. It is **not** ful
 | Flaky-test check | the suite three times in a row | 3 × 756 passed, after fixing one race in the Work endpoint that the tests found |
 | Regression Guardian on Thrift | `work regress --baseline`, then `work regress` after all changes | no regressions; exit 0 → 0; 75.1 s → 69.6 s |
 | Thrift Verify on the whole change | brief for the integration, `--base origin/main`, proof `python -m pytest -q` | **VERIFIED**: proof passed (756 passed), 50 files changed, no placeholder code, no weakened tests. Its requirement evidence is keyword-level: it shows the change is about the request, not that each capability is complete |
-| Feature Parity Auditor | `work parity --run-commands` on `FEATURES.json` | **98%** (88 of 90 criteria). All 14 capabilities, the Nexus pipeline and the Work tab are complete; the 2 unmet criteria are the Gemini adapter, which was not built |
+| Feature Parity Auditor | `work parity --run-commands` on `FEATURES.json` | **100%** (88 of 88 criteria). All 14 capabilities, the Nexus pipeline and the Work tab are complete (Gemini was removed from scope) |
 | Architecture Guardian | this branch against a snapshot of `main` | no public name removed or changed, no new top-level folder, no rewrite; 1 low note (`rank` exists in both the playbook and long-context mode: long-context mode now calls the playbook's, so it is a thin wrapper) |
 | Release Guardian | `work release --build` | **READY** as a pre-release: version consistent, tests pass, wheel and sdist build, CHANGELOG entry, no critical notes, no migration files. Not production-ready: it is a beta and coverage is not measured |
 | Dependency Auditor | `work deps` | no new dependency; nothing unused or undeclared; licences fit MIT |
@@ -56,4 +56,3 @@ Everything that can be checked offline was checked and passed. It is **not** ful
 
 - A real Claude Code or Codex run doing work (every executor test uses a fake runner). The Claude Code flags were checked against Claude Code 2.1.352's help text.
 - Answer quality and real token use with Thrift Work against without it (see TOKEN_EFFICIENCY_REPORT.md).
-- The Gemini adapter (not built).

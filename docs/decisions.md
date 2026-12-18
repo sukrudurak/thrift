@@ -50,4 +50,4 @@ Short records of choices that shape Thrift, newest first.
 - **Commands from documents or models never run.** Proof commands are your own and pass a check; test commands are built by Thrift from the project type, never copied from a file.
 - **A second model only when justified.** `work start` asks Nexus for a second opinion for the hardest tier or complex work in risky files, never by default.
 - **The effort router doesn't replace the receptionist by default.** It is a heuristic; replacing a paid call changes behaviour for existing users, so it is opt-in (`work settings --route-in-ask on`).
-- **No Gemini adapter.** Claude first; an extra provider needs its own decision. FEATURE_MATRIX.md shows it as missing rather than hiding it.
+- **No Gemini.** Removed from Thrift Work's scope at Sukru's request (18 December 2026). Providers are Claude Code, Codex (opt-in) and a program you allow.

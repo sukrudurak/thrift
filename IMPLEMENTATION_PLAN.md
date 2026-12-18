@@ -26,7 +26,7 @@ Source reviewed: [51bodila/101-percent-of-astra-6.3](https://github.com/51bodila
 | 3 | Specification Engine | `work/spec.py` | built | `test_work_planning.py` |
 | 4 | Thrift Persistent | `work/queue.py` | built | `test_work_queue_overnight.py` |
 | 5 | Thrift Overnight | `work/overnight.py` | built | `test_work_queue_overnight.py` |
-| 6 | Effort router | `work/route.py`, `core.py` | built (Gemini adapter not built) | `test_work_planning.py` |
+| 6 | Effort router | `work/route.py`, `core.py` | built | `test_work_planning.py` |
 | 7 | Thrift Verify | `work/verify.py` | built | `test_work_verify_wiki_retro.py` |
 | 8 | Thrift Retro | `work/retro.py` | built | `test_work_verify_wiki_retro.py` |
 | 9 | Thrift Wiki | `work/wiki.py` | built | `test_work_verify_wiki_retro.py` |
@@ -57,5 +57,5 @@ The live, evidence-based version of this table is [FEATURE_MATRIX.md](FEATURE_MA
 
 ## Blocked or left out
 
-- **Gemini adapter:** not built. Thrift is Claude-first and adding a provider needs its own decision (docs/decisions.md). A local or other agent can be plugged in through the `command` executor today.
+- **Gemini:** removed from scope at Sukru's request (18 December 2026). A local or other agent can still be plugged in through the `command` executor.
 - **Live executor runs:** not tried yet. All executor behaviour is tested with fake runners.

@@ -463,21 +463,6 @@
      "value": "src/thrift_router/web/index.html::tab-work"
     }
    ]
-  },
-  {
-   "id": "gemini",
-   "name": "Gemini provider adapter",
-   "kind": "native",
-   "criteria": [
-    {
-     "type": "symbol",
-     "value": "src/thrift_router/work/executors.py::GeminiExecutor"
-    },
-    {
-     "type": "test",
-     "value": "tests/test_work_pipeline.py::test_gemini_executor"
-    }
-   ]
   }
  ]
 }
