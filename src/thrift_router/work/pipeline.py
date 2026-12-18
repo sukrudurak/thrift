@@ -131,20 +131,24 @@ def status(project="."):
     from .. import ledger
     rows = [e for e in ledger.read_all(32) if e.get("kind") == "call" and e.get("role") == "work"] \
         if hasattr(ledger, "read_all") else []
-    measured = sum(sum((e.get(k) or 0) for k in executors.TOKEN_FIELDS) for e in rows)
-    unknown_runs = sum(1 for e in rows if e.get("usage_unknown"))
+    pipes = [common.read_json(p) for p in pipelines]
+    # what the executors reported for this project's queue tasks and pipeline runs (the ledger holds the same calls)
+    measured = sum(t.get("usage_tokens", 0) for t in q["tasks"]) + sum((p or {}).get("executor_tokens", 0) for p in pipes)
+    unknown_runs = sum(t.get("usage_unknown_runs", 0) for t in q["tasks"]) + \
+        sum(1 for p in pipes if (p or {}).get("executor_usage_unknown"))
     hist = parity.history(root)
     return {"project": str(root), "settings": common.settings(), "providers": executors.available(),
             "queue": {"counts": q["counts"], "tasks": q["tasks"][-30:], "runs": q["runs"], "running": q["running"],
                       "requested": q["requested"]},
-            "verify": verify.latest(root, 8), "pipelines": [common.read_json(p) for p in pipelines],
+            "verify": verify.latest(root, 8), "pipelines": pipes,
             "lessons": retro_mod.lessons(root), "observations": retro_mod.observations(root)[:10],
             "wiki": {"exists": wiki.exists(root), "sections": len(wiki.sections(root)) if wiki.exists(root) else 0,
                      "lint": wiki.lint(root) if wiki.exists(root) else None},
             "parity": hist[-10:], "release": common.read_json(d / "release" / "last.json"),
             "regress": common.read_json(d / "regress" / "last.json"),
             "overnight": overnight.reports(root)[:5], "tokens": {"measured": measured, "unknown_runs": unknown_runs,
-                                                                  "runs": len(rows)},
+                                                                  "runs": sum(t.get("attempts", 0) for t in q["tasks"]) + len(pipes),
+                                                                  "ledger_work_calls_32_days": len(rows)},
             "audit": common.audit_history(root, 30)}
 
 

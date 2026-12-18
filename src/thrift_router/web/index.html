@@ -141,6 +141,9 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
 .nx-checks{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.nx-log{max-height:180px;overflow:auto;font-size:12.5px;background:var(--soft);border-radius:10px;padding:8px 12px;margin:0}
 #tab-nexus table{border-collapse:collapse;width:100%;margin:8px 0}#tab-nexus th,#tab-nexus td{text-align:left;padding:6px 12px;border-bottom:1px solid var(--line)}#tab-nexus th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
 .nxrow:hover td,.nxrow:focus-visible td{background:var(--soft)}
+.wk-card{margin:14px 0}.wk-card h3{margin:0 0 8px}.wk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.wk-grid .wk-card{margin:0 0 14px}#tab-work table{border-collapse:collapse;width:100%}#tab-work th,#tab-work td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top}#tab-work th{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+.wk-cap{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 10px;border:1px solid var(--line);border-radius:99px;font-size:13px;cursor:pointer}.wk-cap input{margin:0}
 </style>
 </head>
 <body>
@@ -153,6 +156,7 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
     <button data-tab="audit" class="on" aria-current="page">🔎 Audit</button>
     <button data-tab="bench">⚖️ Benchmark</button>
     <button data-tab="nexus">🤝 Nexus</button>
+    <button data-tab="work">🧰 Work</button>
     <button data-tab="spend">💷 Spending</button>
     <button data-tab="chat">💬 Chat</button>
   </nav>
@@ -207,6 +211,46 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:12px;padd
   <div id="nxDetail" aria-live="polite"></div>
 </section>
 
+<section class="tab" id="tab-work">
+  <h2>Plan, run, check and remember</h2>
+  <p class="lead">Thrift Work turns requests into short briefs, works through authorised tasks on its own, and calls a task done only when Thrift Verify has evidence. It keeps project knowledge small and searchable, and stops at your limits.</p>
+  <div id="wkMeters" class="nx-meters"></div>
+  <div class="card wk-card">
+    <h3>Tasks</h3>
+    <div class="toolbar">
+      <input type="text" id="wkReq" size="46" aria-label="New task" placeholder="a task, for example: Add a --json option to the rules report">
+      <input type="text" id="wkProof" size="22" aria-label="Proof command" placeholder="proof command (optional)">
+      <label><input type="checkbox" id="wkAuth"> authorise now</label>
+      <button id="wkAdd">Add task</button>
+    </div>
+    <div class="toolbar">
+      <button class="primary" id="wkRun">▶ Run the queue</button>
+      <button data-wk="queue-pause">⏸ Pause</button>
+      <button data-wk="queue-stop">⏹ Stop</button>
+      <button data-wk="queue-authorise">Authorise all waiting</button>
+      <label id="wkPlanBox"><input type="checkbox" id="wkPlan"> I accept the use of my plan</label>
+    </div>
+    <div id="wkMsg" aria-live="polite"></div>
+    <div id="wkTasks"></div>
+    <pre id="wkLog" class="nx-log" hidden></pre>
+  </div>
+  <div class="wk-grid">
+    <div class="card wk-card"><h3>Verification</h3><div id="wkVerify"></div></div>
+    <div class="card wk-card"><h3>Release and features</h3><div id="wkRelease"></div></div>
+  </div>
+  <div class="wk-grid">
+    <div class="card wk-card"><h3>Project knowledge</h3>
+      <div class="toolbar"><input type="text" id="wkFind" size="30" aria-label="Search the wiki" placeholder="search the project wiki"><button id="wkFindBtn">Find</button></div>
+      <div id="wkWiki"></div></div>
+    <div class="card wk-card"><h3>Lessons</h3><div id="wkLessons"></div></div>
+  </div>
+  <div class="wk-grid">
+    <div class="card wk-card"><h3>Capabilities</h3><p class="sub">Each one can be switched off. None of them spends anything until you start a run.</p><div id="wkCaps" class="nx-checks"></div></div>
+    <div class="card wk-card"><h3>Providers and limits</h3><div id="wkProviders"></div></div>
+  </div>
+  <details class="card wk-card"><summary>History</summary><pre id="wkAudit" class="nx-log"></pre></details>
+</section>
+
 <section class="tab" id="tab-spend">
   <h2>Spending</h2>
   <p class="lead">What Thrift's own calls cost, what is held back by unresolved calls, and the routing rules you saved.</p>
@@ -254,6 +298,7 @@ $("nav").onclick = e => {
   document.querySelectorAll("section.tab").forEach(s => s.classList.toggle("on", s.id === "tab-" + b.dataset.tab));
   if (b.dataset.tab === "spend") loadSpending();
   if (b.dataset.tab === "nexus") loadNexus();
+  if (b.dataset.tab === "work") loadWork();
 };
 
 let NX_OPEN = null, NX_TIMER = null;
@@ -331,6 +376,58 @@ $("nxStart").onclick = async () => {
     with: !$("nxGuestBox").hidden && $("nxWith").checked ? ["chatgpt"] : []});
   if (status !== 200) return alertNexus(data.error);
   NX_OPEN = data.id; setTimeout(loadNexus, 400);
+};
+
+
+const WK_STATUS = {done:"p-none", pending:"p-low-risk", running:"p-low-risk", interrupted:"p-test", failed:"p-test", blocked:"p-test", cancelled:"p-test", unverified:"p-test",
+  VERIFIED:"p-none", "PARTIALLY IMPLEMENTED":"p-test", FAILED:"p-test", BLOCKED:"p-test", UNVERIFIED:"p-test", READY:"p-none", "NOT READY":"p-test"};
+const wkPill = s => `<span class="pill ${WK_STATUS[s] || "p-low-risk"}">${esc(s)}</span>`;
+let WK_TIMER = null;
+async function loadWork() {
+  const {data} = await api("/api/work");
+  const c = data.queue.counts, t = data.tokens, v = data.verify[0], rel = data.release, par = data.parity.slice(-1)[0];
+  $("wkPlanBox").hidden = data.demo;
+  $("wkMeters").innerHTML = nxMeter("Tasks", (c.done || 0) + " done", ["pending", "failed", "blocked"].map(k => (c[k] || 0) + " " + k).join(" · "), null)
+    + nxMeter("Measured tokens", (t.measured || 0).toLocaleString(), t.runs + " work run(s)" + (t.unknown_runs ? ` · ${t.unknown_runs} unknown` : ""), null)
+    + nxMeter("Last check", v ? esc(v.status) : "none", v ? (v.at || "").slice(0, 16).replace("T", " ") : "run thrift-router work verify", null)
+    + nxMeter("Features", par ? par.overall + "%" : "–", par ? "complete by criteria" : "run work parity", par ? par.overall : null)
+    + nxMeter("Release", rel ? esc(rel.verdict) : "–", rel ? "version " + esc(rel.version || "?") : "run work release", null);
+  const live = data.live.running || data.queue.running;
+  $("wkTasks").innerHTML = data.queue.tasks.length ? `<div class="nx-scroll"><table><tr><th>Task</th><th>Status</th><th>Model</th><th>Tries</th><th>Check</th><th></th></tr>` +
+    data.queue.tasks.slice().reverse().map(x => `<tr><td>${esc(x.title)}<div class="sub mono">${esc(x.id)}${x.authorised ? "" : " · waiting for authorisation"}</div></td><td>${wkPill(x.status)}</td><td>${esc(x.line)} · ${esc(x.effort)}</td><td>${x.attempts}</td><td>${x.verify ? wkPill(x.verify.status) + `<div class="sub">${esc(x.verify.why)}</div>` : ""}</td>
+      <td>${x.authorised ? "" : `<button data-wk="queue-authorise" data-id="${esc(x.id)}">Authorise</button>`}${["failed", "blocked", "cancelled", "unverified"].includes(x.status) ? `<button data-wk="queue-retry" data-id="${esc(x.id)}">Retry</button>` : ""}${["pending", "interrupted"].includes(x.status) ? `<button data-wk="queue-cancel" data-id="${esc(x.id)}">Cancel</button>` : ""}</td></tr>`).join("") + "</table></div>"
+    : '<div class="empty">No tasks yet. Add one above.</div>';
+  $("wkLog").hidden = !data.live.lines.length; $("wkLog").textContent = data.live.lines.join("\n");
+  $("wkVerify").innerHTML = data.verify.length ? "<table>" + data.verify.slice(0, 6).map(r => `<tr><td>${wkPill(r.status)}</td><td>${esc(r.why)}<div class="sub">${esc((r.at || "").slice(0, 16).replace("T", " "))} · ${r.commands.length} check(s) run · ${r.placeholders.length} placeholder(s)</div></td></tr>`).join("") + "</table>"
+    : '<p class="sub">No reports yet: thrift-router work verify</p>';
+  $("wkRelease").innerHTML = (rel ? `<p>${wkPill(rel.verdict)} version ${esc(rel.version || "?")}${rel.pre_release ? " (pre-release)" : ""} · production-ready: ${rel.production_ready ? "yes" : "no"}</p><table>` +
+    rel.checks.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.status)}</td><td class="sub">${esc(x.evidence)}</td></tr>`).join("") + "</table>" : '<p class="sub">No release check yet: thrift-router work release</p>')
+    + (data.parity.length ? `<p class="sub">Feature completion over time: ${data.parity.map(p => p.overall + "%").join(" → ")}</p>` : "");
+  $("wkWiki").innerHTML = data.wiki.exists ? `<p class="sub">${data.wiki.sections} section(s). A task gets only the few that match it.</p>` : '<p class="sub">No wiki yet: thrift-router work wiki init</p>';
+  $("wkLessons").innerHTML = (data.lessons.length ? "<table>" + data.lessons.map(l => `<tr><td>${esc(l.rule)}<div class="sub">${esc(l.cause || "")}</div></td><td><button data-wk="lesson-delete" data-id="${esc(l.id)}" aria-label="Delete lesson">Delete</button></td></tr>`).join("") + "</table>" : '<p class="sub">No lessons yet.</p>')
+    + (data.observations.filter(o => o.count > 1).length ? `<p class="sub">Repeated failures waiting for a lesson: ${data.observations.filter(o => o.count > 1).length} (thrift-router work retro observations)</p>` : "");
+  $("wkCaps").innerHTML = Object.entries(data.settings.enabled).map(([k, on]) => `<label class="wk-cap"><input type="checkbox" data-cap="${esc(k)}" ${on ? "checked" : ""}> ${esc(k)}</label>`).join("");
+  const q = data.settings.queue;
+  $("wkProviders").innerHTML = `<p>Executor: <b>${esc(data.settings.executor)}</b></p><p class="sub">Available here: ${Object.entries(data.providers).map(([k, on]) => (on ? "✔ " : "✖ ") + esc(k)).join(" · ")}</p>
+    <p class="sub">Queue limits: ${q.max_tasks_per_run} tasks, ${q.max_minutes} min, ${Number(q.max_plan_tokens).toLocaleString()} plan tokens, $${q.max_usd} per run · ${q.max_attempts} tries per task. Subscription Saver is checked before every task.</p>
+    <p class="sub">Effort router in chat: ${data.settings.route_in_ask ? "on (replaces the paid receptionist call when sure)" : "off"}</p>`;
+  $("wkAudit").textContent = data.audit.slice().reverse().map(a => `${(a.at || "").slice(0, 19).replace("T", " ")}  ${a.capability}  ${a.action}`).join("\n") || "Nothing yet.";
+  document.querySelectorAll("#tab-work [data-wk]").forEach(b => b.onclick = () => workAction(b.dataset.wk, {id: b.dataset.id}));
+  document.querySelectorAll("#tab-work [data-cap]").forEach(i => i.onchange = () => workAction("setting", {capability: i.dataset.cap, on: i.checked}));
+  clearTimeout(WK_TIMER);
+  if (live) WK_TIMER = setTimeout(loadWork, 2000);
+}
+async function workAction(action, body) {
+  const {status, data} = await api("/api/work/" + action, body || {});
+  $("wkMsg").innerHTML = status === 200 ? (data.message ? `<div class="banner">${esc(data.message)}</div>` : "") : `<div class="banner b-bad">❌ ${esc(data.error)}</div>`;
+  setTimeout(loadWork, 300);
+}
+$("wkAdd").onclick = () => workAction("queue-add", {request: $("wkReq").value, proof: $("wkProof").value, authorise: $("wkAuth").checked});
+$("wkRun").onclick = () => workAction("queue-run", {accept_plan: $("wkPlan").checked});
+$("wkFindBtn").onclick = async () => {
+  const {data} = await api("/api/work/wiki-find", {query: $("wkFind").value});
+  $("wkWiki").innerHTML = data.error ? `<div class="banner b-bad">${esc(data.error)}</div>` : (data.sections.length ? data.sections.map(x => `<details><summary>${esc(x.label)}</summary><div class="body">${md(x.text)}</div></details>`).join("") : '<p class="sub">Nothing matched.</p>')
+    + `<p class="sub">About ${data.info.used_tokens || 0} tokens of ${data.info.full_tokens || 0} in the whole wiki.</p>`;
 };
 
 async function init() {

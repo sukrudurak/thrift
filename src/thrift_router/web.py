@@ -173,6 +173,14 @@ def make_handler(thrift, port, project_dir=None):
                 return self._send(200, _json_safe({**w, "summary": nexus.summary(w), "view": nexus.view(w),
                                                    "lines": live.get("lines", [])[-60:],
                                                    "running": bool(live.get("thread") and live["thread"].is_alive())}))
+            if url.path == "/api/work":
+                from .work import pipeline as work_pipeline
+                st = work_pipeline.status(project_dir)
+                live = state.get("work") or {}
+                st["live"] = {"running": bool(live.get("thread") and live["thread"].is_alive()),
+                              "lines": live.get("lines", [])[-40:]}
+                st["demo"] = thrift.demo
+                return self._send(200, _json_safe(st))
             if url.path == "/api/audit-report":
                 # serve a saved audit report (only files inside the Thrift audits folder)
                 from . import paths
@@ -227,6 +235,8 @@ def make_handler(thrift, port, project_dir=None):
                 return self._benchmark_draft(body)
             if path.startswith("/api/nexus/"):
                 return self._nexus(path.rsplit("/", 1)[-1], body)
+            if path.startswith("/api/work/"):
+                return self._work(path.rsplit("/", 1)[-1], body)
             return self._send(404, {"error": "not found"})
 
         def _ask(self, body):
@@ -362,6 +372,59 @@ def make_handler(thrift, port, project_dir=None):
                 return self._send(400, {"error": str(err)})
             thrift.config.setdefault("workloads", {})[name] = rule
             return self._send(200, {"saved": str(file), "name": name, "route": [r["model"] for r in rule["route"]]})
+
+        def _work(self, action, body):
+            """Thrift Work from the dashboard: the queue, lessons, wiki search and capability switches."""
+            from .work import common as wc, executors as wx, queue as wq, retro as wr, wiki as ww
+            q = wq.Queue(project_dir)
+            try:
+                if action == "queue-add":
+                    t = q.add(str(body.get("request", "")).strip(), body.get("proof") or None,
+                              authorise=bool(body.get("authorise")))
+                    return self._send(200, {"ok": True, "task": t})
+                if action == "queue-authorise":
+                    return self._send(200, {"ok": True, "ids": q.authorise(body.get("id") or None)})
+                if action in ("queue-pause", "queue-stop"):
+                    q.control(action.split("-")[1])
+                    return self._send(200, {"ok": True, "message": "It will stop before its next task."})
+                if action in ("queue-cancel", "queue-retry", "queue-remove"):
+                    getattr(q, action.split("-")[1])(str(body.get("id", "")))
+                    return self._send(200, {"ok": True})
+                if action == "queue-run":
+                    live = state.get("work") or {}
+                    if live.get("thread") and live["thread"].is_alive():
+                        return self._send(409, {"error": "The queue is already running.", "busy": True})
+                    if not thrift.demo and not body.get("accept_plan"):
+                        return self._send(402, {"error": "The queue uses your plan through the executor you chose. "
+                                                         "Tick \"I accept the use of my plan\", or open the dashboard "
+                                                         "with --demo to practise.", "paid": True})
+                    lines = []
+                    ex = wx.DemoExecutor() if thrift.demo else wx.make(thrift.config)
+
+                    def work():
+                        try:
+                            q.run(ex, thrift.config, say=lines.append)
+                        except Exception as err:  # shown on the page; the queue file keeps its state
+                            lines.append(f"⚠️ {err}")
+                    th = threading.Thread(target=work, daemon=True)
+                    state["work"] = {"thread": th, "lines": lines}
+                    th.start()
+                    return self._send(200, {"ok": True})
+                if action == "lesson-delete":
+                    wr.delete(project_dir, str(body.get("id", "")))
+                    return self._send(200, {"ok": True})
+                if action == "lesson-edit":
+                    x = wr.edit(project_dir, str(body.get("id", "")), rule=body.get("rule"), fix=body.get("fix"))
+                    return self._send(200, {"ok": True, "lesson": x})
+                if action == "wiki-find":
+                    found, info = ww.retrieve(project_dir, str(body.get("query", "")))
+                    return self._send(200, {"sections": [{"label": a, "text": b} for a, b in found], "info": info})
+                if action == "setting":
+                    wc.set_enabled(str(body.get("capability", "")), bool(body.get("on")))
+                    return self._send(200, {"ok": True})
+            except (ValueError, wc.Disabled, wc.CommandRefused, wx.ExecutorError) as err:
+                return self._send(400, {"error": str(err)})
+            return self._send(404, {"error": "not found"})
 
         def _nexus(self, action, body):
             """Start, resume, pause or stop a Nexus run. Runs go on in the background; the page polls."""
