@@ -120,6 +120,7 @@ Where each planned feature works:
   - **Subtitles in 9 languages:** English, Spanish, Portuguese, Hindi, French, German, Arabic, Turkish and Italian. Commands and model names stay in English.
   - Release posts for LinkedIn, X, Reddit, the YouTube description and more
   - Demo numbers are always clearly marked as simulated
+  - **0.29 video** ✅ *Made on 18 December 2026: "What is new in Thrift 0.29" (2:02, voice Isabella, Aslan the mascot) and a 33-second vertical short, with burned-in English subtitles and `.srt` files. Shows only measured results; screens are demo mode. On classroar.com/recordings. Still to do: subtitles in the other 8 languages and release posts.*
 
 ## 🤝 Later: Thrift Nexus
 
@@ -137,7 +138,7 @@ Where each planned feature works:
 
 ## 🧰 Thrift Work
 
-- [x] **20. Thrift Work: plan, run, check and remember.** *(Built 18 December 2026, 0.29.0b1 pre-release on PyPI. Tested offline with simulated executors; not yet tried live.)* Fourteen capabilities in one command group and one dashboard tab, all sharing Thrift's limits, ledger, Subscription Saver, Nexus and memory: Instruction Optimiser, Task Brief, Specification Engine, Thrift Persistent, Thrift Overnight, effort router, Thrift Verify, Thrift Retro, Thrift Wiki, Architecture Guardian, Feature Parity Auditor, Regression Guardian, Dependency Auditor and Release Guardian. Ideas from "101 percent of Astra 6.3" (MIT).
+- [x] **20. Thrift Work: plan, run, check and remember.** *(Built 18 December 2026, 0.29.0b1 pre-release on PyPI. Tried live on Windows the same day with Claude Code on the Claude plan: `work start` and a two-task queue, all three tasks VERIFIED, nothing charged. Not yet tried live: the Codex executor, Overnight, a Nexus second opinion.)* Fourteen capabilities in one command group and one dashboard tab, all sharing Thrift's limits, ledger, Subscription Saver, Nexus and memory: Instruction Optimiser, Task Brief, Specification Engine, Thrift Persistent, Thrift Overnight, effort router, Thrift Verify, Thrift Retro, Thrift Wiki, Architecture Guardian, Feature Parity Auditor, Regression Guardian, Dependency Auditor and Release Guardian. Ideas from "101 percent of Astra 6.3" (MIT).
   - Still to do: a live run of `work start` and the queue with Claude Code on a real project; a three-way benchmark (plain, existing Thrift, Thrift Work) with checks and plan tokens.
 
 Ideas and feedback are welcome in [Issues](https://github.com/sukrudurak/thrift/issues).
