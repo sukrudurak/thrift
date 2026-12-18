@@ -91,7 +91,7 @@ def _dep(spec, where, lang, dev):
 def imports(project):
     """Top-level names imported by the project's code: {'python': {...}, 'js': {...}} with a file for each."""
     root = Path(project)
-    py, js = {}, {}
+    py, js, opt = {}, {}, {}
     local = {Path(f).parts[0] for f in common.project_files(root)} | {Path(f).stem for f in common.project_files(root, {".py"})}
     src = root / "src"
     if src.is_dir():
@@ -111,8 +111,6 @@ def imports(project):
                         if isinstance(sub, (ast.Import, ast.ImportFrom)):
                             optional.add(id(sub))
         for node in ast.walk(tree):
-            if id(node) in optional:
-                continue
             names = []
             if isinstance(node, ast.Import):
                 names = [a.name.split(".")[0] for a in node.names]
@@ -120,7 +118,7 @@ def imports(project):
                 names = [node.module.split(".")[0]]
             for n in names:
                 if n not in sys.stdlib_module_names and n not in local and n != "__future__":
-                    py.setdefault(n, f)
+                    (opt if id(node) in optional else py).setdefault(n, f)
     for f in common.project_files(root, {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"}):
         for m in re.finditer(r"(?:require\(\s*|from\s+|import\s*\(\s*|import\s+)['\"]([^'\"./][^'\"]*)['\"]",
                              common.read_text(root / f)):
@@ -128,7 +126,7 @@ def imports(project):
             name = "/".join(name.split("/")[:2]) if name.startswith("@") else name.split("/")[0]
             if not name.startswith("node:"):
                 js.setdefault(name, f)
-    return {"python": py, "js": js}
+    return {"python": py, "js": js, "python_optional": {k: v for k, v in opt.items() if k not in py}}
 
 
 def _import_names(dist):
@@ -215,7 +213,7 @@ def audit(project=".", security=False, config=None):
             specs = sorted({i["spec"] for i in items})
             report["duplicated"].append({"name": items[0]["name"], "where": [i["where"] for i in items],
                                          "specs": specs, "conflict": len(specs) > 1})
-    py_used = {n.lower() for n in used["python"]}
+    py_used = {n.lower() for n in list(used["python"]) + list(used["python_optional"])}
     declared_py_imports = set()
     for (lang, key), items in seen.items():
         d = items[0]
