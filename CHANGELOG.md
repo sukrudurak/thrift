@@ -2,6 +2,15 @@
 
 Newest first. Earlier versions are described in the [GitHub releases](https://github.com/sukrudurak/thrift/releases) and in STABILISATION_REPORT.md.
 
+## 0.29.0b2 (pre-release, 19 December 2026)
+
+Documentation only. The code is the same as 0.29.0b1.
+
+### Changed
+- README, ROADMAP, VERIFICATION_REPORT and STABILISATION_REPORT now record the first live Thrift Work run (18 December 2026, Windows, Claude Code on the Claude plan: `work start` and a two-task queue, all three tasks VERIFIED, nothing charged) and the one-week pilot review (no wrong pauses, no repeated calls, no bugs found).
+- ROADMAP records the 0.29 video.
+- Still not tried live: the Codex executor, Overnight and a Nexus second opinion.
+
 ## 0.29.0b1 (pre-release, 18 December 2026)
 
 ### Added

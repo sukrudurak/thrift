@@ -189,7 +189,7 @@ thrift-router reconcile res_abc123 0.0042 --source "OpenAI usage page"
 Each reservation is settled once: repeating the same settlement does nothing, and a different answer is refused. If you turn ChatGPT off before resuming, its task moves to a Claude model.
 - **Status:** built and tested offline in 0.27.0 (reviewed and fixed in 0.27.1 and 0.27.2) with fake Codex and API responses. Not yet tried live.
 
-### 🧰 Thrift Work: plan, run, check and remember (0.29.0b1, pre-release)
+### 🧰 Thrift Work: plan, run, check and remember (0.29 pre-release)
 
 Fourteen capabilities in one command group, `thrift-router work`, and one 🧰 Work tab on the dashboard. They share Thrift's budgets, ledger, Subscription Saver, Nexus and memory, so nothing is set up or paid for twice. Only `work start`, `work queue run` and `work overnight run` make model calls, through the executor you chose (your Claude plan through Claude Code by default). Everything else is local and free.
 
