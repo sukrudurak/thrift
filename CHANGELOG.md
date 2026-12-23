@@ -5,12 +5,16 @@ Newest first. Earlier versions are described in the [GitHub releases](https://gi
 ## 0.29.0b3 (pre-release, 23 December 2026)
 
 ### Fixed
-- **Thrift stopped answering with a Claude API key when Claude Opus 5.6 and Sonnet 5.6 came out on 21 December 2026.** Thrift picks the newest model in each family, had no price for the new ones, and a strict budget refuses an unknown price. Nothing was overspent. 0.27.1 to 0.29.0b2 are affected; the Claude subscription route is not.
+- **Thrift stopped answering with a Claude API key when Claude Opus 5.6 and Sonnet 5.6 came out on 21 December 2026.** Thrift picks the newest model in each family, had no price for the new ones, and a strict budget refuses an unknown price. Nothing was overspent. Version 0.27.1 and the pre-releases up to 0.29.0b2 are affected; the Claude subscription route is not.
   - Prices for both models are included (from Anthropic's pricing page, 23 December 2026).
   - From now on a launch can't stop Thrift: until a new model has a price, Thrift uses the newest model that does and says so. An unpriced model is still never paid for.
 - **A mistyped command was sent to a paid model as a question** (for example `thrift-router benchmrk`). Thrift now suggests the right command and sends nothing. To ask a single word as a question: `thrift-router -- report`.
 - Model Day reports a new model even when it has no price yet.
 - README: removed an old version number and corrected the ChatGPT reviewer's status.
+
+## 0.27.3 (stable, 23 December 2026)
+
+A hotfix for the stable version, built from 0.27.1 on the branch `hotfix/0.27.3`. It has only the two code fixes from 0.29.0b3 (new models without a price, mistyped commands) and none of the 0.28 or 0.29 features. 0.27.2 was never published.
 
 ## 0.29.0b2 (pre-release, 19 December 2026)
 
