@@ -4,7 +4,7 @@ description: Release a new Thrift version to GitHub and PyPI. Use when asked to 
 ---
 # Release Thrift
 
-1. Make sure `python -m pytest -q` passes and README.md and ROADMAP.md describe the change.
+1. Make sure `python -m pytest -q` passes and docs/guide.md, CHANGELOG.md and ROADMAP.md describe the change (README.md only if the start changes).
 2. Bump `__version__` in `src/thrift_router/__init__.py` (new feature: minor; fixes only: patch).
 3. Commit on a branch, push it and open a pull request.
 4. Wait until the Tests workflow passes on all six setups, then merge.
