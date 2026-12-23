@@ -1,9 +1,5 @@
 # 🪙 Thrift
 
-**0.28 beta (0.28.0b5) · [Using Claude, GPT or both](docs/openai.md)**
-
-One provider is enough. Claude is the default. With just an OpenAI API key, choose GPT once with `thrift-router providers --use openai` (or `--backend openai`): Thrift never switches to a paid provider by itself. Subscriptions use explicit `--backend claude-code` or `--backend codex`. The benchmark option `--providers both` sends every input to both APIs and shares one spending limit.
-
 **Which change can I make in this project to reduce my model costs while keeping the quality my application needs?**
 
 Thrift helps you answer that question in three steps:
@@ -13,6 +9,8 @@ Thrift helps you answer that question in three steps:
 3. **Adopt and measure**: save the winning route as a rule with pinned models, then measure again.
 
 Every paid call Thrift makes is budget-limited and recorded, with its cost attributed to the request that caused it.
+
+**Claude first, GPT if you choose.** Use a Claude API key, your Claude subscription (`--backend claude-code`) or, only when you pick it, GPT: [using Claude, GPT or both](docs/openai.md). Thrift never switches to a paid provider by itself.
 
 ![Thrift dashboard: benchmark tab](https://raw.githubusercontent.com/sukrudurak/thrift/main/docs/dashboard-benchmark.png)
 
@@ -187,7 +185,7 @@ thrift-router reconcile res_abc123 0.0042 --source "OpenAI usage page"
 ```
 
 Each reservation is settled once: repeating the same settlement does nothing, and a different answer is refused. If you turn ChatGPT off before resuming, its task moves to a Claude model.
-- **Status:** built and tested offline in 0.27.0 (reviewed and fixed in 0.27.1 and 0.27.2) with fake Codex and API responses. Not yet tried live.
+- **Status:** built and tested offline in 0.27.0 (reviewed and fixed in 0.27.1 and 0.27.2) with fake Codex and API responses. Tried live on 13 December 2026 with ChatGPT through the Codex CLI: Sonnet built, ChatGPT reviewed, verified, nothing charged. The paid OpenAI API is not tried live as a Nexus guest yet.
 
 ### 🧰 Thrift Work: plan, run, check and remember (0.29 pre-release)
 
@@ -227,7 +225,7 @@ thrift-router work status                                            # everythin
 ## 🧭 How the automatic route works (and what it doesn't do)
 
 - An open-ended request is first **sorted by Haiku** (a small paid call). Haiku chooses the starting step but **doesn't answer** the request.
-- The ladder is **Sonnet (high effort) → Opus (medium) → Fable (low)**, using the newest model in each family. Thrift does **not** test every model for every request.
+- The ladder is **Sonnet (high effort) → Opus (medium) → Fable (low)**, using the newest model in each family that your budget can cover. Thrift does **not** test every model for every request.
 - A **mode** (`code`, `debug`, `review`, ...) or the **learning log** can start higher immediately. Learning only uses results that passed their required checks or that you marked as accepted (`thrift-router feedback <request id> good|bad`).
 - A failed **required check** gets one retry with the same model when it can usually fix it, otherwise the request moves up. When there are no required checks, low self-reported confidence can move it up, but the result is reported as unverified.
 
@@ -262,7 +260,7 @@ A strategy that fails a critical check on even one input can't be recommended or
 ## 🎯 Budgets and accounting
 
 - **Before every paid call**, Thrift reserves an upper bound: the exact input size from the free token-counting endpoint (or a byte count for plain text), priced as a cache write, plus the full `max_tokens` of output. The call is refused if that could pass your daily, monthly or per-run limit.
-- **Strict budgets need a price Thrift can rely on:** an **exact tariff** for that model id, or an explicit **ceiling** you configure. A family price (for example "the Sonnet price") is only an estimate: a newly released model may cost more. With a strict limit and no exact tariff or ceiling, Thrift names the model id and stops before spending. Without a strict limit, family estimates are used and labelled *estimate* in every report.
+- **Strict budgets need a price Thrift can rely on:** an **exact tariff** for that model id, or an explicit **ceiling** you configure. A family price (for example "the Sonnet price") is only an estimate: a newly released model may cost more. With a strict limit, Thrift keeps using the newest model that has a price and tells you a newer one is waiting. If no model in the family has a price, or you ask for the unpriced one by name, it names the model id and stops before spending. Without a strict limit, family estimates are used and labelled *estimate* in every report.
 - **Ceilings are for reserving only.** A ceiling is never reported as what you were charged.
 - **Reservations are atomic** under a file lock, so two requests (threads, the web page, the CLI or other processes sharing the data folder) can't spend the same remaining allowance.
 - **If a cost can't be bounded** (an unknown price, or files without token counting) and a strict limit is set, Thrift explains why and stops before spending.

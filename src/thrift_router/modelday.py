@@ -37,7 +37,8 @@ def _load():
 def check(t):
     """New models since the last check. The first check only records what exists."""
     state = _load()
-    current = {line: {"id": m["id"], "created_at": m.get("created_at")} for line, m in t.models.items()
+    current = {line: {"id": m["id"], "created_at": m.get("created_at")}
+               for line, m in {**t.models, **t.unpriced_models}.items()  # a new model may have no price yet
                if m["id"] != line}  # Claude Code lists family names only, which never reveal a new model
     known = set(state.get("known_ids") or [])
     first = not known

@@ -34,8 +34,8 @@ from types import SimpleNamespace
 from . import checks, discovery, ledger, paths
 from . import files as filetools
 from .accounting import (BatchSubmissionUnknown, Budget, trusted_usage, BudgetExceeded, CannotEnforceBudget, Operation,
-                         UnknownPrice, byte_bound, cost_upper_bound,
-                         describe_cost, locked, new_id, price_usage)
+                         UnknownPrice, byte_bound, ceiling_rate, cost_upper_bound,
+                         describe_cost, exact_rate, locked, new_id, price_usage)
 from .memory import Session
 
 TASK_TYPES = ["writing", "question", "summary", "analysis", "coding",
@@ -226,15 +226,27 @@ class Thrift:
 
         if self.backend == "claude-code":
             self.cache_name = "claude_code_" + self.cache_name
+        price_notes, self.unpriced_models = [], {}  # newer models a strict budget can't use yet
         if self.backend not in ("openai", "codex"):
-            self.models = discovery.get_models(client, self.config["models_cache_hours"], refresh_models,
-                                               self.cache_name)
+            catalogue = discovery.get_catalogue(client, self.config["models_cache_hours"], refresh_models,
+                                                self.cache_name)
+            # a strict budget needs a price: until a brand-new model has one, use the newest model that does
+            needs_price = self.backend == "api" and self.config["budget"].get("strict", True)
+            self.models, self.unpriced_models = discovery.choose(catalogue, self._has_price if needs_price else None)
+            price_notes = [f"{new['display_name']} is out, but Thrift has no price for it yet, so your strict budget "
+                           f"can't cover it. Using {self.models[line]['display_name']}. To use the new model, update "
+                           "Thrift or add its price under prices_usd_per_million_tokens in your settings."
+                           for line, new in self.unpriced_models.items()]
         self.ladder = [r for r in (self._rung(s) for s in self.config["ladder"]) if r]
         if not self.ladder:
             raise RuntimeError("No Sonnet, Opus or Fable model was found for this API key.")
         self.receptionist = self._rung(self.config["receptionist"])
         self.summariser = self._rung(self.config["summariser"]) or self.ladder[0]
-        self.notices = self._workload_notices() + ([demo_note] if demo_note else [])
+        self.notices = price_notes + self._workload_notices() + ([demo_note] if demo_note else [])
+
+    def _has_price(self, model):
+        """Whether a strict budget can reserve money for this model (an exact tariff or a ceiling you set)."""
+        return bool(exact_rate(model, self.prices) or ceiling_rate(model, self.prices))
 
     def _rung(self, settings):
         line = settings.get("line")
