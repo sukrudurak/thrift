@@ -176,7 +176,7 @@ thrift-router nexus guests list | disable chatgpt
 ## 🧭 How the automatic route works (and what it doesn't do)
 
 - An open-ended request is first **sorted by Haiku** (a small paid call). Haiku chooses the starting step but **doesn't answer** the request.
-- The ladder is **Sonnet (high effort) → Opus (medium) → Fable (low)**, using the newest model in each family. Thrift does **not** test every model for every request.
+- The ladder is **Sonnet (high effort) → Opus (medium) → Fable (low)**, using the newest model in each family that your budget can cover. Thrift does **not** test every model for every request.
 - A **mode** (`code`, `debug`, `review`, ...) or the **learning log** can start higher immediately. Learning only uses results that passed their required checks or that you marked as accepted (`thrift-router feedback <request id> good|bad`).
 - A failed **required check** gets one retry with the same model when it can usually fix it, otherwise the request moves up. When there are no required checks, low self-reported confidence can move it up, but the result is reported as unverified.
 
@@ -209,7 +209,7 @@ A strategy that fails a critical check on even one input can't be recommended or
 ## 🎯 Budgets and accounting
 
 - **Before every paid call**, Thrift reserves an upper bound: the exact input size from the free token-counting endpoint (or a byte count for plain text), priced as a cache write, plus the full `max_tokens` of output. The call is refused if that could pass your daily, monthly or per-run limit.
-- **Strict budgets need a price Thrift can rely on:** an **exact tariff** for that model id, or an explicit **ceiling** you configure. A family price (for example "the Sonnet price") is only an estimate: a newly released model may cost more. With a strict limit and no exact tariff or ceiling, Thrift names the model id and stops before spending. Without a strict limit, family estimates are used and labelled *estimate* in every report.
+- **Strict budgets need a price Thrift can rely on:** an **exact tariff** for that model id, or an explicit **ceiling** you configure. A family price (for example "the Sonnet price") is only an estimate: a newly released model may cost more. With a strict limit, Thrift keeps using the newest model that has a price and tells you a newer one is waiting. If no model in the family has a price, or you ask for the unpriced one by name, it names the model id and stops before spending. Without a strict limit, family estimates are used and labelled *estimate* in every report.
 - **Ceilings are for reserving only.** A ceiling is never reported as what you were charged.
 - **Reservations are atomic** under a file lock, so two requests (threads, the web page, the CLI or other processes sharing the data folder) can't spend the same remaining allowance.
 - **If a cost can't be bounded** (an unknown price, or files without token counting) and a strict limit is set, Thrift explains why and stops before spending.

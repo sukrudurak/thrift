@@ -30,16 +30,29 @@ STRICT = {"budget": {"strict": True, "daily_usd": 5, "monthly_usd": 50}}
 def test_new_model_with_only_a_family_estimate_makes_no_paid_call_in_strict_mode(tmp_path):
     client = NewModelClient()
     t = Thrift(client=client, config=STRICT)
+    assert t.rung(1)["model"]["id"] != "claude-sonnet-6-0"  # the newest Sonnet with a price is used instead
+    t.ask("Write a haiku", mode="write")
+    assert client.creates and all(c["model_id"] != "claude-sonnet-6-0" for c in entries("call"))
+    client.creates = 0
+    spec = load_spec(example_path("invoices"))
+    spec["strategies"] = ["claude-sonnet-6-0"]  # asked for by name: it stops, never a silent swap
+    report, _ = run_benchmark(spec, thrift=t, max_usd=1, out=tmp_path, on_event=lambda m: None)
+    assert report["stopped"] and "claude-sonnet-6-0" in report["stopped"]
+    assert client.creates == 0
+
+
+def test_a_family_without_any_priced_model_stops_before_spending():
+    client = NewModelClient()
+    only_new = client.models.list
+    client.models.list = lambda limit=100: [m for m in only_new(limit)
+                                            if m["line"] != "sonnet" or m["id"] == "claude-sonnet-6-0"]
+    t = Thrift(client=client, config=STRICT)
     assert t.rung(1)["model"]["id"] == "claude-sonnet-6-0"
     with pytest.raises(CannotEnforceBudget) as err:
         t.ask("Write a haiku", mode="write")
     assert "claude-sonnet-6-0" in str(err.value) and "ceiling" in str(err.value)
     with pytest.raises(CannotEnforceBudget):
         t.batch_submit(["one", "two"], mode="write")
-    spec = load_spec(example_path("invoices"))
-    spec["strategies"] = ["sonnet"]
-    report, _ = run_benchmark(spec, thrift=t, max_usd=1, out=tmp_path, on_event=lambda m: None)
-    assert report["stopped"] and "claude-sonnet-6-0" in report["stopped"]
     assert client.creates == 0
 
 
