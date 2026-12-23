@@ -7,7 +7,7 @@ way for every approach (characters, and Thrift's estimate of four characters per
 paid receptionist calls in a simulated run. What is NOT measured: tokens a model spends thinking and
 writing, and whether answers are as good. Those need live runs and are reported as not measured.
 
-Corpus: this repository's own documents (ROADMAP.md, STABILISATION_REPORT.md, docs/decisions.md, README.md)
+Corpus: this repository's own documents (ROADMAP.md, STABILISATION_REPORT.md, docs/decisions.md, docs/guide.md)
 turned into a temporary wiki, its own CLAUDE.md files, and a fixed "messy" instruction file. Results are the
 same on every machine for the same commit.
 """
@@ -48,7 +48,7 @@ def build_wiki(tmp):
     subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
     wiki.init(tmp)
     corpus = ""
-    for doc in ("ROADMAP.md", "STABILISATION_REPORT.md", "docs/decisions.md", "README.md"):
+    for doc in ("ROADMAP.md", "STABILISATION_REPORT.md", "docs/decisions.md", "docs/guide.md"):
         text = (ROOT / doc).read_text(encoding="utf-8")
         corpus += text
         for part in re.split(r"(?m)^(?=## )", text):

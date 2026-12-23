@@ -1049,7 +1049,7 @@ def reconcile_main(argv):
     return 0
 
 
-COMMANDS = ("providers", "audit", "compare", "benchmark", "allowance", "classroar-csv", "xray", "slim", "helpers",
+COMMANDS = ("doctor", "providers", "audit", "compare", "benchmark", "allowance", "classroar-csv", "xray", "slim", "helpers",
             "rules", "playbook", "read", "model-day", "agent", "memory", "work", "nexus", "handover", "session",
             "reconcile", "batch-resolve", "feedback")
 # words people type as commands that are really options
@@ -1076,6 +1076,9 @@ def _meant_command(words):
 
 
 def _dispatch(argv):
+    if argv and argv[0] == "doctor":
+        from .doctor import main as doctor_main
+        return doctor_main(argv[1:])
     if argv and argv[0] == "providers":
         from .providers import available, import_prices
         from .openai_api import Client
@@ -1159,7 +1162,7 @@ def _dispatch(argv):
         return
     p = argparse.ArgumentParser(prog="thrift-router",
                                 description="Thrift - find where Claude spending goes and test cheaper routes.",
-                                epilog="Free: audit --no-measure, --report, --demo. Paid (your API key): requests, "
+                                epilog="New here? thrift-router doctor checks your setup. Free: doctor, audit --no-measure, --report, --demo. Paid (your API key): requests, "
                                        "chat, --web, --mcp, --batch, compare and benchmark without --demo. "
                                        "audit without --no-measure makes 4 tiny capped Claude Code calls.")
     p.add_argument("request", nargs="*", help="a request to answer once (start with /MODE to use a mode)")

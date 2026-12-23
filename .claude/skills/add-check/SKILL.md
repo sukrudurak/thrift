@@ -8,4 +8,4 @@ description: Add a new deterministic check to Thrift (checks.py). Use when asked
 2. Register it in `BUILT_IN`. If it can be fixed by a retry at the same step, add it to `FIXABLE_AT_SAME_STEP`.
 3. Never call a model inside a check. Keep the reason short and specific (which field, which value).
 4. Add tests for a pass, a fail and a skip in `tests/`.
-5. Document it in README.md under "Checks you can trust".
+5. Document it in docs/guide.md under "Checks you can trust".

@@ -2,6 +2,19 @@
 
 Newest first. Earlier versions are described in the [GitHub releases](https://github.com/sukrudurak/thrift/releases) and in STABILISATION_REPORT.md.
 
+## 0.29.0b4 (pre-release, 23 December 2026)
+
+### Added
+- **`thrift-router doctor`**: a free check of your setup (settings, data folder, provider and sign-in, model prices, budget, allowance readings). It names the first thing to fix, makes no model calls and never prints a key. `--offline` and `--json` are available.
+
+### Changed
+- **The README is one page now** (about 480 words instead of 8,400). Every detail moved to the new [full guide](docs/guide.md), and a test checks that the links work.
+- The message for a missing key points to `doctor`.
+- `python -m thrift_router` returns the same exit codes as `thrift-router`.
+
+### Fixed
+- The guide no longer says that tested features are untested, that the price list is from 7 December or that the dashboard has four tabs.
+
 ## 0.29.0b3 (pre-release, 23 December 2026)
 
 ### Fixed

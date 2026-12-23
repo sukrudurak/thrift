@@ -138,6 +138,7 @@ class NoApiKey(ValueError):
             "  • for GPT use --backend openai (OPENAI_API_KEY and your tariffs) or --backend codex (ChatGPT plan);\n"
             "    save a default with: thrift-router providers --use openai\n"
             "  • add --demo to practise with simulated answers\n"
+            "Not sure which? thrift-router doctor checks your setup and tells you the next step (free).\n"
             "Free commands need no key: audit --no-measure, xray, slim, helpers, session, allowance, --report.")
 
 

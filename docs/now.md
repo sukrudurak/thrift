@@ -4,6 +4,7 @@
 - Building the roadmap in order; see ROADMAP.md for what's done and what's next.
 - Tried live on Windows (12 December 2026): the subscription backend (Try once, benchmark, report), Usage X-ray, Setup Slimmer, helpers preview, session and allowance readings, and Nexus with real models (auto: Haiku alone verified; review: Sonnet built, Opus reviewed, verified; nothing charged). Not yet tried live: Model Day, the agent.
 - 0.27.2 was never published on its own: its work is included in 0.28.0b2. 0.25.0 is a stabilisation release after four ChatGPT reviews (see STABILISATION_REPORT.md). Nexus stage A tried live on 0.26.1. Stage B (ChatGPT, optional) tried live on 13 December 2026 (Codex CLI 0.177.4, ChatGPT sign-in): Sonnet built, ChatGPT reviewed, verified, nothing charged.
+- 0.29.0b4 (pre-release, 23 December 2026): `thrift-router doctor` and a one-page README; the detail is in docs/guide.md. Not yet tried live on Windows.
 - 0.29.0b3 (pre-release, 23 December 2026): prices for Opus 5.6 and Sonnet 5.6, a fallback so a model launch never stops Thrift again, and a guard so mistyped commands are never sent to a paid model.
 - 0.27.3 (stable, 23 December 2026, on PyPI): 0.27.1 plus only those two fixes, from the branch `hotfix/0.27.3`. It is what a plain `pip install thrift-router` gives.
 - 0.29.0b2 (pre-release, 19 December 2026): documentation only, same code as 0.29.0b1. It puts the live Thrift Work result and the pilot review on the PyPI page.

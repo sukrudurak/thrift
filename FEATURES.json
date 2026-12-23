@@ -23,7 +23,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Instruction Optimiser"
+     "value": "docs/guide.md::Instruction Optimiser"
     },
     {
      "type": "command",
@@ -54,7 +54,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Task Brief"
+     "value": "docs/guide.md::Task Brief"
     },
     {
      "type": "command",
@@ -81,7 +81,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Specification Engine"
+     "value": "docs/guide.md::Specification Engine"
     },
     {
      "type": "command",
@@ -116,7 +116,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Thrift Persistent"
+     "value": "docs/guide.md::Thrift Persistent"
     },
     {
      "type": "command",
@@ -143,7 +143,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Thrift Overnight"
+     "value": "docs/guide.md::Thrift Overnight"
     },
     {
      "type": "command",
@@ -174,7 +174,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::effort router"
+     "value": "docs/guide.md::effort router"
     },
     {
      "type": "command",
@@ -205,7 +205,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Thrift Verify"
+     "value": "docs/guide.md::Thrift Verify"
     },
     {
      "type": "command",
@@ -236,7 +236,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Thrift Retro"
+     "value": "docs/guide.md::Thrift Retro"
     },
     {
      "type": "command",
@@ -267,7 +267,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Thrift Wiki"
+     "value": "docs/guide.md::Thrift Wiki"
     },
     {
      "type": "command",
@@ -298,7 +298,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Architecture Guardian"
+     "value": "docs/guide.md::Architecture Guardian"
     },
     {
      "type": "command",
@@ -325,7 +325,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Feature Parity Auditor"
+     "value": "docs/guide.md::Feature Parity Auditor"
     },
     {
      "type": "command",
@@ -352,7 +352,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Regression Guardian"
+     "value": "docs/guide.md::Regression Guardian"
     },
     {
      "type": "command",
@@ -379,7 +379,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Dependency Auditor"
+     "value": "docs/guide.md::Dependency Auditor"
     },
     {
      "type": "command",
@@ -406,7 +406,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::Release Guardian"
+     "value": "docs/guide.md::Release Guardian"
     },
     {
      "type": "command",
@@ -437,7 +437,7 @@
     },
     {
      "type": "doc",
-     "value": "README.md::work start"
+     "value": "docs/guide.md::work start"
     },
     {
      "type": "command",

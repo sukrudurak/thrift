@@ -141,4 +141,8 @@ Where each planned feature works:
 - [x] **20. Thrift Work: plan, run, check and remember.** *(Built 18 December 2026, 0.29.0b1 pre-release on PyPI. Tried live on Windows the same day with Claude Code on the Claude plan: `work start` and a two-task queue, all three tasks VERIFIED, nothing charged. Not yet tried live: the Codex executor, Overnight, a Nexus second opinion.)* Fourteen capabilities in one command group and one dashboard tab, all sharing Thrift's limits, ledger, Subscription Saver, Nexus and memory: Instruction Optimiser, Task Brief, Specification Engine, Thrift Persistent, Thrift Overnight, effort router, Thrift Verify, Thrift Retro, Thrift Wiki, Architecture Guardian, Feature Parity Auditor, Regression Guardian, Dependency Auditor and Release Guardian. Ideas from "101 percent of Astra 6.3" (MIT).
   - Still to do: a live run of `work start` and the queue with Claude Code on a real project; a three-way benchmark (plain, existing Thrift, Thrift Work) with checks and plan tokens.
 
+## 🩺 An easier start
+
+- [x] **21. Doctor and a one-page README.** *(Built 23 December 2026, 0.29.0b4 pre-release.)* `thrift-router doctor` checks a setup for free and names the first thing to fix. The README is a short start, and the detail is in docs/guide.md.
+
 Ideas and feedback are welcome in [Issues](https://github.com/sukrudurak/thrift/issues).
