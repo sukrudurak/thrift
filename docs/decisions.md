@@ -51,3 +51,7 @@ Short records of choices that shape Thrift, newest first.
 - **A second model only when justified.** `work start` asks Nexus for a second opinion for the hardest tier or complex work in risky files, never by default.
 - **The effort router doesn't replace the receptionist by default.** It is a heuristic; replacing a paid call changes behaviour for existing users, so it is opt-in (`work settings --route-in-ask on`).
 - **No Gemini.** Removed from Thrift Work's scope at Sukru's request (18 December 2026). Providers are Claude Code, Codex (opt-in) and a program you allow.
+
+## A new model without a price (23 December 2026)
+
+Opus 5.6 and Sonnet 5.6 came out on 21 December 2026 and every API-key request stopped, because Thrift chose the newest model and a strict budget refuses an unknown price. **Decision:** with a strict budget, use the newest model in the family that has an exact tariff or a ceiling, and show a notice about the newer one. **Why:** an unpriced model must never be paid for, but a launch must not stop people working. A model asked for by name is never swapped: it still stops with an explanation. We did not guess the new price from the family, because a new model may cost more.

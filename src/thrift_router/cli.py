@@ -1049,6 +1049,32 @@ def reconcile_main(argv):
     return 0
 
 
+COMMANDS = ("providers", "audit", "compare", "benchmark", "allowance", "classroar-csv", "xray", "slim", "helpers",
+            "rules", "playbook", "read", "model-day", "agent", "memory", "work", "nexus", "handover", "session",
+            "reconcile", "batch-resolve", "feedback")
+# words people type as commands that are really options
+OPTION_WORDS = {"report": "--report", "status": "--report", "web": "--web", "dashboard": "--web", "help": "--help",
+                "version": "--version", "demo": "--demo", "sessions": "--sessions", "batch": "--batch",
+                "mcp": "--mcp", "config": "--init-config", "init": "--init-config"}
+
+
+def _meant_command(words):
+    """What a mistyped command was probably meant to be, or None for a real question. Without this check,
+    `thrift-router benchmrk` would be sent to a paid model as a question."""
+    import difflib
+    first = words[0].lower()
+    if any(ch.isspace() for ch in first) or first.startswith("/") or len(words) > 3:
+        return None  # a quoted request, a /mode or a sentence
+    if len(words) == 1 and first in OPTION_WORDS:
+        return OPTION_WORDS[first]
+    if len(words) == 1 and len(first) > 3:
+        short = [c for c in COMMANDS if c.startswith(first)]  # "bench" for "benchmark"
+        if short:
+            return short[0]
+    close = difflib.get_close_matches(first, COMMANDS, n=1, cutoff=0.75)
+    return close[0] if close and len(first) > 3 else None
+
+
 def _dispatch(argv):
     if argv and argv[0] == "providers":
         from .providers import available, import_prices
@@ -1164,6 +1190,13 @@ def _dispatch(argv):
     p.add_argument("--init-config", action="store_true", help="copy the settings to ~/.thrift-router to edit")
     p.add_argument("--version", action="version", version=f"thrift-router {__version__}")
     args = p.parse_args(argv)
+
+    if args.request and "--" not in argv and not (args.mode or args.file or args.workload):
+        meant = _meant_command(args.request)
+        if meant:
+            typed = " ".join(args.request)
+            sys.exit(f"⚠️ '{args.request[0]}' is not a Thrift command. Did you mean: thrift-router {meant}\n"
+                     f"   Nothing was sent. To ask it as a question: thrift-router -- {typed}")
 
     if args.init_config:
         print(paths.init_config())

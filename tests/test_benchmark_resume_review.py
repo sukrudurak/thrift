@@ -187,7 +187,7 @@ def test_shared_files_are_written_atomically_and_a_bad_cache_is_ignored(tmp_path
     assert errors == [] and not list(tmp_path.glob("*.tmp"))
 
     (paths.data_dir() / "models_cache.json").write_text("")           # half-written by another process
-    assert discovery.get_models(DemoClient())                          # asks again instead of crashing
+    assert discovery.get_catalogue(DemoClient())                        # asks again instead of crashing
 
 
 
